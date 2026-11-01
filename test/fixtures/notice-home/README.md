@@ -14,7 +14,7 @@ Source-only inspection, no connector execution or network calls:
   code; no private files, sessions, grants, APIs or source worktree dependency.
 
 AF event regressions encode orderings read from stock `@animalabs/agent-framework`
-0.35.1, the version this branch installs. Line numbers are that build's
+0.35.1 (this branch now installs 0.36.0). Line numbers are the 0.35.1 build's
 `src/framework.ts`: completeTurn (`inference:completed`, no stop reason) before
 noteRefusal (30534-30552), refusal `ops:alert` only at streak >= 2
 (36225-36240), successful endTurn-only `inference:turn_ended` (19984), the

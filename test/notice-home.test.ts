@@ -1191,7 +1191,8 @@ test('fix1 F3/F4: exact AF refusal streak order never clears; successful endTurn
 test('review6 1: a later successful turn closes the subject\'s auxiliary refusal and maintenance incidents', async () => {
   const h = await harness();
   h.alert('context-maintenance-failed', 'strategy init failed', 120, { data: { scope: 'agent', pending: 'compression' } });
-  h.alert('refusal-offpath', 'background refused', 121);
+  // The shared adapter's off-path alert names `host`, not the agent (offPathRefusalAlert).
+  h.alert('refusal-offpath', 'background refused', 121, { agentName: 'host' });
   h.alert('context-maintenance-failed', 'pass failed', 122, { agentName: 'framework', data: { scope: 'pass' } });
   await h.settle();
   const before = await journal(h.dir);
@@ -1208,7 +1209,23 @@ test('review6 1: a later successful turn closes the subject\'s auxiliary refusal
     tracking: { activeIncidents: [{ id: observed(before, 122).incidentId }] }, outcome: { state: 'sent' } });
 });
 
-test('review5 2: ordinary inference completion closes the matching subject\'s hard-down (and, per review6 1, its refusal-offpath and context-maintenance-failed), not other subjects\' or refusal incidents', async () => {
+test('an off-path refusal raised through the shared adapter (subject host) is closed by an agent\'s later turn', async () => {
+  const h = await harness();
+  const notify = createOffPathRefusalCallback(() => ({
+    notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
+  }));
+  notify({ kind: 'complete', category: 'cyber', model: 'm', messages: 3, inputTokens: 1000 });
+  await h.settle();
+  const opened = (await journal(h.dir)).active;
+  expect(opened.map((a: any) => [a.kind, a.key])).toEqual([['refusal-offpath', keyFor('refusal-offpath', 'host')]]);
+  h.trace('inference:completed'); await h.settle(); // agentName 'worker'
+  const j = await journal(h.dir);
+  expect(j.active).toEqual([]);
+  expect(j.records.filter((r: any) => r.phase === 'recovery-observed').map((r: any) => [r.kind, r.incidentId, r.outcome.state]))
+    .toEqual([['refusal-offpath', opened[0].id, 'sent']]);
+});
+
+test('review5 2: ordinary inference completion closes the matching subject\'s hard-down (and, per review6 1, its context-maintenance-failed), not other subjects\' or refusal incidents', async () => {
   const h = await harness();
   h.alert('hard-down', 'worker outage', 201);
   h.alert('hard-down', 'child outage', 202, { agentName: 'child' });
@@ -1451,7 +1468,7 @@ for (const first of ['status', 'incident'] as const) {
 test('fix2 N2: fresh identical observation after server recovery sends once; no old/uncertain replay', async () => {
   const h = await harness();
   h.state.result = async () => ({ success: false });
-  h.alert('refusal-offpath', 'unknown remote outcome', 910); await h.settle();
+  h.alert('refusal-offpath', 'unknown remote outcome', 910, { agentName: 'host' }); await h.settle();
   const uncertain = (await journal(h.dir)).records.find((r: any) => r.kind === 'refusal-offpath');
   expect(uncertain.outcome.state).toBe('uncertain');
   h.state.result = async () => ({ success: true, structured: { result: 'success', id: h.calls.length } });
@@ -1464,8 +1481,8 @@ test('fix2 N2: fresh identical observation after server recovery sends once; no 
   const before = h.calls.length; // New, previously undelivered status may publish on recovery.
   // Neither recovery nor replay of the exact retained source retries a record.
   h.alert('hard-down', 'same provider diagnostic', 911, { traceId: 'first-source' }); await h.settle();
-  h.alert('refusal-offpath', 'unknown remote outcome', 910); await h.settle();
-  h.alert('refusal-offpath', 'unknown remote outcome', 913); await h.settle();
+  h.alert('refusal-offpath', 'unknown remote outcome', 910, { agentName: 'host' }); await h.settle();
+  h.alert('refusal-offpath', 'unknown remote outcome', 913, { agentName: 'host' }); await h.settle();
   expect(h.calls).toHaveLength(before);
   expect((await journal(h.dir)).records.find((r: any) => r.id === uncertain.id)).toMatchObject({ count: 2, outcome: uncertain.outcome });
   h.alert('hard-down', 'same provider diagnostic', 914, { traceId: 'fresh-source' }); await h.settle();
@@ -1621,7 +1638,7 @@ test('R7: misspelled server binding reports the invalid ID and configured candid
     expect(text).toContain('chat-opz'); expect(text).toContain('chat-ops');
     expect(text).toContain('check home.serverId');
     expect(text).toContain('runtime MCPL overlay');
-    expect(text).toContain('archive the old private journal directory');
+    expect(text).toContain('startup moves the old journal aside');
   } finally { log.mockRestore(); }
 });
 

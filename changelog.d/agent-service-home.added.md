@@ -4,9 +4,10 @@
   preflight declarations, bounded private delivery state and per-record no-retry
   uncertainty. New observations queue during delivery, including possible
   connector echoes; overload drops only newly arriving work while at capacity.
-  Inference completion can close a matching hard-down, off-path refusal or
-  context-maintenance failure. An ended agent's tracked incidents close with
-  a `subject-ended` record each, not a recovery. Alerts arriving after the
+  Inference completion can close a matching hard-down or context-maintenance
+  failure, and any agent's completion closes the `host` off-path refusal. An
+  ended agent's tracked incidents close with a `subject-ended` record each,
+  not a recovery. Alerts arriving after the
   agent ends can stay tracked, and an ending child can close a same-named
   unknown-kind server incident; `mcpl-down` incidents stay open.
   Framework-wide incidents are keyed apart from every agent and
@@ -28,7 +29,10 @@
   without following symlinks or reading journal contents. Incident IDs start fresh:
   an incident may be reported again, and its later clear may not match.
   The journal, Zulip display and attachment use only fixed labels, dates, IDs
-  and counts, never diagnostic free text, plus subject labels. The configured
+  and counts, never diagnostic free text, plus subject labels; the one
+  exception is a refusal post's text, which passes the provider's refusal
+  category through verbatim when it is at most 64 characters of
+  `[A-Za-z0-9._-]` (not in the journal or attachment). The configured
   host agent name and known MCP server IDs can appear verbatim, including
   agent-deployed server IDs loaded from the runtime MCP overlay after a
   restart. Framework-wide incidents and a child named `framework` both

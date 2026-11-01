@@ -33,9 +33,12 @@ const ALERT_KINDS = [
 ] as const;
 type AlertKind = typeof ALERT_KINDS[number];
 // AF 0.35.1 emits completed before reporting refusal and without a stop reason.
-// It signals a successful turn, which closes these kinds as legacy episodes do
-// (AF emits no source clear for them), but not that a main refusal has ended.
+// It signals a successful turn, which closes these kinds (AF emits no source
+// clear for them), but not that a main refusal has ended.
 const COMPLETED_CLOSES = ['hard-down', 'refusal-offpath', 'context-maintenance-failed'] as const;
+/** The shared adapter cannot tell which agent made an off-path call, so its
+ * alert names `host` (offPathRefusalAlert). Any agent's turn closes it. */
+const OFF_PATH_SUBJECT = 'host';
 const TURN_END_CLOSES = [...COMPLETED_CLOSES, 'context-refusal', 'refusal'] as const;
 const HOME_TRACES = ['ops:alert', 'inference:completed', 'inference:turn_ended', 'mcpl:server-reconnected', 'module:added',
   'dendrite:agent-ended'] as const;
@@ -235,7 +238,7 @@ export class NoticeHome {
     const successorKey = type === 'ops:alert' && successor !== null ? incidentKey(successor, subject) : null;
     const who = alertKey !== null ? { subject: this.subjectLabel(subject, alertKey), subjectKey: subjectKey(subject) } : null;
     const endedKey = ended ? subjectKey(subject) : null;
-    const recoveries = turnCloses ? turnCloses.map(k => incidentKey(k, subject))
+    const recoveries = turnCloses ? turnCloses.map(k => incidentKey(k, k === 'refusal-offpath' ? OFF_PATH_SUBJECT : subject))
       : component ? [incidentKey('mcpl-down', component)] : [];
     this.enqueue(async () => {
       if (!time(at)) throw new Error('invalid host clock');

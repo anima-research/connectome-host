@@ -136,7 +136,7 @@ export class ZulipHomeDelivery {
       const candidates = this.backend.servers();
       const servers = candidates.filter((s) => s.id === b.serverId);
       if (servers.length !== 1) {
-        console.error(`[notices:home] bound serverId=${b.serverId} missing or ambiguous; configured candidates=${JSON.stringify(candidates.map(s => s.id))}; check home.serverId against recipe and runtime MCPL overlay registrations (not a reconnect problem). If the binding changes, stop the host and archive the old private journal directory before restart.`);
+        console.error(`[notices:home] bound serverId=${b.serverId} missing or ambiguous; configured candidates=${JSON.stringify(candidates.map(s => s.id))}; check home.serverId against recipe and runtime MCPL overlay registrations (not a reconnect problem). After correcting it, restart the host; startup moves the old journal aside.`);
         return { state: 'not-dispatched', detail: 'bound-server-missing-or-ambiguous' };
       }
       if (!servers[0]!.connected) return { state: 'not-dispatched', detail: 'bound-server-unavailable' };

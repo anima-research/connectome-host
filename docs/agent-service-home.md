@@ -82,8 +82,9 @@ Before any later pilot, separately qualify the selected connector's own-send
 filter (including startup/profile-read failure behavior). The inspected public
 Zulip connector can have unknown self identity after a failed profile read.
 Do not attest readiness without that qualification. Display content is built
-from fixed labels and typed values and never routed into the host's own model
-context; the host cannot promise a connector will not echo messages.
+from fixed labels and typed values (plus a bounded provider refusal category,
+described below) and never routed into the host's own model context; the host
+cannot promise a connector will not echo messages.
 
 Private vs public stream, access, grants and subscriptions are operator
 deployment policy. Provision/qualify them separately; this feature creates
@@ -142,10 +143,15 @@ policy before a pilot. No live qualification/activation is part of this slice.
   can drop its alert); a further superseding clear of the successor hands it
   to the next successor.
   `inference:completed` and `inference:turn_ended` both close a matching
-  subject's `hard-down`, `refusal-offpath` and `context-maintenance-failed`
-  incidents, including for a child agent, as a successful turn closes those
-  legacy episodes; AF emits no source clear for them. In AF 0.35.1
-  `inference:completed` precedes refusal reporting and has no stop
+  subject's `hard-down` and `context-maintenance-failed` incidents, including
+  for a child agent; AF emits no source clear for them. The shared adapter
+  cannot tell which agent made an off-path call, so its `refusal-offpath`
+  alert names `host`, and either trace from any agent closes that incident.
+  (Legacy notices do not end an off-path refusal on a turn. They end it once
+  every configured status channel has acknowledged its post, so a post whose
+  receipt is lost can go out twice, and with no status channels configured it
+  ends at once without a post.)
+  In AF 0.35.1 `inference:completed` precedes refusal reporting and has no stop
   reason, so it does not clear refusal or context-refusal;
   `inference:turn_ended` can close those as well. When an agent ends
   (`dendrite:agent-ended`, as when a child is released), AF forgets its
@@ -174,9 +180,11 @@ policy before a pilot. No live qualification/activation is part of this slice.
   even when the alert reports a one-off event. No cause or offending message
   is guessed from the last inbound item.
 
-The journal, Zulip display and inline JSON attachment contain **no diagnostic
-free text**. They carry fixed labels (including a fixed set of alert kinds),
-times, IDs, counts and delivery state, plus each incident's **subject** label.
+The journal and inline JSON attachment contain **no diagnostic free text**,
+and the Zulip display none beyond a refusal post's provider category, which
+is passed through verbatim when bounded (see below). They carry fixed labels
+(including a fixed set of alert kinds), times, IDs, counts and delivery
+state, plus each incident's **subject** label.
 The host agent's configured name and known MCP server IDs can appear
 verbatim. Known IDs are not necessarily operator-chosen: an agent-deployed
 server ID persisted in the runtime MCP overlay can appear as a subject label
