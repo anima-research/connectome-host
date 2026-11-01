@@ -147,10 +147,12 @@ policy before a pilot. No live qualification/activation is part of this slice.
   for a child agent; AF emits no source clear for them. The shared adapter
   cannot tell which agent made an off-path call, so its `refusal-offpath`
   alert names `host`, and either trace from any agent closes that incident.
-  (Legacy notices do not end an off-path refusal on a turn. They end it once
-  every configured status channel has acknowledged its post, so a post whose
-  receipt is lost can go out twice, and with no status channels configured it
-  ends at once without a post.)
+  (Legacy notices do not end the process-wide `host` off-path refusal on a
+  turn. They end it once every configured status channel has acknowledged its
+  post, so a post whose receipt is lost can go out twice, and with no status
+  channels configured it ends at once without a post. An off-path refusal
+  keyed to a named agent is cleared by that agent's turn, like its other
+  kinds.)
   In AF 0.35.1 `inference:completed` precedes refusal reporting and has no stop
   reason, so it does not clear refusal or context-refusal;
   `inference:turn_ended` can close those as well. When an agent ends
