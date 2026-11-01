@@ -171,22 +171,30 @@ export function App() {
 
   /** `planned`: a health read wrote the row's words (a provider-wait row
    *  of its own); any other upsert (agent-framework's alert) marks the row
-   *  as not the planner's, and a read then keeps its words. */
-  const upsertOpsAlert = (kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false): void => {
+   *  as not the planner's, and a read then keeps its words. `more.model`:
+   *  the model agent-framework's provider-wait trace names (a read keeps
+   *  it); `more.keepAt`: only the buttons changed, so the row keeps its
+   *  place in the strip. */
+  const upsertOpsAlert = (
+    kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false,
+    more: { model?: string; keepAt?: boolean } = {},
+  ): void => {
     const key = `${agent}:${kind}`;
     setOpsAlerts((prev) => {
       const next = new Map(prev);
       const existing = next.get(key);
+      const model = planned ? undefined : more.model ?? (bump ? undefined : existing?.model);
       next.set(key, {
         key,
         kind,
         agent,
         message,
-        at: Date.now(),
+        at: more.keepAt && existing ? existing.at : Date.now(),
         count: existing ? existing.count + (bump ? 1 : 0) : 1,
         scope: 'local',
         ...(actions ? { actions } : existing?.actions ? { actions: existing.actions } : {}),
         ...(planned ? { planned: true } : {}),
+        ...(model !== undefined ? { model } : {}),
       });
       return next;
     });
@@ -210,8 +218,12 @@ export function App() {
     }
     // A provider-wait trace rewrites the row's words for a wait the planned
     // Release buttons may not name: they go until the next health read.
-    const actions = readActions((e.data as { actions?: unknown } | undefined)?.actions);
-    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined));
+    // Its model is kept: a read offers that model's waits, and those that
+    // alert on their own, on this row.
+    const data = e.data as { actions?: unknown; model?: unknown } | undefined;
+    const actions = readActions(data?.actions);
+    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined), false,
+      kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {});
   };
 
   const readActions = (raw: unknown): CredentialAction[] | undefined => {
@@ -274,8 +286,10 @@ export function App() {
    *  is waiting from the click on, and ends on this frame's answer or error
    *  reply, or (a closed socket, no answer in time) as unanswered; only the
    *  agent's latest click writes it. The next health read
-   *  replans the provider-wait row from the waits still held (gone if none
-   *  is, as after a release that lifted them all). A client not known to be
+   *  replans the provider-wait row from the waits still held (a row of the
+   *  planner's own is gone if none is, as after a release that lifted them
+   *  all; agent-framework's own row stays until dismissed, without the
+   *  buttons of waits that no longer hold). A client not known to be
    *  full-authority now has no button (withReleaseGated), and sends nothing,
    *  asked again after the confirmation. `unreadableRecords`: the wait reads
    *  like agent-framework's hold for unreadable records, and the question
@@ -343,7 +357,7 @@ export function App() {
     });
     for (const key of plan.remove) removeOpsAlert(key);
     for (const u of plan.upsert) {
-      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions, u.planned === true);
+      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions, u.planned === true, { keepAt: u.keepAt });
     }
   };
 
@@ -2540,7 +2554,7 @@ const COMMANDS: CommandHint[] = [
   { name: '/mcp', blurb: 'list/add/remove/env MCPL servers' },
   { name: '/tools', blurb: 'each tool\'s effective class and its source' },
   { name: '/fleet', blurb: 'list/peek/stop/restart fleet children' },
-  { name: '/release-provider-wait', blurb: 'lift a provider usage-limit wait: [agent] [model|*]' },
+  { name: '/release-provider-wait', blurb: 'lift a provider\'s stated retry-after wait: [agent] [model|*]' },
   { name: '/clear', blurb: 'clear conversation display' },
   { name: '/quit', blurb: 'export lessons + exit' },
 ];

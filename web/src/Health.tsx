@@ -23,6 +23,8 @@ export interface OpsAlert {
    *  agent-framework's own alert): only such a row is rewritten or taken
    *  away by a later read. */
   planned?: boolean;
+  /** agent-framework's provider-wait row: the model its trace named. */
+  model?: string;
 }
 
 export interface CredentialAction {

@@ -206,14 +206,14 @@ describe('a provider-wait row (#760)', () => {
   test("agent-framework's own row keeps its words, gets the Release buttons, and is never taken away by a read", () => {
     const runAlert = "a turn's 13 stated waits in a row on claude-x span 65 min since 2026-12-06T12:00:00.000Z: rate limited; " +
       "a provider stating waits that long in a row points to the account's rate limit or quota, or this host's load";
-    const rows = new Map<string, Row>([
-      ['main:provider-wait', { message: runAlert }],
+    const rows = new Map<string, Row & { model?: string }>([
+      ['main:provider-wait', { message: runAlert, model: 'claude-x' }],
       ['framework:provider-wait', { message: 'recorded provider waits could not be read' }],
       ['fork-1:provider-wait', { message: 'provider wait on claude-x holds until …' }],
     ]);
     // Between two short waits: nothing holds the agent, and the alert stays as it was.
     planOnto({ sessionId: 'sess-a', agents: [{ name: 'main', providerAdmission: { providerWaits: [] } }] }, rows, true);
-    expect(rows.get('main:provider-wait')).toEqual({ message: runAlert });
+    expect(rows.get('main:provider-wait')).toEqual({ message: runAlert, model: 'claude-x' });
     // A short wait holds it: the alert's words stay, and it offers that wait's release.
     const short = { model: 'claude-x', until: '2026-12-06T13:05:00.000Z', setAt: '2026-12-06T13:00:00.000Z' };
     planOnto(held([short]), rows, true);
@@ -385,6 +385,7 @@ describe('a provider-wait row (#760)', () => {
     expect(asked).toContain('every model');
     expect(asked).toContain("If this is agent-framework's hold for that, the release lasts only until this host restarts");
     expect(asked).toContain('"in-process override" for that hold, "recorded" for a recorded wait');
+    expect(asked).toContain("or \"pending\" when the release's record has not landed yet, which a restart may undo");
     // Beside a recorded wait on another model, the look is still carried to the question.
     const both = new Map<string, Row>();
     planOnto(held([UNREADABLE, { ...WAIT, model: 'other' }]), both, true);
@@ -413,6 +414,28 @@ describe('a provider-wait row (#760)', () => {
     expect(planHealthAlerts(held(), rows, { canRelease: true }).upsert).toEqual([]);
     const shown = withReleaseGated([...rows.entries()].map(([key, r]) => ({ key, ...r })), true);
     expect(shown.find((a) => a.key === 'fork-1:provider-wait')!.actions).toEqual([]);
+  });
+
+  // R2-2: agent-framework's row offers only its own model's waits, and
+  // waits that alert on their own, each named on its button.
+  test("agent-framework's row offers its model's waits and alerting ones only, named, and keeps its age", () => {
+    const rows = new Map<string, Row & { model?: string }>([
+      ['main:provider-wait', { message: 'provider wait on claude-x holds until yesterday (… usage limit) …', model: 'claude-x' }],
+    ]);
+    const short = (model: string) => ({ model, until: '2026-12-06T13:00:30.000Z', setAt: '2026-12-06T13:00:00.000Z' });
+    const plan = (h: HealthSnapshot) => planHealthAlerts(h, rows, { canRelease: true, shownSession: 'sess-a' });
+    // Only a short wait on another model: nothing to offer, nothing to change.
+    expect(plan(held([short('claude-y')])).upsert).toEqual([]);
+    // A short wait on the row's model: offered, with the model on the button, and the row keeps its age.
+    let up = plan(held([short('claude-x')])).upsert;
+    expect(up.map((u) => u.actions!.map((a) => [a.id, a.label]))).toEqual([[[id('claude-x'), 'Release claude-x']]]);
+    expect(up[0]!.keepAt).toBe(true);
+    // A wait on another model that alerts on its own is offered beside it.
+    up = plan(held([short('claude-x'), short('claude-y'), { ...WAIT, model: 'claude-z' }])).upsert;
+    expect(up[0]!.actions!.map((a) => a.label)).toEqual(['Release claude-x', 'Release claude-z']);
+    // A row from a trace without a model offers only alerting waits.
+    rows.set('main:provider-wait', { message: 'a run alert' });
+    expect(plan(held([short('claude-x')])).upsert).toEqual([]);
   });
 
   test('names each model on its button when more than one wait holds the agent', () => {

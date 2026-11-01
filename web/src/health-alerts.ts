@@ -11,6 +11,8 @@ export interface HealthAlertUpsert {
   /** True for a provider-wait row whose words the planner wrote: only such
    *  a row is rewritten or taken away by a later read. */
   planned?: boolean;
+  /** Only the buttons changed: the row keeps its age in the strip. */
+  keepAt?: boolean;
 }
 
 export interface HealthAlertPlan {
@@ -26,8 +28,10 @@ const EXHAUSTED = 'inference-exhausted';
  *  health read keeps to that policy: it plans a row of its own only for a
  *  wait agent-framework would alert on itself (waitAlertsOnItsOwn), rewrites
  *  and takes away only the rows it wrote, and leaves agent-framework's own
- *  row's words as they are, giving it the Release buttons for the waits that
- *  hold the agent now; that row stays until it is dismissed. A row for an
+ *  row's words as they are, giving it Release buttons, each naming its
+ *  model, for the waits now holding the agent on the model its trace named
+ *  and for any that alert on their own; that row stays until it is
+ *  dismissed. A row for an
  *  agent the snapshot doesn't list stays, without its Release buttons: a
  *  disposed fork's wait stays recorded, and so does `framework`'s row for
  *  waits that could not be read. No provider-wait row is planned before the
@@ -174,7 +178,8 @@ export function releaseConfirmation(frame: ReleaseProviderWaitMessage, unreadabl
     if (!unreadableRecords) return every;
     return every + " The wait's reason says the recorded provider waits could not be read. " +
       "If this is agent-framework's hold for that, the release lasts only until this host restarts, and the hold is back then if they still can't be read. " +
-      'The host\'s answer says which: "in-process override" for that hold, "recorded" for a recorded wait.';
+      'The host\'s answer says which: "in-process override" for that hold, "recorded" for a recorded wait, ' +
+      'or "pending" when the release\'s record has not landed yet, which a restart may undo.';
   }
   return `Lift ${frame.agent}'s provider wait on ${JSON.stringify(frame.model)} now? The provider may refuse calls until its limit resets.`;
 }
@@ -253,7 +258,7 @@ function agentOf(key: string, kind: string): string | undefined {
  *  provider-wait row either; one asked after the welcome does. */
 export function planHealthAlerts(
   h: HealthSnapshot,
-  current: ReadonlyMap<string, { message: string; actions?: CredentialAction[]; planned?: boolean }>,
+  current: ReadonlyMap<string, { message: string; actions?: CredentialAction[]; planned?: boolean; model?: string }>,
   opts: { canRelease?: boolean; shownSession?: string | null; welcomedSinceAsked?: boolean } = {},
 ): HealthAlertPlan {
   const plan: HealthAlertPlan = { upsert: [], remove: [] };
@@ -294,11 +299,11 @@ export function planHealthAlerts(
   // was in flight: one asked before welcome(B) may be A's.
   const ofShownSession = opts.shownSession != null &&
     (session === opts.shownSession || (session === '' && opts.welcomedSinceAsked !== true));
-  const releaseButtons = (agent: string, waits: ReadonlyArray<{ model: string; until: string | null; reason?: string }>): CredentialAction[] =>
+  const releaseButtons = (agent: string, waits: ReadonlyArray<{ model: string; until: string | null; reason?: string }>, nameModel = false): CredentialAction[] =>
     opts.canRelease && session !== ''
       ? waits.map((w) => ({
         id: releaseActionId(session, agent, w.model, looksLikeUnreadableHold(w)),
-        label: w.model === EVERY_MODEL ? 'Release all models' : waits.length === 1 ? 'Release' : `Release ${modelText(w.model)}`,
+        label: w.model === EVERY_MODEL ? 'Release all models' : waits.length === 1 && !nameModel ? 'Release' : `Release ${modelText(w.model)}`,
         // agent-framework takes '*' as every model, whatever wait it is listed for.
         hint: looksLikeUnreadableHold(w)
           ? `Lift every one of ${agent}'s waits, on every model, now (if this is the hold for unreadable records, until this host restarts)`
@@ -316,10 +321,12 @@ export function planHealthAlerts(
     if (was !== undefined && was.planned !== true) {
       // agent-framework's own alert (its long wait, or its run of short
       // ones): its words stay, and it stays until dismissed. It offers the
-      // release of whatever holds the agent now.
-      const actions = releaseButtons(a.name, waits);
+      // release of the waits on the model its trace named, and of any wait
+      // that alerts on its own, each button naming its model.
+      const offered = waits.filter((w) => w.model === was.model || waitAlertsOnItsOwn(w));
+      const actions = releaseButtons(a.name, offered, true);
       if (!sameActions(was.actions, actions)) {
-        plan.upsert.push({ kind: PROVIDER_WAIT, agent: a.name, message: was.message, actions, planned: false });
+        plan.upsert.push({ kind: PROVIDER_WAIT, agent: a.name, message: was.message, actions, planned: false, keepAt: true });
       }
       continue;
     }
@@ -331,7 +338,7 @@ export function planHealthAlerts(
     const message = 'Held by a provider wait: ' + alerting.map(waitText).join('; ');
     const actions = releaseButtons(a.name, alerting);
     if (was?.message !== message || !sameActions(was.actions, actions)) {
-      plan.upsert.push({ kind: PROVIDER_WAIT, agent: a.name, message, actions, planned: true });
+      plan.upsert.push({ kind: PROVIDER_WAIT, agent: a.name, message, actions, planned: true, keepAt: was?.message === message });
     }
   }
   if (Array.isArray(agents)) {
@@ -345,7 +352,7 @@ export function planHealthAlerts(
       if (waiting !== undefined && !present.has(waiting) && row.actions?.some(isReleaseAction)) {
         plan.upsert.push({
           kind: PROVIDER_WAIT, agent: waiting, message: row.message,
-          actions: row.actions.filter((x) => !isReleaseAction(x)), planned: row.planned === true,
+          actions: row.actions.filter((x) => !isReleaseAction(x)), planned: row.planned === true, keepAt: true,
         });
       }
     }

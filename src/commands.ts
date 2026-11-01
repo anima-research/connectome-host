@@ -23,7 +23,7 @@
  *   /usage         — Show session token usage and costs
  *   /bug <text>    — Assemble a bug report to file on GitHub (nothing is sent)
  *   /update        — Update, Restart and Go back
- *   /release-provider-wait [agent] [model|*] — Lift a provider usage-limit wait (console and full Web UI only)
+ *   /release-provider-wait [agent] [model|*] — Lift a provider's stated retry-after wait (console and full Web UI only)
  *   /help          — List commands
  */
 
@@ -394,7 +394,7 @@ function dispatchCommand(command: string, cmd: string, change: string | null, ap
           { text: '  /bug <text>            Assemble a bug report to file on GitHub: shown first, nothing sent', style: 'system' },
           { text: '  /fleet                 Show / peek / stop / restart cross-process children', style: 'system' },
           { text: '                         (subcommands: list | status [name] | view | peek <name> | stop <name> | restart <name>)', style: 'system' },
-          { text: '  /release-provider-wait [agent] [model|*]  Admin: lift a provider usage-limit wait (this console or a full Web UI)', style: 'system' },
+          { text: '  /release-provider-wait [agent] [model|*]  Admin: lift a provider\'s stated retry-after wait (this console or a full Web UI)', style: 'system' },
           { text: '  /update                Whether a newer release is out, and this install\'s update state', style: 'system' },
           { text: '                         (subcommands: check | install | restart [wait | now | resume | <version>] | back [(keep | restore) [<version>]])', style: 'system' },
         ],

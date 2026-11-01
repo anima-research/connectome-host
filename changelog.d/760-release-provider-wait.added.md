@@ -1,7 +1,8 @@
 - **`/release-provider-wait [agent] [model|*]`** lifts a provider wait (a
   lone `*` is every model of the host's agent): the
-  stated retry-after agent-framework records after a provider usage limit and
-  keeps across restarts. It calls the framework's release, which records the
+  stated retry-after agent-framework records for any provider error that
+  states one (a usage limit, or an ordinary 429/529 retry-after) and keeps
+  across restarts. It calls the framework's release, which records the
   override, the same release agent-framework's `host.releaseProviderWait` and
   `release-provider-wait` host command make. It lists what the release
   lifted. agent-framework also offers the release to the agent's compression
@@ -19,9 +20,12 @@
   own ways in are unchanged: its API's `host.releaseProviderWait`, and its
   `release-provider-wait` host command for an MCPL server the recipe gives
   `allowHostCommands: true`; those skip the host's switch refusals (#760).
-- **Web UI:** agent-framework's `provider-wait` alert row now has a Release
-  button, and keeps agent-framework's words, including its alert on a run of
-  short waits, until it is dismissed. Where no such row has come (a page
+- **Web UI:** agent-framework's `provider-wait` alert row now has Release
+  buttons, and keeps agent-framework's words, including its alert on a run of
+  short waits, until it is dismissed. It offers only the waits now holding
+  the agent on the model its alert named, and any that agent-framework would
+  alert on itself; each button names its model, and a change of buttons
+  alone keeps the row's place in the strip. Where no such row has come (a page
   loaded after the alert), a wait agent-framework would alert on itself, one
   held until released or for more than an hour, gets a row of its own: the
   model, until when, and when it was set, read from the health snapshot. A
@@ -37,7 +41,8 @@
   that reads so, the confirmation says that if it is that hold, the
   release lasts only until the host restarts, and that the host's answer
   tells which it was ("in-process override" for that hold, "recorded" for
-  a recorded wait).
+  a recorded wait, or "pending", which a restart may undo, when the
+  release's record has not landed yet).
   Provider-wait rows and Release answers are dropped when another session is
   shown, and the new session's are read at once. No provider-wait row is
   planned before the page's first welcome (the page reads health before the
