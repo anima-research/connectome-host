@@ -6,65 +6,15 @@ import {
   type FrameworkConfig,
   type SubconsciousConfig,
 } from '@animalabs/agent-framework';
+import { AutobiographicalStrategy as HostAutobiographicalStrategy } from '@animalabs/context-manager';
 import type { Recipe, RecipeKvUnifiedConfig, RecipeStrategy } from './recipe.js';
 import { anthropicCacheReadMultiplier, openaiCacheMultipliers } from './call-pricing.js';
 import { resolvePromptCaching } from './framework-agent-config.js';
+import { memoryDefaults } from './memory-defaults.js';
 import { defaultRecentWindowTokens, headWindowTokens } from './recipe-fit.js';
 import { FrontdeskStrategy } from './strategies/frontdesk-strategy.js';
 import { isBuiltinStrategyType, type ExtensionRegistry } from './extensions.js';
-
-const PASSTHROUGH_KEYS: ReadonlyArray<keyof RecipeStrategy> = [
-  'enforceBudget',
-  'maxSpeculativeL1s',
-  'carryStrandedSummaries',
-  'compressionRefusalCurveFallbacks',
-  'compressionContextBudgetTokens',
-  'compressionSourceOnly',
-  'compressionSourceOnlyFallback',
-  'compressionMergeSourceOnly',
-  'compressionMergeSourceOnlyFallback',
-  'compressionToolProseFallback',
-  'compressionSplitFallback',
-  'compressionSplitPlaceholder',
-  'compressionSplitMaxCallsPerChunk',
-  'compressionSplitMaxCallsPer10Min',
-  'compressionFallbackModel',
-  'compressionRecallBudgetTokens',
-  'recoverLiteralThinkingWrappedCompression',
-  'positionedRecallPairs',
-  'recallHeaderTemplate',
-  'carrierPolicy',
-  'targetChunkTokens',
-  'mergeThreshold',
-  'mergeMaxSourceSpanMessages',
-  'summaryTargetTokens',
-  'productionBudgetTokens',
-  'l1BudgetTokens',
-  'l2BudgetTokens',
-  'l3BudgetTokens',
-  'toolResultMaxLastN',
-  'toolUseInputMaxTokens',
-  'maxLiveImages',
-  'imageStripDepthTokens',
-  'maxLiveImageBytes',
-  'adaptiveResolution',
-  'kvStableReachTokens',
-  'kvStableQualityGapRatio',
-  'compressionSlackRatio',
-  'overBudgetGraceRatio',
-  'foldingStrategy',
-  'kvUnified',
-  'speculativeProduction',
-  'l1HoldbackChunks',
-  'summaryParticipant',
-  'summarySystemPrompt',
-  'summaryUserPrompt',
-  'summaryContextLabel',
-  'witnessedBeforeSequence',
-  'witnessedInstruction',
-  'identityReminder',
-  'witnessedIdentityReminder',
-];
+import { PASSTHROUGH_KEYS, validateBuiltinStrategy } from './recipe-strategy.js';
 
 /**
  * Cache prices are multiples of the model's base input price, as the
@@ -72,7 +22,9 @@ const PASSTHROUGH_KEYS: ReadonlyArray<keyof RecipeStrategy> = [
  * on the 5-minute one, and Bedrock has only the 5-minute cache. Reads, and
  * OpenAI's prices, come from the pricing table (anthropicCacheReadMultiplier,
  * openaiCacheMultipliers), where Sonnet 5.5 takes 0.1x, as its entry
- * explains.
+ * explains. The budget band's top, the over-budget penalty, `adoptEpsilon`
+ * and `thinkingLambda` are the model's set's (memory-defaults.ts): a model
+ * that binds its thinking gets the block that folds seldom and far.
  */
 export function standardKvUnifiedConfig(recipe: Recipe, model: string): RecipeKvUnifiedConfig {
   const provider = recipe.agent.provider;
@@ -83,13 +35,14 @@ export function standardKvUnifiedConfig(recipe: Recipe, model: string): RecipeKv
     : provider === 'openai-responses' || provider === 'openai-codex'
       ? openaiCacheMultipliers(model, provider === 'openai-codex' ? 'codex' : 'api')
       : { read: anthropicCacheReadMultiplier(model), write: ttl === '5m' ? 1.25 : 2 };
+  const { solver } = memoryDefaults(model);
   return {
     policy: {
       alpha: 0.7,
       budgetLowRatio: 0.6,
-      budgetHighRatio: 0.85,
+      budgetHighRatio: solver.budgetHighRatio,
       budgetUnderLambda: 1_000,
-      budgetOverLambda: 4_000,
+      budgetOverLambda: solver.budgetOverLambda,
       cacheLambda: 1,
       cacheScale: 100_000,
       cacheReadPrice: prices.read,
@@ -105,7 +58,8 @@ export function standardKvUnifiedConfig(recipe: Recipe, model: string): RecipeKv
     continuityBucketSize: 50_000,
     fidelityBucketSize: 100_000,
     labelCeiling: 100_000,
-    adoptEpsilon: 3_000,
+    adoptEpsilon: solver.adoptEpsilon,
+    ...(solver.thinkingLambda !== undefined ? { thinkingLambda: solver.thinkingLambda } : {}),
     treeifyNonContiguousSummaries: false,
     preserveGapBearingSummaries: false,
     hysteresisCertificate: true,
@@ -128,6 +82,7 @@ export function buildFrameworkStrategy(
   agentName?: string,
 ): ContextStrategy {
   const strategyConfig = recipe.agent.strategy;
+  if (strategyConfig) validateBuiltinStrategy(strategyConfig as unknown as Record<string, unknown>);
   const strategyType = strategyConfig?.type ?? 'autobiographical';
 
   if (!isBuiltinStrategyType(strategyType)) {
@@ -144,6 +99,15 @@ export function buildFrameworkStrategy(
       model,
       timeZone,
     });
+  }
+  // Validation uses the host's CM, but construction uses AF's re-export.
+  // A different copy can accept unknown options while silently ignoring them.
+  // Conservatively require class identity only for this opt-in feature; do not
+  // infer support from instance/config fields or impose this on legacy recipes.
+  if (strategyConfig?.compressionInstructions !== undefined && AutobiographicalStrategy !== HostAutobiographicalStrategy) {
+    throw new TypeError(
+      'Recipe compressionInstructions requires agent-framework and host to use the same @animalabs/context-manager; deduplicate @animalabs/context-manager.',
+    );
   }
   const autobiographicalOpts: Record<string, unknown> = {
     headWindowTokens: headWindowTokens(recipe),

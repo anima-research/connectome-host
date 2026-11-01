@@ -122,8 +122,9 @@ import {
   runningFit,
 } from './recipe.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
-import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
+import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
+import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
 import { AUDIT_STORES_FLAG, auditStoresFromEntry, checkActiveStore, placesOnTrial } from './update/audit-stores.js';
@@ -297,17 +298,9 @@ async function createFramework(
 
   let subagentModule: SubagentModule | null = null;
   if (modules.subagents) {
-    const subagentConfig = typeof modules.subagents === 'object' ? modules.subagents : {};
-    subagentModule = new SubagentModule({
-      parentAgentName: agentName,
-      provider: resolveProvider(recipe),
-      formatter: recipe.agent.formatter,
-      defaultModel: subagentConfig.defaultModel || model,
-      defaultMaxTokens: subagentConfig.defaultMaxTokens,
-      ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
-      ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
-      timeZone,
-    });
+    // The recipe's promptCaching and cacheTtl ride in it, for each
+    // subagent's own config (#339).
+    subagentModule = new SubagentModule(subagentModuleConfig(recipe, agentName, model, timeZone));
     moduleInstances.push(subagentModule);
   }
 
@@ -476,6 +469,7 @@ async function createFramework(
     identityModule = new IdentityModule({
       keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
       home: idCfg.home ?? process.env.IDENTITY_HOME ?? 'id.animalabs.ai',
+      ...(idCfg.homes ? { homes: idCfg.homes } : {}),
       ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
     });
     moduleInstances.push(identityModule);
@@ -956,6 +950,7 @@ async function main() {
   await waitToBeListed();
   installHere = releaseHere();
   if (installHere !== null) armTrialLog(installHere);
+  const modelFactsFile = join(config.dataDir, 'model-facts.json');
   try {
     // mkdirSync's mode applies only to the directories it creates.
     mkdirSync(config.dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -964,12 +959,40 @@ async function main() {
     console.error('Set DATA_DIR to a path where this user has or can make a directory, or fix what the error names.');
     process.exit(1);
   }
+  // The recipe loads against the host's own tables alone. The facts come
+  // after: what the last start kept, then what this start's read replaces,
+  // and the fit is decided once on those, below, so a kept file can't refuse
+  // a start that a read would have passed (and the read names what it did).
   const operator = await resolveRecipe();
   const own = startOwnSettings(operator, config.dataDir);
   for (const line of own.log) console.log(line);
   const recipe = own.check.recipe;
   const provider = resolveProvider(recipe);
+  let factsRead: string[] = [];
+  if (provider === 'anthropic') {
+    loadModelFacts(modelFactsFile);
+    ({ read: factsRead } = await refreshModelFacts({
+      models: [resolveModel(recipe), typeof recipe.modules?.subagents === 'object' ? recipe.modules.subagents.defaultModel : undefined,
+        typeof recipe.modules?.retrieval === 'object' ? recipe.modules.retrieval.model : undefined],
+      stateFile: modelFactsFile,
+      baseURL: process.env.ANTHROPIC_BASE_URL || undefined,
+      apiKey: config.apiKey || undefined,
+      authToken: config.authToken || undefined,
+    }));
+  }
   const fit = runningFit(recipe, config.model);
+  if (fit.checked && !fit.fits) {
+    // Decided once, here, with the facts: a load-time refusal saw the tables
+    // alone. Where the facts the refusal rests on are the kept file's and not
+    // this start's read, say so, with the way out.
+    const model = resolveModel(recipe);
+    const kept = modelFacts(model);
+    const onKept = kept !== undefined && !factsRead.includes(model);
+    console.error(fit.refusal + (onKept
+      ? ` This rests on what ${modelFactsFile} kept from a read at ${kept.readAt}, which this start's read didn't replace; MODEL_FACTS=off starts without that file.`
+      : ''));
+    process.exit(1);
+  }
   if (!fit.checked) console.log(fit.line);
   // Once per process, before the runtimes own stderr, and into their logs:
   // a session switch builds the framework again, and the warning depends on

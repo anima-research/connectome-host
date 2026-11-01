@@ -10,16 +10,19 @@ type Socket = { send(data: string): void; close(code?: number): void };
 const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length > 0) cleanups.pop()!(); });
 
-type Host = { ack: { scopes: string[] } | null; signIn: string | null; sockets: Set<Socket> };
+type Host = { ack: { scopes: string[] } | null; signIn: string | null; quiet: boolean; sockets: Set<Socket> };
 
-function connect(ack: { scopes: string[] } | null, signIn: string | null = null): { host: Host; wire: WireClient } {
-  const host: Host = { ack, signIn, sockets: new Set<Socket>() };
+/** `quiet`: the host says nothing when a connection opens, until the test
+ *  speaks for it. */
+function connect(ack: { scopes: string[] } | null, signIn: string | null = null, quiet = false): { host: Host; wire: WireClient } {
+  const host: Host = { ack, signIn, quiet, sockets: new Set<Socket>() };
   const server = Bun.serve({
     port: 0,
     fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response('no', { status: 400 })),
     websocket: {
       open(ws) {
         host.sockets.add(ws);
+        if (host.quiet) return;
         if (host.signIn !== null) {
           ws.send(JSON.stringify({ type: 'observer-auth-required', host: host.signIn }));
           return;
@@ -81,6 +84,44 @@ describe("the page's wire", () => {
     for (const ws of host.sockets) ws.close();
     await until('the second grant', () => (wire.observer()?.scopes.length ?? 0) === 2);
     expect(wire.observerState()).toBe('observer');
+  });
+
+  test("the page is known to be a full-authority client only once the host has welcomed it without an observer's grant", async () => {
+    // A page that just loaded: open, but not yet answered. Its observer state
+    // is 'none' either way, so only fullAuthority tells a full client apart.
+    const { host, wire } = connect(null, null, true);
+    await until('the connection', () => wire.status() === 'open');
+    await Bun.sleep(20);
+    expect(wire.observerState()).toBe('none');
+    expect(wire.fullAuthority()).toBe(false);
+
+    for (const ws of host.sockets) ws.send(JSON.stringify({ type: 'welcome' }));
+    await until("the full client's welcome", () => wire.fullAuthority());
+
+    // A reconnect is not known again until its own welcome.
+    for (const ws of host.sockets) ws.close();
+    await until('the reconnect', () => wire.status() === 'reconnecting');
+    expect(wire.fullAuthority()).toBe(false);
+    await until('the second connection', () => wire.status() === 'open' && host.sockets.size === 1);
+    await Bun.sleep(20);
+    expect(wire.fullAuthority()).toBe(false);
+
+    // An observer's welcome comes after its grant: it never is.
+    for (const ws of host.sockets) {
+      ws.send(JSON.stringify({ type: 'observer-ack', scopes: ['health'], sessionToken: 'a'.repeat(64), label: 'probe' }));
+      ws.send(JSON.stringify({ type: 'welcome' }));
+    }
+    // The welcome that follows the grant has been taken in, not just the grant.
+    await until("the observer's welcome", () => wire.observerState() === 'observer' && wire.lastMessage()?.type === 'welcome');
+    expect(wire.fullAuthority()).toBe(false);
+  });
+
+  test('a page that closes its wire is no longer full-authority, at once', async () => {
+    const { wire } = connect(null);
+    await until("the full client's welcome", () => wire.fullAuthority());
+    wire.close();
+    expect(wire.status()).toBe('closed');
+    expect(wire.fullAuthority()).toBe(false);
   });
 
   test('a connection the host refuses (4401) leaves the page with no grant', async () => {

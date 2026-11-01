@@ -1,7 +1,9 @@
 import { isAbsolute } from 'node:path';
 import * as z from 'zod';
 import { resolveClockConfig, WorkspaceModule } from '@animalabs/agent-framework';
+import type { CompressionInstructions } from '@animalabs/context-manager';
 import { ENV_REFERENCE } from './recipe-document.js';
+import { validateBuiltinStrategy } from './recipe-strategy.js';
 import { shown } from './modules/shown.js';
 import { noteRecipeWarning } from './recipe-warnings.js';
 import { REASONING_EFFORTS } from './modules/settings-module.js';
@@ -404,7 +406,8 @@ const strategyShape = {
   /** Verbatim tail. When unset, 40% of the compile budget (120k of a 300k
    *  budget), or 40% of the budget less agent.maxTokens where the head and
    *  that tail wouldn't fit beside agent.maxTokens with overBudgetGraceRatio's
-   *  grace. */
+   *  grace; on a model that binds its thinking, 100k where either comes to
+   *  more (memory-defaults.ts). */
   recentWindowTokens: number().optional(),
   compressionModel: text().optional(),
   /** Cap compression `max_tokens` at the compression model's OUTPUT ceiling.
@@ -548,6 +551,11 @@ const strategyShape = {
    *  participant surfaces in the compiled prompt as another voice speaking in
    *  first person about the agent. */
   summaryParticipant: text().optional(),
+  /** Per-phase CM summarizer instructions, for the built-in autobiographical
+   * strategy only. Templates need no preset; omitted slots keep built-ins.
+   * The built-in boundary delegates validation to CM; extensions own this key.
+   * See docs/compression-instructions.md. */
+  compressionInstructions: z.custom<CompressionInstructions>().optional(),
   summarySystemPrompt: text().optional(),
   summaryUserPrompt: text().optional(),
   /** The `Context Manager` turn before a summary in the compiled context,
@@ -820,7 +828,9 @@ const agentShape = {
    * This configures tool visibility; dispatch enforcement belongs to the framework. */
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
-  /** The reply's max_tokens; 16,384 when unset. On a model the host knows a
+  /** The reply's max_tokens. When unset, 32,000 on a model that binds its
+   *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
+   *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
    *  window for (on Anthropic's API, recipe-fit.ts), a load that resolves
    *  the system prompt refuses one over the model's maximum output. */
   maxTokens: number().optional(),
@@ -839,8 +849,9 @@ const agentShape = {
   /** Per-agent context compile budget (input tokens), which holds
    *  maxTokens for the reply. When unset: on a model the host knows a window
    *  for (on Anthropic's API, recipe-fit.ts), with a maxTokens that is unset
-   *  or a positive number, the smaller of 300k and the window less the system
-   *  prompt and 32k for the tools; otherwise 300k. Where the host knows the
+   *  or a positive number, the smaller of the model's default (830k where it
+   *  binds its thinking, else 300k: memory-defaults.ts) and the window less
+   *  the system prompt and 32k for the tools; otherwise 300k. Where the host knows the
    *  window and maxTokens is unset or a positive number, a load that
    *  resolves the system prompt refuses a budget that
    *  leaves too little room for the head and the verbatim tail once
@@ -1800,7 +1811,11 @@ const history = z.strictObject({
     .optional(),
 }, takes('true, false or an object'));
 
-const identityShape = { home: text().optional(), audience: text().optional() };
+const identityShape = {
+  home: text().optional(),
+  homes: listOf(nonEmptyText(), 'a list of non-empty strings').optional(),
+  audience: text().optional(),
+};
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
 const fleetChildShape = {
@@ -2051,9 +2066,12 @@ const modulesShape = {
    *   request misses the cache from its old place on, and on a model that
    *   binds a reply's thinking to everything before it, every reply after its
    *   old place loses its thinking.
-   * - 'beforeUser' is deprecated (agent-framework#171). It's spliced in again
-   *   before the newest user message at every compile, so it moves, and it
-   *   can split a tool call from its result. Use 'afterUser' or 'system'.
+   * - 'beforeUser' is deprecated (anima-research/agent-framework#171). It is
+   *   placed before the newest user-role message, and a tool result is one,
+   *   so a request rebuilt mid-turn (a retry) can put it between a tool call
+   *   and its result. It moves as 'afterUser' does, missing the prompt cache
+   *   from its old place whenever a newer user message arrives, and losing
+   *   the replies' thinking after that place on a model that binds it.
    */
   instructions: either(instructions, 'true, false or an object').optional(),
   /**
@@ -2153,7 +2171,10 @@ const modulesShape = {
    * ("settings": `toolsets--open {toolset:"settings"}`, then
    * `toolsets--act {tool:"identity--status"}`, or by its own name for an
    * agent that may not call both) — costs no tool slots. `home` defaults to id.animalabs.ai; `audience` is the
-   * default for `token` calls.
+   * default for `token` calls. `homes` lists further home nodes the agent
+   * can enroll at, each with a keypair of its own: an `access` or service
+   * name with no "@" is of `home`, and "<name>@<home>" is of the home it
+   * names.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**
@@ -2837,20 +2858,28 @@ export function unknownRecipeKeys(raw: unknown): string[] {
   return found;
 }
 
+function checkRecipeStrategy(raw: unknown): void {
+  const strategy = valueAt(raw, ['agent', 'strategy']);
+  if (isPlainObject(strategy)) validateBuiltinStrategy(strategy);
+}
+
 /**
  * The recipe that `raw` holds, as the load gives it: a new object, with
  * `agent.systemPrompt` and `agent.cacheTtl` written where they are left out.
  * It writes one warning line naming the keys that unknownRecipeKeys gives,
  * if it gives any, and notes it for the session's log only where the recipe
- * loads. It throws one error whose message names every fault that one parse
- * can judge, printing values as `origin` allows.
+ * loads. An invalid built-in compression instruction setting is refused
+ * before parsing. Otherwise a schema refusal names every fault that one
+ * parse can judge, printing values as `origin` allows.
  */
 export function validateRecipe(raw: unknown, origin: RecipeOrigin = { kind: 'literal' }): Recipe {
+  // Reject invalid templates before warnings can echo arbitrary recipe keys.
+  checkRecipeStrategy(raw);
   const unknownKeys = unknownRecipeKeys(raw);
   const named = isPlainObject(raw) && raw.name !== undefined && origin.kind !== 'resolved' ? ` ${printed(raw.name, ['name'], origin)}` : '';
   const warning = unknownKeys.length > 0 ? `Recipe${named} has keys the host does not read (ignored): ${unknownKeys.join(', ')}.` : undefined;
   if (warning !== undefined) console.warn(warning);
-  const checked = checkRecipe(raw, origin);
+  const checked = checkRecipeShape(raw, origin);
   if (!checked.ok) throw new Error(checked.fault);
   if (warning !== undefined) noteRecipeWarning(warning);
   return checked.recipe;
@@ -2863,6 +2892,16 @@ export type RecipeCheck = { readonly ok: true; readonly recipe: Recipe } | { rea
  * would give, or the message of the error that it would throw.
  */
 export function checkRecipe(raw: unknown, origin: RecipeOrigin = { kind: 'literal' }): RecipeCheck {
+  try {
+    checkRecipeStrategy(raw);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { ok: false, fault: error.message };
+  }
+  return checkRecipeShape(raw, origin);
+}
+
+function checkRecipeShape(raw: unknown, origin: RecipeOrigin): RecipeCheck {
   const result = recipeSchema.safeParse(raw, { error: words });
   return result.success
     ? { ok: true, recipe: result.data }

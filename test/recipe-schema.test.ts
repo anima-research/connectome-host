@@ -208,6 +208,13 @@ describe('null, where the code gives it a meaning, and where it doesn\'t', () =>
     expect(parsed.modules?.ttsRelay).toBe(false);
   });
 
+  test('modules.identity.homes takes the names of further home nodes, and refuses an empty one', () => {
+    const identity = { home: 'id.a.example', homes: ['id.b.example'] };
+    expect(validateRecipe(base({ modules: { identity } })).modules?.identity).toEqual(identity);
+    expect(refusal(() => validateRecipe(base({ modules: { identity: { homes: ['id.b.example', ''] } } }))))
+      .toBe('Recipe modules.identity.homes[1] must be a non-empty string, got "".');
+  });
+
   test('a null at a setting that the code gives no meaning is refused, and the message says to leave the key out only where it may be left out', () => {
     expect(refusal(() => validateRecipe(base({ mcpServers: { x: { command: 'node', toolPrefix: null } } }))))
       .toBe('Recipe mcpServers.x.toolPrefix must be a string, got null; give it a value, or leave the key out.');
