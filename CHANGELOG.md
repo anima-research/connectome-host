@@ -6,6 +6,136 @@ release time — see [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## Unreleased
 
+## 0.29.0 — 2026-11-28
+
+### Breaking
+
+- **Operators: with chronicle 0.8.0, a session's store that has lost its
+  `records.log` no longer opens.** chronicle refuses to open it, so the host
+  can't start that session, and the store audit before an update refuses it
+  too. In an update, the new release opens every session's store before it
+  commits, so one such store keeps it from taking, and the next start goes
+  back to the release before. The error names the missing file and says what
+  to restore. A store that an earlier release wrote, with all its files in
+  place, opens with its records. Before, chronicle 0.7 wrote an empty
+  `records.log` and the store opened without its records, or refused with
+  words about a torn tail. A store that an earlier release opened that way
+  holds an empty `records.log`. Where its `state.bin` holds a state head, it
+  is refused as well, with words that call the log empty. **Who needs to
+  act:** an operator whose session store lost its log.
+  `scripts/connectome-doctor` reports a missing `records.log` for the active
+  session's store. It doesn't flag an empty one, and `connectome doctor`
+  checks neither. **Migration:** restore `records.log` from a copy. Where no
+  copy exists, the error says which files to move out of the store so that it
+  starts over without its records and keeps its blobs.
+- **Operators of the Web UI, and residents with a reply judge, forked
+  subagents or conversation forks: with context-manager 0.29.0, a dry compile
+  under adaptive resolution can be refused where it used to pass.** The
+  autobiographical and frontdesk strategies take adaptive resolution unless a
+  recipe turns it off. The refusal happens when the strategy's fold plan
+  doesn't fit the budget while the context that it emits would. A turn's own
+  compile can still recover where a dry compile is refused. **Who needs to
+  act:** nobody has to change a setting. A resident that set `onError` to
+  `skip` stays unwoken by its judge rules while its previews are refused. With
+  `wake`, the default, such a batch is delivered to the resident, as when its
+  judge fails in any other way. These meet the refusal:
+  - the Web UI's views of the agent's context (its debug context, its context
+    makeup and its context curve), which then fail with it;
+  - the Web UI's settings preview, which then shows the plan's figures with no
+    entries;
+  - a surgery's rollback or suppression in the Web UI, which still succeeds
+    but shows no last visible message;
+  - a resident's reply judge, which reads a preview of the context. The gate
+    counts the refusal as a failure of the judge and does what
+    `modules.wake.judge.onError` says: with `skip`, that batch wakes nobody;
+  - a subagent forked with its parent's context, which then doesn't start. The
+    host compiles the parent's context for the fork at context-manager's
+    default budget of 100,000 tokens;
+  - a new conversation fork, which then isn't made. agent-framework compiles
+    its template's context at that default budget too.
+
+### Changed
+
+- The host takes agent-framework `^0.36.0` (was `^0.35.3`), context-manager
+  `^0.29.0` (was `^0.28.0`) and chronicle `^0.8.0` (was `^0.7.0`), with both
+  lockfiles at those releases and one copy of each. Each package's changelog
+  lists its changes: agent-framework's for 0.35.4 and 0.36.0,
+  context-manager's for 0.29.0, and chronicle's for 0.7.1 and 0.8.0.
+  - **Stores:** after a failed fsync of a store's log, the next write of a
+    record or a state retries it on the same open store, so a session can go
+    on without a restart. A call that changes a store's branches or
+    registrations undoes its change on the open store when its checkpoint
+    fails. chronicle 0.8.0 opens a store that 0.7 wrote. The checks that 0.8.0
+    saves in `state.bin` don't keep 0.7 from opening a store, so a host can go
+    back to the release before this one. chronicle 0.7.1's
+    `tools/compact-set-states.py` refuses a `state.bin` that holds those
+    checks.
+  - **What chronicle 0.8.0's checks cost:** in a store that an earlier release
+    wrote, chronicle 0.8.0 reads each list whole once, at the list's first
+    use, to check its count. Each open now fsyncs the log before it returns.
+    On Unix, the first `sync()` or close of each open store also syncs the
+    store's directory, `blobs/` and each shard directory, and the directories
+    that hold the store. The store audit before an update opens and closes
+    each store, so it meets these costs too. A fleet child's audit stops after
+    5 minutes, unless `CONNECTOME_FLEET_CHILD_AUDIT_MINUTES` gives more. On
+    macOS, chronicle's changelog says that the cost of the directory syncs on
+    a Mac's own disk isn't measured.
+  - **What a resident meets** is in agent-framework's changelog for 0.35.4 and
+    0.36.0. It covers an over-long tool result, which keeps its tail as well
+    as its head, the new `[output-limit]`, `[inference-failed]` and
+    `[no-grant]` notes, held drafts that are set aside, and a failed send in
+    the same round as `skip_reply`. `history--extract` leaves out private
+    thinking that it can recognize.
+  - **Prompt cache:** the new tool descriptions of `drafts` and
+    `history--extract` can cost each resident that has those tools one
+    prompt-cache miss after the update.
+  - **Piped mode** can print two lines for one event: agent-framework 0.36.0
+    writes its own stderr line when a deadline cuts a call that it will retry,
+    and when a stop ends a turn in that wait or cancels its stream.
+  - **Recipes:** the built-in autobiographical and frontdesk strategies don't
+    pass context-manager 0.29.0's `compressionInstructions` on from a recipe.
+    A custom strategy's factory still gets the recipe's strategy keys whole.
+  - **The Web UI's quarantine alert:** when the compression quarantine
+    empties, it now says "compression quarantine EMPTY; alarm stands down." It
+    no longer says that all debt is paid, since context-manager 0.29.0 says
+    that an empty quarantine is not evidence of paid debt.
+
+### Fixed
+
+- Subscription cleanup (`modules.subscriptionGc`) is on by default, and it
+  watches one server: `discord`, unless `serverId` names another (#634). A host
+  can lack that server, as a Portal host does when the recipe leaves `serverId`
+  out. On such a host, cleanup now writes an `[agent-settings]` line for each
+  other server. The line comes at that server's first ambient event with text,
+  such as a message or a reaction. The line says that cleanup closes nothing
+  there. `agent_settings` answers now carry `channel_idle_server`. Where the
+  host has at least one MCPL server, they also carry a `channel_idle_warning`.
+  The old `set_channel_idle_limit` and `pin_channel_idle_limit` add a sentence
+  to their message. `list_channel_idle_limits` reports `active` and `serverId`.
+  Before, cleanup said nothing.
+- The host now checks two settings at start: `modules.subscriptionGc.serverId`
+  and `modules.ttsRelay.editServerId`. If either names a missing server, the
+  start writes an `[agent-settings]` line.
+- Take a host that has `discord` and another chat server, with `serverId` left
+  out. Cleanup still watches only `discord` there. A line now says so, once
+  for each other server. When `serverId`
+  names `discord`, cleanup works as before, and that line doesn't come.
+- Cleanup no longer counts a message tagged `chat:addressed` toward a channel's
+  idle limit. Such a message is a mention, a reply or a DM. The change matters
+  for a server that sets neither `isMention` nor `isDM`, such as GitHub's
+  server.
+- agent-framework can answer a close with `already closed`. Cleanup then no
+  longer adds an `Auto-closed` notice to the resident's context, and it sends no
+  `subscription-gc-close` ops record. When cleanup closes a channel, the notice
+  and the ops record name the server.
+- With `modules.subscriptionGc: false` and the wake gate on, `set_channel_mode`
+  no longer reports a failed pin step. Before, each call reported a failed pin
+  step (`Module not found: subscription-gc`) after the channel had already
+  opened or closed. Channel mode now skips the pin in one case: the host has no
+  cleanup module, and the recipe leaves `channelMode.gcModuleName` out. A
+  recipe can name a `gcModuleName`. Channel mode then always calls that module,
+  so a wrong name still makes each pin step fail.
+
 ## 0.28.0 — 2026-11-28
 
 ### Breaking
