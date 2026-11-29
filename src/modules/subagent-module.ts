@@ -2069,7 +2069,7 @@ export class SubagentModule implements Module {
     let context: Pick<SubagentPeekSnapshot, 'messageCount' | 'lastMessageSnippet' | 'contextError'>;
     try {
       // A dry compile: unlike a real one, it commits none of the stream's fold
-      // state and queues no compression. It still refuses a plan over the hard budget.
+      // state and queues no compression.
       const compiled = await live.contextManager.compile(undefined, undefined, { dryRun: true });
       const said = compiledWithoutStoredInjections(compiled);
       let lastMessageSnippet = '';
@@ -3320,10 +3320,8 @@ export class SubagentModule implements Module {
           storeOwnRow(agent, 'user', [{ type: 'text', text: orientation }]);
           storeOwnRow(agent, 'user', [{ type: 'text', text: input.task }]);
 
-          // A real compile, not a dry one: a dry compile returns an
-          // over-budget plan where a real one refuses it, and the stream's
-          // context is fresh, so its first request's compile starts from what
-          // this one leaves.
+          // A real compile, not a dry one: the stream's context is fresh, so
+          // its first request's compile starts from what this one leaves.
           const { messages } = await Promise.race([contextManager.compile(), cancel.promise]);
           cancel.throwIfFired();
           const delivery: LaunchDelivery = { kind: 'message', orientation, taskBlock: input.task };
@@ -3525,7 +3523,8 @@ export class SubagentModule implements Module {
             const parentCM = parentAgent.getContextManager();
             // A dry compile: unlike a real one, it commits none of the
             // parent's fold state and queues no compression on its behalf.
-            // It still refuses a parent plan over the hard budget.
+            // Under adaptive resolution it refuses a plan over the budget, as
+            // a real one does.
             const compiled = compiledWithoutStoredInjections(await Promise.race([
               parentCM.compile(undefined, undefined, { dryRun: true }),
               cancel.promise,

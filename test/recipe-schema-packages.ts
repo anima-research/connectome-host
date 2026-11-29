@@ -16,7 +16,10 @@ type Holds<Host, Package, HostOnly extends PropertyKey = never, PackageOnly exte
   Exclude<keyof Host, keyof Package | HostOnly>,
   Exclude<keyof Package, keyof Host | PackageOnly>,
   { [K in Exclude<keyof Host & keyof Package, Differs>]-?: Same<Pick<Host, K>, Pick<Package, K>> extends true ? never : K }[Exclude<keyof Host & keyof Package, Differs>],
-] extends [never, never, never] ? true : false;
+  Exclude<HostOnly, keyof Host>,
+  Exclude<PackageOnly, keyof Package>,
+  Exclude<Differs, keyof Host & keyof Package>,
+] extends [never, never, never, never, never, never] ? true : false;
 
 type ObjectArm<T> = Extract<NonNullable<T>, object>;
 type RefusalHandling = ObjectArm<RecipeAgent['refusalHandling']>;
@@ -29,8 +32,8 @@ const heldToTheirPackages: [
   Same<RefusalHandling['autoRewind'], NonNullable<AgentConfig['refusalHandling']>['autoRewind'] | null>,
   Holds<NonNullable<RecipeAgent['thinking']>, NonNullable<AgentConfig['thinking']>, 'effort'>,
   Holds<RecipeStrategy, AutobiographicalOptions, 'type', 'attachmentsIgnoreSize' | 'auditOnly' | 'autoTickOnNewMessage'
-    | 'chunkOnMessageBoundary' | 'compressionCacheMarkers' | 'compressionCacheTtl' | 'diarySystemPrompt' | 'diaryUserPrompt'
-    | 'hierarchical' | 'imageByteCeiling' | 'imageCeiling' | 'imageStripHysteresisRatio' | 'logEffectiveConfig'
+    | 'chunkOnMessageBoundary' | 'compressionCacheMarkers' | 'compressionCacheTtl' | 'diarySystemPrompt'
+    | 'diaryUserPrompt' | 'hierarchical' | 'imageByteCeiling' | 'imageCeiling' | 'imageStripHysteresisRatio' | 'logEffectiveConfig'
     | 'maxCompressionImageBytes' | 'mergeAttemptLimit' | 'mergeContiguityGapLimit' | 'mergeHoldSummaryIds' | 'minChunkCharsForLLM'
     | 'persistMintPreimages' | 'quarantineAlarmIntervalMs' | 'recallEnvelope' | 'topologyPolicy'>,
   Holds<RecipeWorkspaceMount, MountConfig, never, never, 'mode'>,

@@ -1,7 +1,7 @@
 /**
  * context-manager's dry compile (SelectOptions.dryRun) commits nothing a later
  * compile or an observer reads, though it releases a compression hold past its
- * deadline. Like a real compile, it refuses a plan over the hard budget.
+ * deadline.
  */
 import { describe, test, expect } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
