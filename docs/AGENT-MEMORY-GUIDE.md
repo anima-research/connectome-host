@@ -191,9 +191,10 @@ impressionistic with age and depth.
 
 ## How to treat it — practical
 
-- **Read summaries with their framing in mind.** Default instructions ask for
-  your remembering in your voice, not an external annotator's notes. A custom
-  recipe may ask for a different framing; voice alone does not guarantee accuracy.
+- **On the default instructions, trust your summaries as genuinely yours.**
+  Those instructions ask for your remembering in your voice, not an external
+  annotator's notes. If your recipe sets `agent.strategy.compressionInstructions`,
+  read the summaries with the recipe's framing in mind.
 - **They are lossy on purpose.** Exact quotes, numbers, wording, and tool I/O
   degrade as things fold deeper. If a detail must stay exact, don't rely on
   recollection — **write it to your workspace.**

@@ -192,9 +192,10 @@ conditions are required so the headers can never reach a vendor endpoint.
   L1…L8 memory — just enough to fit the context budget, by a solver that
   weighs budget fit, cache cost and continuity. Memories are written by the agent's own model
   (`compressionModel` defaults to `agent.model`) in the agent's own voice
-  (`summaryParticipant` defaults to the agent's name; the label before each
-  summary is context-manager's default unless a recipe sets
-  `summaryContextLabel`). Host defaults:
+  by default; see [compression instructions](docs/compression-instructions.md)
+  for how to change the wording. `summaryParticipant` defaults to the agent's
+  name; the label before each summary is context-manager's default unless a
+  recipe sets `summaryContextLabel`. Host defaults:
   `contextBudgetTokens` 300000, or, on a model the host knows a window for (on
   Anthropic's API) with a `maxTokens` that is unset or a positive number, the
   smaller of 300000 and the window less the system prompt and 32000 for the tools,

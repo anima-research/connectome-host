@@ -7,6 +7,7 @@
   dropping templates. Custom extension factories keep their own contract.
   See `docs/compression-instructions.md` for slot usage, scope and dependency
   compatibility.
-- The agent memory guide now advises all residents to read summaries with
-  their framing in mind rather than to trust them as genuinely theirs. The
-  built-in instructions are unchanged for recipes without templates.
+- The agent memory guide keeps its advice for residents on the default
+  instructions and advises residents whose recipes set `compressionInstructions`
+  to read summaries with the recipe's framing in mind. The built-in
+  instructions are unchanged for recipes without templates.

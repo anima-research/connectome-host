@@ -73,6 +73,9 @@ CM's existing identity reminders still append. A truthy `witnessedInstruction`
 and `templates.witnessedChunk` conflict and are rejected at recipe load.
 Existing prompt, tool and request preparation behavior remains in force.
 Settings are snapshotted by CM at construction, not hot-tuned.
+`agent.strategy.summarySystemPrompt` and `agent.strategy.summaryUserPrompt`
+are not aliases for `compressionInstructions` and are not read by
+context-manager 0.29.
 
 ## Strategy boundary and compatibility
 

@@ -800,9 +800,10 @@ unknown-key warning, like those at the other levels.
 **Keeping one agent alive**
 
 - **Autobiographical memory** — context-manager folds older history into
-  memories the agent writes in its own voice, fitted to a context budget the
-  agent and operator can change at runtime (`agent_settings`, WebUI
-  Settings); nothing is deleted from Chronicle
+  memories the agent writes in its own voice by default (see
+  [compression instructions](docs/compression-instructions.md)). The memories
+  are fitted to a context budget the agent and operator can change at runtime
+  (`agent_settings`, WebUI Settings); nothing is deleted from Chronicle
 - **Prompt-cache economics** — cache-stable folding, a 1-hour cache by
   default (`agent.cacheTtl`), and `agent.cacheKeepalive` (on by default for
   `anthropic`) refreshing an idle agent's cache before it expires
