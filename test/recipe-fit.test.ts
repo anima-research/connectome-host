@@ -397,6 +397,9 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     ] as const) {
       expect(() => validateRecipe({ name: 'fit', agent: { systemPrompt: '', ...agent } })).toThrow(message);
     }
+    // The subagent default too: 1e309 in a file is Infinity, which was saved back as null, and every subagent ran on 4,096.
+    expect(() => validateRecipe({ name: 'fit', agent: { systemPrompt: '' }, modules: { subagents: { defaultMaxTokens: Infinity } } }))
+      .toThrow('Recipe modules.subagents.defaultMaxTokens must be a finite number, got Infinity.');
     const huge = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: '', maxTokens: 6e15, strategy: { type: 'passthrough' } } }), HAIKU);
     expect(huge).toMatchObject({ checked: true, fits: false });
   });
@@ -752,7 +755,7 @@ describe('where the host knows no window', () => {
   test('a budget no greater than agent.maxTokens is named without a window, as the room check refuses it with one', async () => {
     const noRoom = (budget: number, reply: number) =>
       `Recipe agent.contextBudgetTokens (${budget.toLocaleString('en-US')}) is no more than agent.maxTokens (${reply.toLocaleString('en-US')}), ` +
-      'which the host keeps out of the budget for the reply, so the conversation gets no room.';
+      'which the host keeps out of the budget for the reply, so the budget leaves the conversation no room.';
     for (const [agent, sentence] of [
       [{ contextBudgetTokens: 0 }, noRoom(0, 16_384)],
       [{ contextBudgetTokens: -1 }, noRoom(-1, 16_384)],
