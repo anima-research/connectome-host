@@ -1,41 +1,61 @@
 /**
  * The log tags a bug report counts by name come from the host and the
  * packages it depends on. `bug-report.test.ts` holds HOST_LOG_TAGS to the
- * host's own source; this holds it to the packages: it reads each
- * `@animalabs` dependency's installed `dist` with the same rule — a string
- * literal that begins with a bracketed tag — and fails with the name and
- * package of a tag the list lacks, so a tag a package release adds is named
- * in a report rather than counted as "other". A dependency whose `dist` is
- * missing fails too, rather than passing unscanned. A static scan has a
- * limit: a tag built by interpolation, or one that starts a later line of
- * one string, is counted by the report at runtime but not seen here.
+ * host's own source; this holds it to the packages. It reads each
+ * `@animalabs` dependency's source — `src/`, which the packages export for
+ * Bun and the host runs (`exports["."].bun`); the package root where there is
+ * no `src/` — for a string literal that begins with a bracketed tag in one of
+ * three places: the first argument of a logging call (console.* or a helper
+ * named log / warn / error / info / debug), the right side of an assignment,
+ * or a `return`. The tag's characters are the report's TAG regex's, lowercased
+ * as it does; the assignment and return forms also need a space or a closing
+ * quote after `]`, so a bracketed host name or a character class isn't read
+ * as a tag. A tag the list lacks fails with its name and package, so a tag a
+ * package release adds is named in a report rather than counted as "other";
+ * a dependency whose source is missing fails too. What a static scan can't
+ * see — a tag built by interpolation, or one that starts a later line of one
+ * string — is counted by the report at runtime but not here; the tags listed
+ * by hand are held by `parseErrorLog` below instead.
  */
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { HOST_LOG_TAGS } from '../src/bug-report.js';
+import { HOST_LOG_TAGS, frameScope, parseErrorLog } from '../src/bug-report.js';
 
 const ROOT = join(import.meta.dir, '..');
 const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
 /** The first-party packages the host depends on, from package.json: not a list kept here. */
 const PACKAGES = Object.keys(packageJson.dependencies ?? {}).filter((name) => name.startsWith('@animalabs/'));
-/** A logging call — console.* or a helper named log / warn / error / info / debug — whose first argument is a string
- *  literal that begins with a bracketed tag; the tag's characters are the report's TAG regex's, lowercased as it does. */
-const TAG_LITERAL = /\b(?:console\.(?:log|error|warn|info|debug)|log|warn|error|info|debug)\(\s*[`'"]\[([A-Za-z0-9:_./-]{1,40})\][ `'"]/g;
-const SOURCE = /\.(?:js|mjs|cjs)$/;
+const TAG = '\\[([A-Za-z][A-Za-z0-9:_./-]{0,39})\\]';
+/** A logging call whose first argument is a string literal that begins with a bracketed tag. */
+const CALL_FORM = new RegExp(String.raw`\b(?:console\.(?:log|error|warn|info|debug)|log|warn|error|info|debug)\(\s*[\x60'"]` + TAG, 'g');
+/** A string literal that begins with a bracketed tag, assigned to a name (`const line = \`[tag] …\``, logged later). */
+const ASSIGN_FORM = new RegExp(String.raw`(?<![=!<>])=\s*[\x60'"]` + TAG + String.raw`[ \x60'"]`, 'g');
+/** A string literal that begins with a bracketed tag, returned from a helper (`return \`[tag] …\``, logged by the caller). */
+const RETURN_FORM = new RegExp(String.raw`\breturn\s+[\x60'"]` + TAG + String.raw`[ \x60'"]`, 'g');
+const SOURCE = /\.(?:ts|js|mjs|cjs)$/;
 
 /** Tags a package writes that the report counts as "other" on purpose, each with its reason. */
-const OTHER_BY_CHOICE: Record<string, string> = {};
+const OTHER_BY_CHOICE: Record<string, string> = {
+  cm: "context-manager's recall headers inside the conversation ('[CM] The conversation resumes.', '[CM] Recall memory <id>.'): text sent to the model, not a log line (src/strategies/autobiographical.ts, RECALL_RESUME_TEXT)",
+  document: "agent-framework's reply judge: a content placeholder in a message, not a log line (src/gate/reply-judge.ts)",
+  audio: 'as document',
+  video: 'as document',
+  unprintable: "agent-framework's mcpl log-value: a placeholder for a value it can't print, inside a line, not its tag (src/mcpl/log-value.ts)",
+};
 
 function tagsIn(dir: string, out: Map<string, Set<string>>, pkg: string): void {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) { if (name !== 'node_modules') tagsIn(path, out, pkg); continue; }
-    if (!SOURCE.test(name)) continue;
-    for (const m of readFileSync(path, 'utf8').matchAll(TAG_LITERAL)) {
-      const tag = m[1]!.toLowerCase();
-      if (!out.has(tag)) out.set(tag, new Set());
-      out.get(tag)!.add(pkg);
+    if (!SOURCE.test(name) || name.endsWith('.d.ts')) continue;
+    const text = readFileSync(path, 'utf8');
+    for (const form of [CALL_FORM, ASSIGN_FORM, RETURN_FORM]) {
+      for (const m of text.matchAll(form)) {
+        const tag = m[1]!.toLowerCase();
+        if (!out.has(tag)) out.set(tag, new Set());
+        out.get(tag)!.add(pkg);
+      }
     }
   }
 }
@@ -43,23 +63,20 @@ function tagsIn(dir: string, out: Map<string, Set<string>>, pkg: string): void {
 const emitted = new Map<string, Set<string>>();
 const unscanned: string[] = [];
 for (const pkg of PACKAGES) {
-  // The package's built code: the directory of its main entry — dist/ for four packages, the package root for
-  // chronicle, whose main is index.js beside its native binaries.
   const dir = join(ROOT, 'node_modules', pkg);
-  let entry = 'dist';
-  try { const main = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { main?: string }).main; if (main) entry = main.includes('/') ? main.split('/')[0]! : '.'; } catch {}
-  const built = join(dir, entry);
-  if (existsSync(built) && statSync(built).isDirectory()) tagsIn(built, emitted, pkg); else unscanned.push(`${pkg} (${entry})`);
+  const src = join(dir, 'src');
+  const scanned = existsSync(src) && statSync(src).isDirectory() ? src : dir;
+  if (existsSync(scanned) && statSync(scanned).isDirectory()) tagsIn(scanned, emitted, pkg); else unscanned.push(pkg);
 }
 
 describe('the log tags a bug report names, against the tags the packages write', () => {
-  test("every @animalabs dependency's dist is there to scan", () => {
+  test("every @animalabs dependency's source is there to scan", () => {
     expect(PACKAGES.length).toBeGreaterThan(0);
     expect(unscanned).toEqual([]);
   });
 
-  test('the scan reads the packages: it finds tags the report has always named', () => {
-    for (const tag of ['mcpl', 'membrane:cost', 'framework']) expect(emitted.has(tag)).toBe(true);
+  test('the scan reads the packages: it finds tags the report has always named, in each of the three forms', () => {
+    for (const tag of ['mcpl', 'membrane:cost', 'framework', 'plan-vs-actual', 'inference-timeout']) expect(emitted.has(tag), tag).toBe(true);
     expect(emitted.size).toBeGreaterThan(50);
   });
 
@@ -69,8 +86,23 @@ describe('the log tags a bug report names, against the tags the packages write',
     expect(other).toEqual([]);
   });
 
-  test('a tag listed as other by choice is still written by a package', () => {
+  test('a tag listed as other by choice is still written by a package, and is not also named', () => {
     const stale = Object.keys(OTHER_BY_CHOICE).filter((tag) => !emitted.has(tag));
     expect(stale).toEqual([]);
+    expect(Object.keys(OTHER_BY_CHOICE).filter((tag) => HOST_LOG_TAGS.has(tag))).toEqual([]);
+  });
+
+  test('the report counts by name the tags a package builds out of the scan\'s sight', () => {
+    const parsed = parseErrorLog([
+      '[plan-vs-actual] planned=1 actual=2 delta=+1',
+      '[inference-timeout] agent=a attempt 1 of 3',
+      '[budget-hold] x',
+      '[zz-not-a-tag] y',
+    ].join('\n'), frameScope(ROOT));
+    const tags = new Map(parsed.tags);
+    expect(tags.get('plan-vs-actual')).toBe(1);
+    expect(tags.get('inference-timeout')).toBe(1);
+    expect(tags.get('budget-hold')).toBe(1);
+    expect(parsed.otherTags).toBe(1);
   });
 });

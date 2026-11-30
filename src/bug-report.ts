@@ -123,12 +123,15 @@ const ERROR_CLASSES = new Set([
 /**
  * The bracketed tags our own code starts a log line with: connectome-host's,
  * and those of the @animalabs packages it depends on (agent-framework,
- * membrane, context-manager, chronicle). An MCP server's stderr lands in the
- * same log and can start with any bracketed text, so only these are named;
- * every other tag is counted as "other". Two tests keep the list whole:
- * bug-report.test.ts reads the host's own src for tags it starts strings
- * with, and log-tags-by-source.test.ts reads each package's built code for
- * the tags its logging calls start with.
+ * membrane, context-manager, chronicle). A line can start with any bracketed
+ * text — a package's content placeholder, a host name in brackets — so only
+ * these are named; every other tag is counted as "other". (An MCP server's
+ * stderr isn't in this log: agent-framework forwards it as mcpl:server-stderr
+ * traces, which the host writes under mcpl-stderr/, and /bug doesn't read.)
+ * Two tests keep the list whole: bug-report.test.ts reads the host's own src
+ * for tags it starts strings with, and log-tags-by-source.test.ts reads each
+ * package's source for the tags its logging calls, assignments and returns
+ * start a string literal with.
  */
 export const HOST_LOG_TAGS = new Set([
   'addmessage', 'agent', 'agent-framework-mcp', 'agent-framework-recover', 'agent-settings',
@@ -151,7 +154,7 @@ export const HOST_LOG_TAGS = new Set([
   'membrane:openai-responses', 'membrane:openrouter', 'membrane:tool-parser', 'membrane:usage',
   'merge-quarantine', 'merge-topology', 'message-store', 'mint-preimage', 'model-facts', 'nativeformatter', 'notice',
   'notices', 'nudge', 'openai-codex', 'openaicompletionsadapter', 'operator', 'operator-log', 'ops-alert',
-  'own-settings', 'picker-config-drift', 'picker-dead-ids', 'picker-unrealizable', 'pins', 'presentation',
+  'own-settings', 'picker-config-drift', 'picker-dead-ids', 'picker-unrealizable', 'pins', 'plan-vs-actual', 'presentation',
   'process', 'process-response-refused', 'profile', 'prose', 'provider-admission', 'provider-cooldown',
   'provider-wait', 'puppet', 'push-event-dropped', 'push-event-refused', 'push-event-rejected',
   'push-render-failed', 'reasoning', 'reasoning-effort', 'refs', 'refusal-retry', 'refusal-rewind',
