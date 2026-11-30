@@ -331,6 +331,26 @@ describe('the shapes', () => {
     }
   });
 
+  test('from a checkout git refuses to read, frames are named as outside one, and the scope says it could not tell', () => {
+    const root = scratch();
+    try {
+      mkdirSync(join(root, 'src'));
+      writeFileSync(join(root, 'src/real.ts'), '// ours\n');
+      // A .git file that points nowhere: git -C <root> fails, as it does on a
+      // checkout another user owns, or with no git on the machine.
+      writeFileSync(join(root, '.git'), `gitdir: ${join(root, 'zz-no-such-gitdir')}\n`);
+      const scope = frameScope(root);
+      expect(scope.tracked).toBe(null);
+      const parsed = parseErrorLog([
+        'TypeError: x',
+        `    at a (${join(root, 'src/real.ts')}:2:1)`,
+      ].join('\n'), scope);
+      expect(parsed.errors[0]!.frames).toEqual(['connectome-host/src/real.ts:2']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('from a checkout, a frame names only a file git tracks', () => {
     const root = scratch();
     try {
