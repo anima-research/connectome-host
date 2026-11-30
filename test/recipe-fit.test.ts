@@ -391,7 +391,7 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     }
     for (const [agent, message] of [
       [{ strategy: { type: 'autobiographical', overBudgetGraceRatio: Infinity } }, 'Recipe agent.strategy.overBudgetGraceRatio must be a finite number, got Infinity.'],
-      [{ maxTokens: Infinity }, 'Recipe agent.maxTokens must be a finite number, got Infinity.'],
+      [{ maxTokens: Infinity }, 'Recipe agent.maxTokens must be a finite number from 0 to Number.MAX_SAFE_INTEGER, got Infinity.'],
       [{ contextBudgetTokens: Infinity }, 'Recipe agent.contextBudgetTokens must be a finite number, got Infinity.'],
       [{ strategy: { type: 'autobiographical', headWindowTokens: -Infinity } }, 'Recipe agent.strategy.headWindowTokens must be a finite number, got -Infinity.'],
     ] as const) {
@@ -680,7 +680,7 @@ describe('the start checks the model it runs', () => {
 
 describe('a token count that isn\'t a positive number', () => {
   test('a token count given as text stops the load, naming the setting', async () => {
-    await expect(loadRecipe(recipeFile({ model: HAIKU, maxTokens: '16k' }))).rejects.toThrow('Recipe agent.maxTokens must be a number, got "16k".');
+    await expect(loadRecipe(recipeFile({ model: HAIKU, maxTokens: '16k' }))).rejects.toThrow('Recipe agent.maxTokens must be a finite number from 0 to Number.MAX_SAFE_INTEGER, got "16k".');
     await expect(loadRecipe(recipeFile({ model: HAIKU, contextBudgetTokens: '200000' }))).rejects.toThrow(
       'Recipe agent.contextBudgetTokens must be a number, got "200000".');
   });
@@ -707,11 +707,11 @@ describe('a token count that isn\'t a positive number', () => {
   test('null counts as unset for the budget, as before, and keeps the 150k stream ceiling it had; a null maxTokens stops the load', () => {
     expect(agentConfig({ contextBudgetTokens: null }, OPUS)).toMatchObject({ contextBudgetTokens: 300_000, maxStreamTokens: 150_000 });
     expect(() => validateRecipe({ name: 'fit', agent: { systemPrompt: '', maxTokens: null } }))
-      .toThrow('Recipe agent.maxTokens must be a number, got null; give it a value, or leave the key out.');
+      .toThrow('Recipe agent.maxTokens must be a finite number from 0 to Number.MAX_SAFE_INTEGER, got null; give it a value, or leave the key out.');
   });
 
   test('an agent.model that isn\'t a string stops the load', async () => {
-    await expect(loadRecipe(recipeFile({ model: 42 }))).rejects.toThrow('Recipe agent.model must be a string, got 42.');
+    await expect(loadRecipe(recipeFile({ model: 42 }))).rejects.toThrow('Recipe agent.model must be "" or a string with a character that isn\'t whitespace, got 42.');
   });
 });
 

@@ -48,7 +48,7 @@ describe('one message for every fault that one parse can judge', () => {
     const message = refusal(() => validateRecipe(base({ modules: { fetch: 'yes' }, speech: { locus: 'nowhere' } }, { maxTokens: 'lots' })));
     expect(message).toBe([
       'The recipe has 3 faults:',
-      '- Recipe agent.maxTokens must be a number, got "lots".',
+      '- Recipe agent.maxTokens must be a finite number from 0 to Number.MAX_SAFE_INTEGER, got "lots".',
       '- Recipe modules.fetch must be true, false or an object, got "yes".',
       '- Recipe speech.locus must be "delivery" or "latest-inbound", got "nowhere".',
     ].join('\n'));
@@ -92,7 +92,7 @@ describe('a message prints no value that came from the environment', () => {
 
   test('a load names the references as the author wrote them, and none of their values', async () => {
     const message = await loadsFrom(recipe, env);
-    expect(message).toContain('Recipe agent.maxTokens must be a number, got "${MAX}".');
+    expect(message).toContain('Recipe agent.maxTokens must be a finite number from 0 to Number.MAX_SAFE_INTEGER, got "${MAX}".');
     expect(message).toContain('Recipe agent.cacheTtl must be "5m" or "1h", got "x-${TOKEN}".');
     expect(message).toContain('Recipe modules.history must be true, false or an object, got "${TOKEN}".');
     expect(message).not.toContain('s3cret');
@@ -221,7 +221,7 @@ describe('null, where the code gives it a meaning, and where it doesn\'t', () =>
     const compatible = { provider: 'openai-compatible', model: 'm', baseUrl: 'http://localhost:11434/v1' };
     expect(refusal(() => validateRecipe(base({}, { ...compatible, baseUrl: null }))))
       .toBe('Recipe agent.baseUrl must be an absolute http(s) URL, got null; give it a value.');
-    expect(refusal(() => validateRecipe(base({}, { ...compatible, model: null })))).toBe('Recipe agent.model must be a string, got null; give it a value.');
+    expect(refusal(() => validateRecipe(base({}, { ...compatible, model: null })))).toBe('Recipe agent.model must be "" or a string with a character that isn\'t whitespace, got null; give it a value.');
     const direct = { name: 'm', path: './m', backend: 'direct', mode: null };
     const mode = 'Recipe modules.workspace.mounts[0].mode must be "read-write" or "read-only", got null';
     expect(refusal(() => validateRecipe(base({ modules: { workspace: { mounts: [direct] } } })))).toBe(`${mode}; give it a value.`);
