@@ -1,13 +1,13 @@
 import { DEFAULT_HOME_SEND_TIMEOUT_MS } from './modules/notice-home.js';
 import { NoticesModule } from './modules/notices-module.js';
 
-export type StoppableFramework = { stop(): Promise<void>; getModule(name: string): unknown };
+export type StoppableFramework = { stop(budgetMs?: number): Promise<void>; getModule(name: string): unknown };
 
 const DRAIN_TIMEOUT_MS = DEFAULT_HOME_SEND_TIMEOUT_MS + 1000; // Allow a little time for journal I/O.
 
 /** AF stops modules and closes MCP connections in parallel. Give the home a
  * bounded head start while its connector is still open. */
-export async function stopFramework(framework: StoppableFramework): Promise<void> {
+export async function stopFramework(framework: StoppableFramework, budgetMs?: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const notices = framework.getModule?.('notices');
@@ -23,10 +23,7 @@ export async function stopFramework(framework: StoppableFramework): Promise<void
   } finally {
     clearTimeout(timer);
   }
-  // After the ~6 s pre-stop timeout, AF closes MCP connections in parallel
-  // with module stops. With no stop budget, framework.stop() still waits for
-  // this framework's journal I/O. An extension's setFramework throwing after
-  // the home is bound can leave an unreturned framework that never reaches
-  // this stop and whose saves race a later home (#714; separate fix in #715).
-  await framework.stop();
+  // Installed frameworks stop without a budget so pending journal I/O finishes.
+  // Failed-setup cleanup supplies a budget for the framework's own teardown.
+  await framework.stop(budgetMs);
 }

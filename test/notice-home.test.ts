@@ -653,7 +653,11 @@ test('session switch moves both journal files aside and starts new incident IDs 
     },
     make: async () => {
       await h.bindFramework();
-      return { stop: () => h.module.stop(), getModule: (name: string) => name === 'notices' ? h.module : undefined };
+      return {
+        stop: () => h.module.stop(),
+        getModule: (name: string) => name === 'notices' ? h.module : undefined,
+        getStore: () => ({ isClosed: () => true, close: () => {} }),
+      };
     },
     install: () => h.settle(),
     stopServer: async () => {},

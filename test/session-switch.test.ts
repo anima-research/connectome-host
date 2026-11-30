@@ -11,6 +11,7 @@ function recorder(opts: { during?: Partial<Record<'stopOld' | 'make', () => void
   const calls: string[] = [];
   const next = {
     getModule: (name: string) => name === 'notices' ? opts.notices : undefined,
+    getStore: () => ({ isClosed: () => false, close: () => { calls.push('store closed'); } }),
     stop: async () => {
       calls.push('next.stop');
       await opts.nextStop?.();
@@ -71,7 +72,7 @@ test('when stopping the made framework fails, the server still closes, the failu
   });
   const lines: string[] = [];
   await expect(switchSessionSteps(app, steps, (line) => lines.push(line))).rejects.toThrow('injected stop failure');
-  expect(calls).toEqual(['stopOld', 'make', 'next.stop', 'stopServer']);
+  expect(calls).toEqual(['stopOld', 'make', 'next.stop', 'store closed', 'stopServer']);
   expect(lines).toEqual([expect.stringContaining('stopping the framework the switch had made failed: injected stop failure')]);
 });
 
