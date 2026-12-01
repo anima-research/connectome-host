@@ -1456,6 +1456,42 @@ test('review2 3: stop shares one deadline and retains accepted evidence when a q
 }, 10000);
 
 
+test('R4-2: shutdown logs distinguish uncertain sends, skipped sends, and a journal failure', async () => {
+  const h = await harness({ sendTimeoutMs: HELD_SEND_TIMEOUT_MS });
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(r => { entered = r; });
+  const held = new Promise<void>(r => { release = r; });
+  h.state.result = async () => {
+    entered();
+    await held;
+    return { success: true, data: [] }; // Unknown acknowledgement.
+  };
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  const now = performance.now.bind(performance);
+  const clock = spyOn(performance, 'now');
+  try {
+    h.alert('hard-down', 'in flight'); await started;
+    h.alert('quota-spent', 'queued before stop');
+    const stopping = h.module.stop();
+    clock.mockImplementation(() => now() + HELD_SEND_TIMEOUT_MS + 1);
+    // Block the skipped record's save, but not the in-flight record's save.
+    const home = (h.module as any).home as { save(): Promise<void> };
+    const save = home.save.bind(home);
+    const writes = spyOn(home, 'save')
+      .mockImplementationOnce(save)
+      .mockRejectedValueOnce(new Error('injected journal failure'));
+    try {
+      release(); await stopping;
+      const lines = log.mock.calls.map(([line]) => String(line));
+      expect(lines.find(line => line.includes(': uncertain;'))).toContain('they may complete or be lost');
+      expect(lines.find(line => line.includes(': not-dispatched; detail=shutdown-budget-exhausted;')))
+        .toEndWith('failed-setup cleanup has a teardown deadline.');
+      expect(lines.find(line => line.includes('injected journal failure')))
+        .toEndWith('No fallback/replay. Framework teardown continues.');
+    } finally { writes.mockRestore(); }
+  } finally { release(); clock.mockRestore(); log.mockRestore(); }
+});
+
 test('unidentified fresh alerts at the same wall-clock millisecond are not mistaken for retained replay', async () => {
   const h = await harness();
   h.state.servers[0].connected = false;

@@ -297,8 +297,9 @@ separately.
 The host waits for the installed framework's `framework.stop()` to finish the
 old home's pending save before constructing the next framework. For failed
 setup or a new framework abandoned during a switch, the host gives the home
-the same bounded drain, then stops the framework with a five-second teardown
-budget and closes the store if the stop fails and the store is still open
+the same bounded drain, then stops the framework with a five-second budget
+for each of the framework's teardown waits and closes the store if the stop
+fails and the store is still open
 ([#715](https://github.com/anima-research/connectome-host/pull/715)). A pending
 save may still race a later home's move-aside if both waits run out.
 

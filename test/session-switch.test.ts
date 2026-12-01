@@ -76,6 +76,20 @@ test('when stopping the made framework fails, the server still closes, the failu
   expect(lines).toEqual([expect.stringContaining('stopping the framework the switch had made failed: injected stop failure')]);
 });
 
+test('R4-3: cleanup labels a failed stop during an abandoned switch, not a failed setup', async () => {
+  const app: { stopping?: boolean } = {};
+  const error = new Error('injected stop failure');
+  const { steps } = recorder({
+    during: { make: () => { app.stopping = true; } },
+    nextStop: async () => { throw error; },
+  });
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await expect(switchSessionSteps(app, steps, () => {})).rejects.toThrow(error.message);
+    expect(log.mock.calls).toEqual([['[framework] stopping the framework after an abandoned session switch:', error]]);
+  } finally { log.mockRestore(); }
+});
+
 test('a making that fails once the stop has begun closes the Web UI server, and the failure reaches the caller', async () => {
   const app: { stopping?: boolean } = {};
   const { calls, steps } = recorder({ during: { make: () => { app.stopping = true; } }, makeFails: true });

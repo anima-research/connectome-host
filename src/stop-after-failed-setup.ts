@@ -10,12 +10,13 @@ export type FailedSetupFramework = StoppableFramework & {
 export async function stopAfterFailedSetup(
   framework: FailedSetupFramework,
   onFailed?: () => void,
+  context = 'setup failed',
 ): Promise<{ error: unknown } | undefined> {
   try {
     await stopFramework(framework, CLEANUP_STOP_BUDGET_MS);
   } catch (stopError) {
     onFailed?.();
-    console.error('[framework] stopping the framework after setup failed:', stopError);
+    console.error(`[framework] stopping the framework after ${context}:`, stopError);
     // As in releaseFailedCreate, nobody can retry this stop. Release the store.
     const store = framework.getStore();
     if (!store.isClosed()) {

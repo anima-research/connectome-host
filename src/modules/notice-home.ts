@@ -273,7 +273,8 @@ export class NoticeHome {
       `cause=${cause instanceof Error ? cause.message : String(cause)}. ` +
       (stuck ? 'No old entries were overwritten: check the journal and archives before restarting. '
         : 'Preserve the journal; check permissions and disk. ') +
-      'No fallback/replay. Agent core continues.');
+      'No fallback/replay. ' +
+      (this.shutdownDeadline === null ? 'Agent core continues.' : 'Framework teardown continues.'));
     this.disabled ??= reason;
   }
   private enqueue(work: () => Promise<void>): void {
@@ -461,7 +462,8 @@ export class NoticeHome {
       this.observationDeliveryFailed = true;
       console.error(`[notices:home] record ${r.id}: ${r.outcome.state}; detail=${r.outcome.detail}; serverId=${this.binding.serverId}; journal=${join(this.runtime.directory, 'journal.json')}; no replay. ` +
         (this.shutdownDeadline === null ? 'Agent core continues.'
-          : 'Normal shutdown waits for pending journal I/O; failed-setup cleanup has a teardown deadline. The send deadline does not cancel pending sends; they may complete or be lost.'));
+          : 'Normal shutdown waits for pending journal I/O; failed-setup cleanup has a teardown deadline.' +
+            (r.outcome.state === 'uncertain' ? ' The send deadline does not cancel pending sends; they may complete or be lost.' : '')));
     }
     // An uncertain status may be what Zulip shows, so no baseline is known.
     if (statusKey && r.outcome.state !== 'not-dispatched') this.journal.lastStatus = r.outcome.state === 'sent' ? statusKey : null;

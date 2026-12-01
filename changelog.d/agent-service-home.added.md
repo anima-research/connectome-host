@@ -19,8 +19,8 @@
   connections in parallel with module stops. The timeout does not cancel
   a pending write or send. Stopping an installed framework waits for pending
   journal I/O. Failed setup or an abandoned switch gives the new home the
-  same drain, then uses the five-second framework teardown budget and store
-  cleanup from [#715](https://github.com/anima-research/connectome-host/pull/715).
+  same drain, then uses a five-second budget for each of the framework's
+  teardown waits and the store cleanup from [#715](https://github.com/anima-research/connectome-host/pull/715).
   Incident tracking and delivery evidence use finite retention windows;
   long subject labels repeated in status snapshots can
   push a save over the 2 MiB cap and disable home delivery for the run. Host

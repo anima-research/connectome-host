@@ -40,7 +40,7 @@ export async function switchSessionSteps<F extends FailedSetupFramework>(
     }
     if (app.stopping) {
       try {
-        const failed = await stopAfterFailedSetup(next);
+        const failed = await stopAfterFailedSetup(next, undefined, 'an abandoned session switch');
         if (failed) throw failed.error;
       } catch (error) {
         madeStopFailed = true;
