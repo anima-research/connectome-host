@@ -1792,7 +1792,7 @@ const history = z.strictObject({
     .optional(),
 }, takes('true, false or an object'));
 
-const identityShape = { home: text().optional(), audience: text().optional() };
+const identityShape = { home: text().optional(), homes: textList().optional(), audience: text().optional() };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
 const fleetChildShape = {
@@ -2145,7 +2145,10 @@ const modulesShape = {
    * ("settings": `toolsets--open {toolset:"settings"}`, then
    * `toolsets--act {tool:"identity--status"}`, or by its own name for an
    * agent that may not call both) — costs no tool slots. `home` defaults to id.animalabs.ai; `audience` is the
-   * default for `token` calls.
+   * default for `token` calls. `homes` lists further home nodes the agent
+   * can enroll at, each with a keypair of its own: an `access` or service
+   * name with no "@" is of `home`, and "<name>@<home>" is of the home it
+   * names.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**
