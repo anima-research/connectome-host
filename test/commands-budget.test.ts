@@ -7,7 +7,9 @@ function fleet() {
     { name: 'alpha', model: 'gpt-6.1-sol', maxStreamTokens: 150_000, lastStreamInputTokens: 42_000 },
     { name: 'beta', model: 'gpt-6.1-sol', maxStreamTokens: 150_000, lastStreamInputTokens: 10_000 },
   ];
-  const app = { framework: { getAllAgents: () => agents } } as never;
+  // dispatchCommand asks the framework whether a release switch holds the host
+  // before it runs any command.
+  const app = { framework: { getAllAgents: () => agents, getHostModeStatus: () => ({ quiesced: false, activeTurnAgents: [] }) } } as never;
   return { agents, budget: (arg: string) => handleCommand(`/budget ${arg}`, app).lines.map((l) => l.text) };
 }
 
