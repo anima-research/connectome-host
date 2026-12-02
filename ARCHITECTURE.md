@@ -126,7 +126,9 @@ A recipe is JSON; the full key set is typed and validated by one schema in
 - **One schema gives the recipe's type and its checks** (`src/recipe-schema.ts`,
   zod). Wrong values, impossible combinations (e.g. an instructions path on a
   mount that can't be written) and partial policies are refused at load,
-  naming the key, and one refusal names each fault that the schema finds.
+  naming the key. Built-in compression instructions are checked first; if
+  that check fails, no schema faults are reported until it passes. A schema
+  refusal names each fault that one parse finds.
   The schema's refusal prints no value that came from the environment: it
   names the `${VAR}` reference, or the kind of value where a recipe that an
   older release saved no longer holds the reference. Messages after the
@@ -190,9 +192,10 @@ conditions are required so the headers can never reach a vendor endpoint.
   L1…L8 memory — just enough to fit the context budget, by a solver that
   weighs budget fit, cache cost and continuity. Memories are written by the agent's own model
   (`compressionModel` defaults to `agent.model`) in the agent's own voice
-  (`summaryParticipant` defaults to the agent's name; the label before each
-  summary is context-manager's default unless a recipe sets
-  `summaryContextLabel`). Host defaults:
+  by default; see [compression instructions](docs/compression-instructions.md)
+  for how to change the wording. `summaryParticipant` defaults to the agent's
+  name; the label before each summary is context-manager's default unless a
+  recipe sets `summaryContextLabel`. Host defaults:
   `contextBudgetTokens` 300000, or, on a model the host knows a window for (on
   Anthropic's API) with a `maxTokens` that is unset or a positive number, the
   smaller of 300000 and the window less the system prompt and 32000 for the tools,

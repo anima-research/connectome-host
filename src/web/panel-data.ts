@@ -1421,8 +1421,9 @@ function projectDryEntries(result: unknown): unknown {
 
 /**
  * The /debug/context/preview answer: the fold plan at a hypothetical budget
- * and tail, committing nothing. A budget that can't work is reported in the
- * diagnostics, not as an error.
+ * and tail, committing nothing. Under adaptive resolution, an over-budget
+ * plan can report a refusal without rendered entries or stats, even with
+ * render requested.
  *
  * params: { budget: number; tail?: number; render?: boolean }
  */
