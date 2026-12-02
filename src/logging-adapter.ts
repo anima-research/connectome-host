@@ -418,6 +418,8 @@ export function anomalyLogLine(
 
 export interface OffPathRefusal {
   kind: 'complete';
+  /** Only set by a request path that knows it is running the summarizer. */
+  caller?: 'summarizer';
   category?: string;
   model: string;
   messages: number;
@@ -425,7 +427,8 @@ export interface OffPathRefusal {
 }
 
 /**
- * The shared adapter has no caller identity, so this alert names the process.
+ * The shared adapter has no caller identity of its own. This alert names the
+ * process, with optional attribution supplied by the actual request path.
  * Model, message count and input tokens help operators identify the call size.
  */
 export function offPathRefusalAlert(info: OffPathRefusal): {
@@ -437,7 +440,7 @@ export function offPathRefusalAlert(info: OffPathRefusal): {
   const category = info.category ?? 'unknown';
   const size = `~${Math.round(info.inputTokens / 1000)}k tok`;
   const message = `off-path refusal (category=${category}) on a ${info.messages}-message ${info.model} complete() call ` +
-    `(${size}) — likely compression/summarizer`;
+    `(${size})`;
   const { kind: call, ...rest } = info;
   return { kind: 'refusal-offpath', agent: 'host', message, data: { call, ...rest } };
 }

@@ -9,6 +9,7 @@ import { AgentFramework, type Module } from '@animalabs/agent-framework';
 import { Membrane, MockAdapter } from '@animalabs/membrane';
 import { homeBindingKey, type NoticeHomeConfig } from '../src/notice-home-config.js';
 import { NoticesModule } from '../src/modules/notices-module.js';
+import { createOffPathRefusalCallback } from '../src/logging-adapter.js';
 import { switchSessionSteps } from '../src/session-switch.js';
 import { stopForSessionSwitch } from '../src/session-switch-stop.js';
 import { validateRecipe } from '../src/recipe.js';
@@ -417,6 +418,101 @@ test('matching component reconnect or mcpl module-added clears mcpl-down, not un
   expect((await journal(h.dir)).active).toHaveLength(1);
   h.emit({ type: 'module:added', moduleName: 'mcpl:component-A', timestamp: 155 }); await h.settle();
   expect((await journal(h.dir)).active).toHaveLength(0);
+});
+
+const incidentPost = (h: { calls: ToolCall[]; config: NoticeHomeConfig }) => {
+  const input = h.calls.find(c => (c.input as any).topic === h.config.incidentsTopic)!.input as any;
+  return { content: input.content as string, attachment: Buffer.from(input.attachments[0].data, 'base64').toString() };
+};
+
+test('Home names a summarizer refusal only when the off-path alert carries its caller', async () => {
+  const h = await harness();
+  const notify = createOffPathRefusalCallback(() => ({
+    notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
+  }));
+  notify({ kind: 'complete', caller: 'summarizer', category: 'reasoning_extraction',
+    model: 'private-model', messages: 400, inputTokens: 250_000 });
+  await h.settle();
+  const post = incidentPost(h);
+  expect(post.content.split('\n')).toEqual(expect.arrayContaining(['Summarizer refused.', 'Provider category: `reasoning_extraction`']));
+  expect(post.content).not.toContain('Background model request refused');
+  expect(h.calls.map(c => JSON.stringify(c.input)).join('\n')).not.toMatch(/private-model|250k/);
+  // Delivery-only: neither the attribution nor the category is in the attachment or the journal.
+  for (const kept of [post.attachment, await readFile(join(h.dir, 'journal.json'), 'utf8')]) {
+    expect(kept).not.toMatch(/reasoning_extraction|[Ss]ummarizer/);
+  }
+});
+
+test.each([
+  ['refusal-offpath', 'Background model request refused.', { category: 'New.category-2' }, 'Provider category: `New.category-2`'],
+  ['refusal-offpath', 'Background model request refused.', {}, 'No provider category supplied.'],
+  ['refusal-offpath', 'Background model request refused.', { caller: 'compressor', category: 'ok' }, 'Provider category: `ok`'],
+  ['refusal-offpath', 'Background model request refused.', { category: 'ok\n' }, 'Provider category was invalid or too long.'],
+  ['refusal-offpath', 'Background model request refused.', { category: 'x'.repeat(65) }, 'Provider category was invalid or too long.'],
+  ['refusal', null, { category: 'reasoning_extraction' }, 'Provider category: `reasoning_extraction`'],
+  ['refusal', null, {}, 'No provider category supplied.'],
+  ['refusal', null, { category: 'unknown' }, 'Provider category: `unknown` (may also mean none was supplied)'],
+  ['refusal-offpath', 'Background model request refused.', { category: 'unknown' }, 'Provider category: `unknown`'],
+  ['refusal', null, { category: 'example.com' }, 'Provider category: `example.com`'],
+  ['refusal', null, { caller: 'summarizer' }, 'No provider category supplied.'],
+  ['refusal', null, { category: 'x`\n@**all** PRIVATE-PROSE' }, 'Provider category was invalid or too long.'],
+])('Home renders %s with bounded category text (%p, %j)', async (kind, heading, data, categoryLine) => {
+  const h = await harness();
+  h.alert(kind, 'Summarizer refused: PRIVATE-PROSE', 201, { data: { ...data, explanation: 'PRIVATE-PROSE' } });
+  await h.settle();
+  const post = incidentPost(h);
+  const lines = post.content.split('\n');
+  expect(lines[1]).toContain(`incident: ${kind}`);
+  expect(lines.slice(2, heading ? 5 : 4)).toEqual([...(heading ? [heading] : []), '', categoryLine]);
+  expect(post.content).not.toMatch(/PRIVATE-PROSE|x{65}|Summarizer/);
+  for (const kept of [post.attachment, await readFile(join(h.dir, 'journal.json'), 'utf8')]) {
+    expect(kept).not.toMatch(/PRIVATE-PROSE|x{65}|category|[Ss]ummarizer/);
+  }
+});
+
+/** CommonMark code spans per paragraph: a backtick run opens a span that the
+ * next run of the same length closes. A soft line break does not end a
+ * paragraph, so a tick on an earlier line can pair with a later one. */
+function codeSpans(markdown: string): string[] {
+  const spans: string[] = [];
+  for (const paragraph of markdown.split(/\n[ \t]*\n/)) {
+    const runs = [...paragraph.matchAll(/`+/g)];
+    for (let i = 0; i < runs.length; i++) {
+      const close = runs.findIndex((r, j) => j > i && r[0].length === runs[i][0].length);
+      if (close < 0) continue;
+      spans.push(paragraph.slice(runs[i].index! + runs[i][0].length, runs[close].index!));
+      i = close;
+    }
+  }
+  return spans;
+}
+
+test.each([
+  // The subject line, just before the category, ends in a backtick.
+  ['refusal', null],
+  // The backtick is further up: the off-path heading sits between.
+  ['refusal-offpath', 'Background model request refused.'],
+] as const)('a backtick ending the agent name cannot break the %s category span', async (kind, heading) => {
+  const h = await harness({ agentName: 'worker`' });
+  h.alert(kind, 'refused', 201, { agentName: 'worker`', data: { category: 'example.com' } });
+  await h.settle();
+  const { content } = incidentPost(h);
+  const lines = content.split('\n');
+  expect(lines[1]).toEndWith(`incident: ${kind}; subject=worker\``);
+  expect(lines.slice(2, heading ? 5 : 4)).toEqual([...(heading ? [heading] : []), '', 'Provider category: `example.com`']);
+  expect(codeSpans(content)).toEqual(['example.com']);
+});
+
+test('refusal clears and other kinds carry no refusal lines', async () => {
+  const h = await harness();
+  h.alert('hard-down', 'down', 301, { data: { category: 'cyber' } });
+  h.alert('refusal-offpath', 'refused', 302, { data: { category: 'cyber' } });
+  h.alert('refusal-offpath-clear', 'cleared', 303, { data: { category: 'cyber' } });
+  await h.settle();
+  const posts = h.calls.map(c => (c.input as any).content as string);
+  const withLines = posts.filter(p => /[Pp]rovider category|refused\./.test(p));
+  expect(withLines).toHaveLength(1);
+  expect(withLines[0]).toContain('incident: refusal-offpath');
 });
 
 test('free-text inputs never appear in the journal, display or decoded attachments', async () => {

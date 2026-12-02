@@ -19,7 +19,8 @@ const ATTESTATION = {
   selfEchoReadiness: 'operator-attested-preflight/not-runtime-verified',
 } as const;
 
-// No producer-defined labels enter the journal or message. Unknown kinds
+// No producer-defined labels enter the journal or attachment; a refusal
+// category enters only the message text, and only when bounded. Unknown kinds
 // still get distinct incident keys and can be cleared by the original kind.
 const ALERT_KINDS = [
   'hard-down', 'quota-spent', 'auth-expired', 'auth-rejected', 'auth-login-required',
@@ -64,6 +65,27 @@ export interface HomeRuntime {
 }
 
 interface SourceRef { type: 'startup' | typeof HOME_TRACES[number]; timestamp: number | null }
+/** Delivery-only lines for a refusal alert. Neither enters the journal record or the attachment. */
+interface RefusalNotice { heading: string | null; categoryLine: string }
+
+function refusalNotice(kind: AlertKind, data: Record<string, unknown> | null): RefusalNotice | undefined {
+  if (kind !== 'refusal' && kind !== 'refusal-offpath') return;
+  const category = data?.category;
+  // The token is shown in a code span so Zulip cannot autolink it or read it as
+  // a mention or markup; the character check also keeps backticks out.
+  // AF (0.36.0) substitutes 'unknown' for a main-turn refusal with no category
+  // before it alerts, so for kind 'refusal' that value cannot be told apart
+  // from a supplied 'unknown'. The off-path alert passes an absence through.
+  const categoryLine = category == null || category === '' ? 'No provider category supplied.'
+    : typeof category === 'string' && category.length <= 64 && !/[^A-Za-z0-9._-]/.test(category)
+      ? `Provider category: \`${category}\`` +
+        (kind === 'refusal' && category === 'unknown' ? ' (may also mean none was supplied)' : '')
+      : 'Provider category was invalid or too long.';
+  // Only an explicit caller marker in the off-path alert can name the summarizer.
+  const heading = kind !== 'refusal-offpath' ? null
+    : data?.caller === 'summarizer' ? 'Summarizer refused.' : 'Background model request refused.';
+  return { heading, categoryLine };
+}
 /** Known subjects can appear verbatim, including MCP server IDs from the
  * runtime overlay (see subjectLabel). */
 interface TrackedIncident { id: string; kind: AlertKind; subject: string }
@@ -209,6 +231,7 @@ export class NoticeHome {
     if (type !== 'ops:alert' && !turnCloses && !component && !ended) return;
     const boundServerObserved = component === this.binding.serverId;
     const alertKey = type === 'ops:alert' ? incidentKey(base, subject) : null;
+    const refusal = alertKey !== null && !clear ? refusalNotice(kind, data) : undefined;
     const successorKey = type === 'ops:alert' && successor !== null ? incidentKey(successor, subject) : null;
     const who = alertKey !== null ? { subject: this.subjectLabel(subject, alertKey), subjectKey: subjectKey(subject) } : null;
     const endedKey = ended ? subjectKey(subject) : null;
@@ -218,7 +241,7 @@ export class NoticeHome {
       if (!time(at)) throw new Error('invalid host clock');
       this.observationDeliveryFailed = false;
       let reportStatus = false;
-      if (alertKey !== null) reportStatus = await this.alert(kind, alertKey, clear, source, sourceId, at, successorKey, who);
+      if (alertKey !== null) reportStatus = await this.alert(kind, alertKey, clear, source, sourceId, at, successorKey, who, refusal);
       else if (endedKey !== null) reportStatus = await this.endSubject(endedKey, source, sourceId, at);
       else {
         for (const incident of [...this.journal.active]) {
@@ -355,7 +378,8 @@ export class NoticeHome {
 
   /** Report status when tracking changes or an earlier unsent incident first delivers. */
   private async alert(kind: AlertKind, key: string, clear: boolean, source: SourceRef, sourceId: string, at: number,
-    successorKey: string | null = null, who: { subject: string; subjectKey: string } | null = null): Promise<boolean> {
+    successorKey: string | null = null, who: { subject: string; subjectKey: string } | null = null,
+    refusal?: RefusalNotice): Promise<boolean> {
     const eventKey = digest(JSON.stringify([sourceId, key, clear]));
     if (this.journal.records.some((r) => r.eventKey === eventKey || r.lastEventKey === eventKey)) return false;
     let active = this.journal.active.find((a) => a.key === key);
@@ -420,7 +444,7 @@ export class NoticeHome {
       }
     } else if (active) this.journal.active = this.journal.active.filter((a) => a !== active);
     const sent = await this.publish({ phase: clear ? 'recovery-observed' : 'incident', incidentId: active?.id ?? null,
-      incidentKey: key, kind, subject, source, eventKey, at });
+      incidentKey: key, kind, subject, source, eventKey, at, refusal });
     return changed || (!clear && sent);
   }
 
@@ -435,8 +459,8 @@ export class NoticeHome {
   }
 
   private async publish(input: Pick<HomeRecord, 'phase' | 'incidentId' | 'incidentKey' | 'subject' | 'kind' | 'source' | 'eventKey' | 'tracking'> &
-    { at: number; statusKey?: string }): Promise<boolean> {
-    const { at, statusKey, ...observation } = input;
+    { at: number; statusKey?: string; refusal?: RefusalNotice }): Promise<boolean> {
+    const { at, statusKey, refusal, ...observation } = input;
     const r: HomeRecord = { ...observation, id: randomUUID(), lastEventKey: input.eventKey, instanceId: this.instanceId,
       lastSource: input.source, observedAt: at, lastSeen: at, count: 1, outcome: { state: 'intent' } };
     this.journal.records.push(r);
@@ -449,6 +473,10 @@ export class NoticeHome {
       const attachment = JSON.stringify({ ...ATTESTATION, record: r });
       const text = `[host service-home observation; ${ATTESTATION.verification}; self-echo ${ATTESTATION.selfEchoReadiness}]\n` +
         `${new Date(r.observedAt).toISOString()} ${r.phase}: ${r.kind}${r.subject === null ? '' : `; subject=${r.subject}`}\n` +
+        // The blank line puts the category in its own Markdown paragraph, so a
+        // backtick earlier in the message (e.g. an agent name ending in one)
+        // cannot pair with the category's code span.
+        (refusal ? `${refusal.heading ? `${refusal.heading}\n` : ''}\n${refusal.categoryLine}\n` : '') +
         `event=${r.id}; incident=${r.incidentId ?? 'not applicable'}; count=${r.count}\n` +
         (r.tracking ? `Tracked incidents: ${r.tracking.activeIncidents.map(a => `${a.id} ${a.kind} subject=${a.subject}`).join('; ') || 'none'}\n` +
           `Forgotten: ${r.tracking.forgottenActive}\n` : '') +

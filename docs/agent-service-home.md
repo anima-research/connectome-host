@@ -188,8 +188,21 @@ other names display as `unlisted-` and the first 12 hex digits of the incident
 key (the journal's `incidentKey`), so the post can be matched to the journal.
 Each incident post shows
 `<phase>: <kind>; subject=<subject>`, and status lists every tracked incident
-as `<id> <kind> subject=<subject>`. Trace IDs, messages and structured alert
-data are not copied. Diagnostics remain in the existing local
+as `<id> <kind> subject=<subject>`. Trace IDs and messages are not copied.
+Structured alert data is not copied, with one exception: for a `refusal` or
+`refusal-offpath` incident the post text (not the journal record or the
+attachment) adds a refusal line or two derived from the alert data. An
+off-path refusal reads "Summarizer refused." only when the alert carries
+`caller: 'summarizer'`, otherwise "Background model request refused.". Then,
+after a blank line (its own paragraph, so a backtick earlier in the post, such
+as in a subject, cannot pair with the span), "Provider category:" shows the
+category in a code span (so Zulip cannot autolink it or form a mention) when
+it is at most 64 characters of
+`[A-Za-z0-9._-]`; a longer or other value reads "Provider category was invalid
+or too long.", and a missing or empty one "No provider category supplied.".
+AF 0.36.0 replaces a missing main-turn category with `unknown` before it
+alerts, so a `refusal` incident whose category is `unknown` adds "(may also
+mean none was supplied)". Diagnostics remain in the existing local
 producer logs; this mode does not forward diagnostic text. The binding
 fingerprint does not store literal routing values, but the bound server ID
 can also appear as a subject label. The journal stores validated receipt IDs
