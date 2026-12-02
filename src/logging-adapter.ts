@@ -52,6 +52,7 @@
 // (membrane#168), and none under any other reason or none.
 
 import { AnthropicAdapter, cacheLineageKey } from '@animalabs/membrane';
+import * as agentFramework from '@animalabs/agent-framework';
 import type {
   ProviderRequest,
   ProviderResponse,
@@ -456,6 +457,28 @@ export function createOffPathRefusalCallback(getFramework: () => {
   };
 }
 
+/**
+ * Where the caller marker is read from: Agent Framework's exports. Tests swap in
+ * a stub here; nothing else changes it.
+ */
+export const inferenceCallerSource: { exports: unknown } = { exports: agentFramework };
+
+/**
+ * Agent Framework's caller marker: getInferenceCaller(request) reads a marker
+ * carried on the request copy a Context Manager's own complete() passes to the
+ * adapter, and returns 'summarizer' only for such a request. Read through the
+ * namespace so a framework without the export (released AF 0.36) leaves the
+ * caller unset instead of failing.
+ */
+function inferenceCaller(request: ProviderRequest): 'summarizer' | undefined {
+  try {
+    const read = (inferenceCallerSource.exports as { getInferenceCaller?: unknown } | null)?.getInferenceCaller;
+    return typeof read === 'function' && read(request) === 'summarizer' ? 'summarizer' : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class LoggingAnthropicAdapter extends AnthropicAdapter {
   private readonly logPath: string;
   private readonly getReasoning?: ReasoningGetter;
@@ -712,8 +735,11 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
     const raw0 = (response as { raw?: { stop_reason?: string; stop_details?: { category?: string } } } | undefined)?.raw;
     if (kind === 'complete' && raw0?.stop_reason === 'refusal' && this.onRefusal) {
       try {
+        // The marker travels on the request the adapter was given.
+        const caller = inferenceCaller(request);
         this.onRefusal({
           kind,
+          ...(caller ? { caller } : {}),
           category: raw0.stop_details?.category,
           model: request.model,
           messages: request.messages.length,

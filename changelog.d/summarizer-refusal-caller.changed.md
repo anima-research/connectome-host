@@ -1,0 +1,1 @@
+- Off-path refusal alerts name the summarizer when Agent Framework marks the call as a Context Manager summarizer request (`getInferenceCaller(request)`, a marker on the request the adapter is given). With an Agent Framework that lacks the marker, these refusals stay unattributed.

@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { ModuleContext, ToolCall, ToolResult, TraceEvent, ToolDefinition } from '@animalabs/agent-framework';
 import { AgentFramework, type Module } from '@animalabs/agent-framework';
+import * as agentFrameworkExports from '@animalabs/agent-framework';
 import { Membrane, MockAdapter } from '@animalabs/membrane';
 import { homeBindingKey, type NoticeHomeConfig } from '../src/notice-home-config.js';
 import { NoticesModule } from '../src/modules/notices-module.js';
-import { createOffPathRefusalCallback } from '../src/logging-adapter.js';
+import { LoggingAnthropicAdapter, createOffPathRefusalCallback, inferenceCallerSource } from '../src/logging-adapter.js';
 import { switchSessionSteps } from '../src/session-switch.js';
 import { stopForSessionSwitch } from '../src/session-switch-stop.js';
 import { validateRecipe } from '../src/recipe.js';
@@ -441,6 +442,151 @@ test('Home names a summarizer refusal only when the off-path alert carries its c
   for (const kept of [post.attachment, await readFile(join(h.dir, 'journal.json'), 'utf8')]) {
     expect(kept).not.toMatch(/reasoning_extraction|[Ss]ummarizer/);
   }
+});
+
+// Fake provider: every complete() is a refusal with this category. No network.
+function refusingFramework(category: string) {
+  const adapter = new LoggingAnthropicAdapter({ apiKey: 'test', cacheKeepalive: { enabled: false } }, '/dev/null',
+    () => ({ enabled: false, budgetTokens: 0 }));
+  (adapter as unknown as { client: unknown }).client = {
+    withOptions() { return this; },
+    messages: { create: async (body: { model: string }) => ({
+      id: 'msg_fake', type: 'message', role: 'assistant', model: body.model, content: [],
+      stop_reason: 'refusal', stop_sequence: null, stop_details: { category },
+      usage: { input_tokens: 10, output_tokens: 0 },
+    }) },
+  };
+  return { adapter, membrane: new Membrane(adapter) };
+}
+
+const hasInferenceCaller = typeof (agentFrameworkExports as Record<string, unknown>).getInferenceCaller === 'function';
+
+test('an AF without getInferenceCaller leaves an off-path refusal unattributed', async () => {
+  const { adapter, membrane } = refusingFramework('cyber');
+  const fired: unknown[] = [];
+  adapter.onRefusal = (info) => fired.push(info);
+  await membrane.complete({ messages: [{ participant: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    config: { model: 'claude-opus-5-5', maxTokens: 16 } } as never).catch(() => {});
+  expect(fired).toHaveLength(1);
+  expect(fired[0]).not.toHaveProperty('caller');
+});
+
+// AF's proposed getInferenceCaller(request) reads a marker on the request copy
+// a Context Manager's own complete() passes to the adapter; with no argument it
+// returns undefined. A stub of that export, swapped in for these tests only.
+const SUMMARIZER_MARK = Symbol('stub summarizer marker');
+const stubAf = { getInferenceCaller: (request?: Record<symbol, unknown>) =>
+  request?.[SUMMARIZER_MARK] === true ? 'summarizer' : undefined };
+
+test.each([
+  [true, 'Summarizer refused.'],
+  [false, 'Background model request refused.'],
+] as const)('with a getInferenceCaller(request) export, a marked request (%p) reads %p', async (marked, heading) => {
+  const h = await harness();
+  const { adapter } = refusingFramework('reasoning_extraction');
+  adapter.onRefusal = createOffPathRefusalCallback(() => ({
+    notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
+  }));
+  const request: Record<string | symbol, unknown> = { model: 'claude-opus-5-5', maxTokens: 16,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] };
+  if (marked) request[SUMMARIZER_MARK] = true;
+  const before = inferenceCallerSource.exports;
+  inferenceCallerSource.exports = stubAf;
+  try {
+    expect(stubAf.getInferenceCaller()).toBeUndefined();
+    await adapter.complete(request as never).catch(() => {});
+  } finally { inferenceCallerSource.exports = before; }
+  await h.settle();
+  const lines = incidentPost(h).content.split('\n');
+  expect(lines).toEqual(expect.arrayContaining([heading, 'Provider category: `reasoning_extraction`']));
+  if (!marked) expect(lines.join('\n')).not.toContain('Summarizer');
+});
+
+// Runs against the installed AF. A released AF without getInferenceCaller must
+// word every background refusal neutrally, the summarizer's included.
+describe('AF background refusals through the shared adapter into Home', () => {
+  async function refusalThrough(route: 'auxiliaryMembraneFor' | 'judgeMembraneFor' | 'membrane', category: string) {
+    const h = await harness();
+    const dir = await scratch();
+    const { adapter, membrane } = refusingFramework(category);
+    const framework = await AgentFramework.create({ storePath: join(dir, 'store'), membrane,
+      agents: [{ name: 'worker', model: 'claude-opus-5-5', systemPrompt: 'synthetic only', maxTokens: 64, allowedTools: [] }], modules: [] });
+    try {
+      adapter.onRefusal = createOffPathRefusalCallback(() => ({
+        notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
+      }));
+      const via = route === 'membrane' ? (framework as any).membrane : (framework as any)[route]('worker');
+      await via.complete({ messages: [{ participant: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        config: { model: 'claude-opus-5-5', maxTokens: 16 } }).catch(() => {});
+      await h.settle();
+      return incidentPost(h).content.split('\n');
+    } finally { await framework.stop(); }
+  }
+  test.skipIf(!hasInferenceCaller)('with the AF marker, a Context Manager summarizer refusal is named, with its category', async () => {
+    const lines = await refusalThrough('auxiliaryMembraneFor', 'reasoning_extraction');
+    expect(lines).toEqual(expect.arrayContaining(['Summarizer refused.', 'Provider category: `reasoning_extraction`']));
+  });
+  test.skipIf(hasInferenceCaller)('without the AF marker, a Context Manager refusal stays neutral', async () => {
+    const lines = await refusalThrough('auxiliaryMembraneFor', 'reasoning_extraction');
+    expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
+    expect(lines.join('\n')).not.toContain('Summarizer');
+  });
+  for (const route of ['judgeMembraneFor', 'membrane'] as const) test(`an unmarked background (${route}) refusal keeps the generic wording`, async () => {
+    const lines = await refusalThrough(route, 'reasoning_extraction');
+    expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
+    expect(lines.join('\n')).not.toContain('Summarizer');
+  });
+  // Real main turns on the installed AF. AF 0.36.0 substitutes 'unknown' for a
+  // missing category before it alerts, so Home cannot tell the two apart and
+  // must not claim more than it knows for either.
+  test("a main-turn refusal with no category or a literal 'unknown' says the value may mean none was supplied", async () => {
+    class RefusingAdapter extends MockAdapter {
+      constructor(private category: string | undefined) { super(); }
+      private refusal(request: any) {
+        return { content: [], stopReason: 'refusal', usage: { inputTokens: 10, outputTokens: 0 }, model: request.model,
+          rawRequest: request, raw: { stop_reason: 'refusal', ...(this.category === undefined ? {} : { stop_details: { category: this.category } }) } };
+      }
+      override async complete(request: any) { return this.refusal(request) as any; }
+      override async stream(request: any) { return this.refusal(request) as any; }
+    }
+    // Turns each external message into a user message and a main turn.
+    const inbox = { name: 'inbox', async start() {}, async stop() {}, getTools: () => [],
+      handleToolCall: async () => ({ success: false, isError: true, error: 'no tools' }),
+      onProcess: async (event: any) => event.type !== 'external-message' ? {}
+        : { addMessages: [{ participant: 'user', content: [{ type: 'text' as const, text: String(event.content) }] }], requestInference: true },
+    } as unknown as Module;
+    const rendered: string[][] = [];
+    for (const category of [undefined, 'unknown']) {
+      const h = await harness();
+      const dir = await scratch();
+      const framework = await AgentFramework.create({ storePath: join(dir, 'store'),
+        membrane: new Membrane(new RefusingAdapter(category)),
+        agents: [{ name: 'worker', model: 'mock', systemPrompt: 'synthetic only', maxTokens: 64, allowedTools: [] }], modules: [inbox] });
+      const alerts: any[] = [];
+      framework.onTrace((event: any) => {
+        if (event.type !== 'ops:alert' || event.kind !== 'refusal') return;
+        alerts.push(event);
+        h.alert(event.kind, event.message, h.tick(), { data: event.data });
+      });
+      try {
+        await framework.start();
+        // Each turn refuses; AF alerts once its refusal streak reaches two.
+        for (let i = 0; i < 4 && alerts.length === 0; i++) {
+          framework.pushEvent({ type: 'external-message', source: 'test', content: `synthetic ${i}`, metadata: {} } as any);
+          await framework.runUntilIdle();
+        }
+        expect(alerts.length).toBeGreaterThan(0);
+        await h.settle();
+        const lines = incidentPost(h).content.split('\n');
+        expect(lines[1]).toContain('incident: refusal');
+        rendered.push(lines);
+      } finally { await framework.stop(); }
+    }
+    for (const lines of rendered) {
+      expect(lines).toContain('Provider category: `unknown` (may also mean none was supplied)');
+      expect(lines).not.toContain('Provider category: `unknown`');
+    }
+  }, 20_000);
 });
 
 test.each([
