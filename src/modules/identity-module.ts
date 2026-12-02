@@ -163,11 +163,12 @@ const HELD_NOTE =
   'recorded it yet, ask them to, before the host restarts.';
 
 /**
- * A home's key file. The file at `keyPath` is the home's that its record
- * names, so a registration stays with the home that holds it when the
- * recipe's default home changes; with no record, or one that can't be read
- * (which the default home's calls report), it is the default home's. Every
- * other home's is beside it, named for the home.
+ * A home's key file, chosen so that a registration stays with the home that
+ * holds it when the recipe's default home changes. The file at `keyPath` is
+ * the home's that its record names. Where its record names no home (there is
+ * none, or it can't be read, which the default home's calls report), it is
+ * the default home's, unless that home already has a pair of its own. Every
+ * other home's pair is beside it, named for the home.
  */
 function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
   const stem = keyPath.replace(/\.pem$/, '');
@@ -176,8 +177,12 @@ function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
     recorded = (JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { home?: unknown } | null)?.home;
   } catch {
   }
-  const owner = typeof recorded === 'string' && recorded ? recorded : defaultHome;
-  return home === owner ? keyPath : `${stem}.${home.replace(/[^A-Za-z0-9.-]/g, '_')}.pem`;
+  if (recorded === home) return keyPath;
+  // encodeURIComponent leaves a domain as it is and gives no two homes one name.
+  const own = `${stem}.${encodeURIComponent(home)}`;
+  const anothers = typeof recorded === 'string' && recorded !== '';
+  if (home === defaultHome && !anothers && !existsSync(`${own}.pem`) && !existsSync(`${own}.json`)) return keyPath;
+  return `${own}.pem`;
 }
 
 const listOf = (names: string[]): string =>
@@ -358,31 +363,42 @@ export class IdentityModule implements Module {
   }
 
   private status(): ToolResult {
-    const homes = [...this.homes.values()];
     // A home's key is made here where it has none, so status can be a host's
     // first call.
-    for (const home of homes) home.identityKey();
-    if (homes.length > 1) {
-      const standings = homes.map((home) => ({ home, rec: home.record() }));
+    if (this.homes.size > 1) {
+      // A key or a record that can't be had is one home's: the others'
+      // standings still show, and the log names the home.
+      const standings = [...this.homes.values()].map((home) => {
+        try {
+          home.identityKey();
+          const rec = home.record();
+          if (!rec) return { recognizedBy: home.home, registeredAs: null };
+          return {
+            recognizedBy: home.home,
+            registeredAs: rec.name,
+            id: rec.sub,
+            since: rec.enrolledAt,
+            ...(home.held ? { note: HELD_NOTE } : {}),
+          };
+        } catch (err) {
+          if (!(err instanceof IdentityError)) throw err;
+          console.error(`[identity] status of ${home.home}: ${err.message}`);
+          const said = sentence(err.forAgent);
+          return { recognizedBy: home.home, problem: said[0].toUpperCase() + said.slice(1) };
+        }
+      });
       return ok({
-        identityServices: standings.map(({ home, rec }) => (rec
-          ? {
-              recognizedBy: home.home,
-              registeredAs: rec.name,
-              id: rec.sub,
-              since: rec.enrolledAt,
-              ...(home.held ? { note: HELD_NOTE } : {}),
-            }
-          : { recognizedBy: home.home, registeredAs: null })),
+        identityServices: standings,
         note: 'Access to services is handled by the host automatically (e.g. mcpl-admin--mcpl_deploy with an `access` name). ' +
           `A plain service or \`access\` name is of ${this.defaultHome.home}; one of another identity service here is ` +
           '"<name>@<identity service>".' +
-          (standings.some(({ rec }) => !rec)
+          (standings.some((standing) => 'registeredAs' in standing && standing.registeredAs === null)
             ? ' To register with one that shows no registration, ask your operator for an invitation code for it, then ' +
               `call identity--accept_invite with it; reach it with ${settingsRoute('identity--accept_invite')}.`
             : ''),
       });
     }
+    this.defaultHome.identityKey();
     const rec = this.defaultHome.record();
     return ok(
       rec
@@ -408,13 +424,12 @@ export class IdentityModule implements Module {
    *  home's by its own name, another home's with its home. `asked` is the home
    *  whose directory the caller has just read. */
   private async knownServices(asked: Home | undefined): Promise<string> {
-    const names: string[] = [];
-    for (const home of this.homes.values()) {
+    const lists = await Promise.all([...this.homes.values()].map(async (home) => {
       const suffix = home === this.defaultHome ? '' : `@${home.home}`;
       const services = home === asked ? home.layerServices() : await home.resolveServices();
-      names.push(...Object.keys(services).map((name) => `${name}${suffix}`));
-    }
-    return names.join(', ');
+      return Object.keys(services).map((name) => `${name}${suffix}`);
+    }));
+    return lists.flat().join(', ');
   }
 
   private async request(input: {
@@ -433,7 +448,14 @@ export class IdentityModule implements Module {
     if (!base && home && service) base = baseOf(await home.resolveServices({ force: true }));
     if (!base || !home) {
       // Only the animalabs home has services known before its directory
-      // answers, so another home's list can be empty.
+      // answers, so another home's list can be empty: because its directory
+      // lists none, or because it hasn't answered, when what it lists isn't known.
+      if (home && service && !home.directoryRead && Object.keys(home.layerServices()).length === 0) {
+        return fail(
+          `Nothing was sent: the service list of ${home.home} couldn't be read just now, so whether it has a service ` +
+          `"${name}" isn't known. Try again shortly.`,
+        );
+      }
       const known = await this.knownServices(home);
       if (service) {
         return fail(`Nothing was sent: there's no service "${service}" here. ${known ? `The services are ${known}.` : 'No services are listed here.'}`);
@@ -753,6 +775,11 @@ class Home {
   /** Whether this process holds the registration in memory, unrecorded. */
   get held(): boolean {
     return this.state.held !== null;
+  }
+
+  /** Whether this home's service directory has answered since the host started. */
+  get directoryRead(): boolean {
+    return this.servicesFetchedAt > 0;
   }
 
   async accessFor(aud: string): Promise<string> {

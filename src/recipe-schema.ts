@@ -1792,7 +1792,11 @@ const history = z.strictObject({
     .optional(),
 }, takes('true, false or an object'));
 
-const identityShape = { home: text().optional(), homes: textList().optional(), audience: text().optional() };
+const identityShape = {
+  home: text().optional(),
+  homes: listOf(nonEmptyText(), 'a list of non-empty strings').optional(),
+  audience: text().optional(),
+};
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
 const fleetChildShape = {
