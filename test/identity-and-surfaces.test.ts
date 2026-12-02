@@ -162,16 +162,16 @@ describe('identity module', () => {
     expect((after.data as any).body).toEqual({ me: 'mythos' });
   });
 
-  it('request: a home node that cannot be reached degrades to the built-in map, never to an outage', async () => {
+  it('request: the animalabs home node, when it cannot be reached, degrades to the built-in map, never to an outage', async () => {
     const dir = tempDir('ident-');
     const mod = new IdentityModule({
       keyPath: join(dir, 'k.pem'),
-      home: 'id.test',
+      home: 'id.animalabs.ai',
       fetchImpl: (async (url: any) => {
         const u = String(url);
-        if (u.includes('/enroll')) return new Response(JSON.stringify({ sub: 'agent:a@id.test', token: 't0' }), { status: 200 });
+        if (u.includes('/enroll')) return new Response(JSON.stringify({ sub: 'agent:a@animalabs.ai', token: 't0' }), { status: 200 });
         if (u.includes('/token')) return new Response(JSON.stringify({ token: 'aid1.fresh.secret' }), { status: 200 });
-        if (u === 'https://id.test/services') return new Response('nope', { status: 503 });
+        if (u === 'https://id.animalabs.ai/services') return new Response('nope', { status: 503 });
         if (u === 'https://eidoverse.animalabs.ai/api/ping') return new Response(JSON.stringify({ ok: true }), { status: 200 });
         return new Response('{}', { status: 404 });
       }) as typeof fetch,
@@ -1715,5 +1715,352 @@ describe('identity request: fromFile reads only what the mount allows', () => {
     rmSync(mountDir, { recursive: true, force: true });
     expect((await upload('files/notes.txt')).success).toBe(true);
     expect(bodies.map(String)).toEqual(['never materialized', 'under a file', 'a name disk can\'t hold', 'never materialized']);
+  });
+});
+
+describe('identity: several homes', () => {
+  // Each home answers for itself: an id naming its host, access naming its
+  // host and the audience asked for, and its own directory.
+  function homes(directories: Record<string, Record<string, string>> = {}) {
+    const seen: Array<{ url: string; body: any; auth: string }> = [];
+    const fetchImpl = (async (url: any, init?: any) => {
+      const u = new URL(String(url));
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      seen.push({ url: String(url), body, auth: String(init?.headers?.authorization ?? '') });
+      const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u.pathname === '/enroll') return json({ sub: `agent:${String(body.name).toLowerCase()}@${u.host}`, token: 'aid1.FIRST.x' });
+      if (u.pathname === '/token') return json({ token: `aid1.${u.host}.${body.audience}` });
+      if (u.pathname === '/services') return json({ services: directories[u.host] ?? {} });
+      return json({ at: String(url) });
+    }) as typeof fetch;
+    return { seen, fetchImpl, posts: (path: string) => seen.filter((s) => new URL(s.url).pathname === path) };
+  }
+  const signedBy = (body: { id: string; proof: string }, statement: string): boolean => {
+    const key = createPublicKey({
+      key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(body.id.slice('ed25519:'.length), 'base64url')]),
+      format: 'der', type: 'spki',
+    });
+    return cryptoVerify(null, Buffer.from(statement), key, Buffer.from(body.proof, 'base64url'));
+  };
+  const two = (dir: string, net: ReturnType<typeof homes>) =>
+    new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.one.test', homes: ['id.two.test'], fetchImpl: net.fetchImpl });
+
+  it('registers with each home under a key of its own, recorded beside it', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const mod = two(dir, net);
+
+    const one = await mod.handleToolCall(call('accept_invite', { invite: 'inv_1', name: 'Ferro', home: 'id.one.test' }));
+    const other = await mod.handleToolCall(call('accept_invite', { invite: 'inv_2', name: 'Ferro', home: 'id.two.test' }));
+    expect(one.data).toEqual({
+      registeredAs: 'Ferro', id: 'agent:ferro@id.one.test', recognizedBy: 'id.one.test',
+      note: 'Done — the host now handles access for you automatically.',
+    });
+    expect(other.data).toEqual({
+      registeredAs: 'Ferro', id: 'agent:ferro@id.two.test', recognizedBy: 'id.two.test',
+      note: 'Done — the host now handles access for you automatically. A service of id.two.test is named ' +
+        '"<service>@id.two.test", as an `access` name too.',
+    });
+
+    const [first, second] = net.posts('/enroll');
+    expect(new URL(first.url).host).toBe('id.one.test');
+    expect(new URL(second.url).host).toBe('id.two.test');
+    expect(signedBy(first.body, `archipelago-enroll|v1|id.one.test|inv_1|${first.body.timestamp}`)).toBe(true);
+    expect(signedBy(second.body, `archipelago-enroll|v1|id.two.test|inv_2|${second.body.timestamp}`)).toBe(true);
+    expect(second.body.id).not.toBe(first.body.id);
+
+    expect(readdirSync(dir).sort()).toEqual(['k.id.two.test.json', 'k.id.two.test.pem', 'k.json', 'k.pem']);
+    expect(JSON.parse(readFileSync(join(dir, 'k.json'), 'utf8'))).toMatchObject({ sub: 'agent:ferro@id.one.test', home: 'id.one.test' });
+    expect(JSON.parse(readFileSync(join(dir, 'k.id.two.test.json'), 'utf8'))).toMatchObject({ sub: 'agent:ferro@id.two.test', home: 'id.two.test' });
+
+    const again = await mod.handleToolCall(call('accept_invite', { invite: 'inv_3', name: 'Ferro2', home: 'id.two.test' }));
+    expect(again.error).toContain('Nothing changed: this host is already registered with id.two.test as "Ferro" (agent:ferro@id.two.test)');
+    expect(net.posts('/enroll')).toHaveLength(2);
+  });
+
+  it('asks which home an invitation is for, and sends nothing until the call says', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const mod = two(dir, net);
+    for (const home of [undefined, 'id.three.test', 7]) {
+      const res = await mod.handleToolCall(call('accept_invite', { invite: 'i', name: 'A', home }));
+      expectSays(res.error, 'Nothing was sent: identity--accept_invite needs `home`', 'one of id.one.test and id.two.test');
+    }
+    expect(net.seen).toEqual([]);
+
+    const schema = mod.getUtilities().find((u) => u.name === 'accept_invite')!.inputSchema as any;
+    expect(schema.required).toEqual(['invite', 'name', 'home']);
+    expect(schema.properties.home.enum).toEqual(['id.one.test', 'id.two.test']);
+  });
+
+  it('gets access from the home an access name is of, signed with that home\'s key', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const mod = two(dir, net);
+    await mod.handleToolCall(call('accept_invite', { invite: 'i1', name: 'A', home: 'id.one.test' }));
+    await expect(mod.accessFor('docs@id.two.test')).rejects.toThrow(/no registration with the identity service at id\.two\.test is recorded on this host/);
+    await mod.handleToolCall(call('accept_invite', { invite: 'i2', name: 'A', home: 'id.two.test' }));
+
+    expect(await mod.accessFor('docs')).toBe('aid1.id.one.test.docs');
+    expect(await mod.accessFor('docs@id.two.test')).toBe('aid1.id.two.test.docs');
+    expect(await mod.accessFor('docs@id.one.test')).toBe('aid1.id.one.test.docs');
+
+    const [enrolledOne, enrolledTwo] = net.posts('/enroll');
+    const [plain, named] = net.posts('/token');
+    expect(new URL(plain.url).host).toBe('id.one.test');
+    expect(plain.body).toMatchObject({ audience: 'docs', id: enrolledOne.body.id });
+    expect(signedBy(plain.body, `archipelago-token|v1|id.one.test|docs|${plain.body.timestamp}`)).toBe(true);
+    expect(new URL(named.url).host).toBe('id.two.test');
+    expect(named.body).toMatchObject({ audience: 'docs', id: enrolledTwo.body.id });
+    expect(signedBy(named.body, `archipelago-token|v1|id.two.test|docs|${named.body.timestamp}`)).toBe(true);
+
+    const before = net.seen.length;
+    const stray = await mod.accessFor('docs@id.three.test').catch((err) => err);
+    expect(stray).toBeInstanceOf(IdentityError);
+    expectSays(stray.message, 'access to "docs@id.three.test" names a home this host isn\'t set up with', 'id.one.test and id.two.test', 'modules.identity.home and homes');
+    expectSays(stray.forAgent, '"docs@id.three.test" names an identity service this host isn\'t set up with', 'id.one.test and id.two.test');
+    expect(net.seen.length).toBe(before);
+  });
+
+  it('request: a service is its home\'s, by that home\'s directory and with that home\'s access', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes({
+      'id.one.test': { orrery: 'https://orrery.one.test' },
+      'id.two.test': { orrery: 'https://orrery.two.test', docs: 'https://docs.two.test' },
+    });
+    const mod = two(dir, net);
+    await mod.handleToolCall(call('accept_invite', { invite: 'i1', name: 'A', home: 'id.one.test' }));
+    await mod.handleToolCall(call('accept_invite', { invite: 'i2', name: 'A', home: 'id.two.test' }));
+
+    const sentTo = async (service: string) => {
+      const res = await mod.handleToolCall(call('request', { service, path: '/api/me' }));
+      expect(res.success).toBe(true);
+      const last = net.seen[net.seen.length - 1];
+      return { url: last.url, auth: last.auth };
+    };
+    expect(await sentTo('orrery')).toEqual({ url: 'https://orrery.one.test/api/me', auth: 'Bearer aid1.id.one.test.orrery' });
+    expect(await sentTo('orrery@id.two.test')).toEqual({ url: 'https://orrery.two.test/api/me', auth: 'Bearer aid1.id.two.test.orrery' });
+    expect(await sentTo('docs@id.two.test')).toEqual({ url: 'https://docs.two.test/api/me', auth: 'Bearer aid1.id.two.test.docs' });
+
+    // A plain name is the default home's alone, and the list names each
+    // other home's service with its home.
+    const before = net.posts('/token').length;
+    for (const service of ['docs', 'docs@id.three.test', 'eidoverse', 'eidoverse@id.two.test']) {
+      const res = await mod.handleToolCall(call('request', { service, path: '/api/me' }));
+      expect(res.error).toBe(
+        `Nothing was sent: there's no service "${service}" here. The services are orrery, orrery@id.two.test, docs@id.two.test.`,
+      );
+    }
+    const unnamed = await mod.handleToolCall(call('request', { path: '/api/me' }));
+    expect(unnamed.error).toBe(
+      'Nothing was sent: identity--request needs `service`, the name of one of the services: orrery, orrery@id.two.test, docs@id.two.test.',
+    );
+    expect(net.posts('/token').length).toBe(before);
+    expect(net.seen.some((s) => s.url.includes('animalabs'))).toBe(false);
+  });
+
+  it('request: only the animalabs home has services known before its directory answers', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const elsewhere = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.one.test', fetchImpl: net.fetchImpl });
+    const none = await elsewhere.handleToolCall(call('request', { service: 'eidoverse', path: '/x' }));
+    expect(none.error).toBe('Nothing was sent: there\'s no service "eidoverse" here. No services are listed here.');
+    const unnamed = await elsewhere.handleToolCall(call('request', { path: '/x' }));
+    expect(unnamed.error).toBe('Nothing was sent: identity--request needs `service`, the name of a service, and none are listed here.');
+
+    const both = new IdentityModule({ keyPath: join(tempDir('ident-homes-'), 'k.pem'), home: 'id.one.test', homes: ['id.animalabs.ai'], fetchImpl: net.fetchImpl });
+    const listed = await both.handleToolCall(call('request', { service: 'nope', path: '/x' }));
+    expect(listed.error).toBe(
+      'Nothing was sent: there\'s no service "nope" here. The services are orrery@id.animalabs.ai, eidoverse@id.animalabs.ai.',
+    );
+  });
+
+  it('status shows this host\'s standing with each home', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const mod = two(dir, net);
+    const route = 'toolsets--open {"toolset": "settings"}, then toolsets--act {"tool": "identity--accept_invite", "args": {...}}; ' +
+      'if your tool list lacks toolsets--open or toolsets--act, call it by its name instead';
+    const names = 'Access to services is handled by the host automatically (e.g. mcpl-admin--mcpl_deploy with an `access` name). ' +
+      'A plain service or `access` name is of id.one.test; one of another identity service here is "<name>@<identity service>".';
+    const register = ' To register with one that shows no registration, ask your operator for an invitation code for it, then ' +
+      `call identity--accept_invite with it; reach it with ${route}.`;
+
+    expect((await mod.handleToolCall(call('status', {}))).data).toEqual({
+      identityServices: [
+        { recognizedBy: 'id.one.test', registeredAs: null },
+        { recognizedBy: 'id.two.test', registeredAs: null },
+      ],
+      note: names + register,
+    });
+    expect(readdirSync(dir).sort()).toEqual(['k.id.two.test.pem', 'k.pem']);
+
+    await mod.handleToolCall(call('accept_invite', { invite: 'i2', name: 'Ferro', home: 'id.two.test' }));
+    const half = (await mod.handleToolCall(call('status', {}))).data as any;
+    expect(half.identityServices).toEqual([
+      { recognizedBy: 'id.one.test', registeredAs: null },
+      { recognizedBy: 'id.two.test', registeredAs: 'Ferro', id: 'agent:ferro@id.two.test', since: expect.any(String) },
+    ]);
+    expect(half.note).toBe(names + register);
+
+    await mod.handleToolCall(call('accept_invite', { invite: 'i1', name: 'Ferro', home: 'id.one.test' }));
+    expect(((await mod.handleToolCall(call('status', {}))).data as any).note).toBe(names);
+    expect(mod.isEnrolled()).toBe(true);
+    expect(mod.sub()).toBe('agent:ferro@id.one.test');
+  });
+
+  it('never mentions or returns credentials, with several homes as with one', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes({ 'id.two.test': { docs: 'https://docs.two.test' } });
+    const mod = two(dir, net);
+    const said = [
+      JSON.stringify(mod.getUtilities()),
+      JSON.stringify(await mod.handleToolCall(call('status', {}))),
+      JSON.stringify(await mod.handleToolCall(call('accept_invite', { invite: 'i', name: 'A' }))),
+      JSON.stringify(await mod.handleToolCall(call('request', { service: 'docs@id.two.test', path: '/x' }))),
+      JSON.stringify(await mod.handleToolCall(call('accept_invite', { invite: 'i', name: 'A', home: 'id.two.test' }))),
+      JSON.stringify(await mod.handleToolCall(call('status', {}))),
+      JSON.stringify(await mod.handleToolCall(call('request', { service: 'docs@id.two.test', path: '/x' }))),
+    ].join('\n').toLowerCase();
+    for (const scary of ['token', 'key', 'sign', 'proof', 'ed25519', 'mint', 'bearer', 'aid1.', '.pem']) {
+      expect(said).not.toContain(scary);
+    }
+  });
+
+  it('with one home, says nothing of homes: the same utilities whether or not the home is listed twice', async () => {
+    const dir = tempDir('ident-homes-');
+    const one = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.one.test' });
+    const listedTwice = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.one.test', homes: ['id.one.test'] });
+    expect(listedTwice.getUtilities()).toEqual(one.getUtilities());
+    const accept = one.getUtilities().find((u) => u.name === 'accept_invite')!.inputSchema as any;
+    expect(Object.keys(accept.properties)).toEqual(['invite', 'name']);
+    expect(accept.required).toEqual(['invite', 'name']);
+    expect(JSON.stringify(one.getUtilities())).not.toContain('id.one.test');
+    expect(JSON.stringify(two(dir, homes()).getUtilities())).toContain('id.one.test');
+  });
+
+  describe('a registration stays with the home that holds it', () => {
+    // The files a host from before several homes left: its key as PKCS#8 PEM,
+    // and beside it the record of its one registration. Written here, not by
+    // this module, so the tests read what an upgraded host finds.
+    function registeredAt(home: string) {
+      const dir = tempDir('ident-homes-');
+      const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+      writeFileSync(join(dir, 'k.pem'), privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+      writeFileSync(join(dir, 'k.json'), JSON.stringify(
+        { sub: `agent:ferro@${home}`, name: 'Ferro', home, enrolledAt: '2026-11-01T00:00:00.000Z' }, null, 2,
+      ) + '\n');
+      const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+      return { dir, id: `ed25519:${spki.subarray(spki.length - 32).toString('base64url')}` };
+    }
+
+    it('when the recipe makes another home the default and keeps the first', async () => {
+      const { dir, id } = registeredAt('id.one.test');
+      const net = homes();
+      const mod = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.two.test', homes: ['id.one.test'], fetchImpl: net.fetchImpl });
+
+      expect(mod.isEnrolled()).toBe(false);
+      expect(await mod.accessFor('docs@id.one.test')).toBe('aid1.id.one.test.docs');
+      expect(net.posts('/token')[0].body.id).toBe(id);
+      await expect(mod.accessFor('docs')).rejects.toThrow(/no registration with the identity service at id\.two\.test/);
+
+      const res = await mod.handleToolCall(call('accept_invite', { invite: 'i2', name: 'Ferro', home: 'id.two.test' }));
+      expect(res.success).toBe(true);
+      expect(net.posts('/enroll')[0].body.id).not.toBe(id);
+      expect(readdirSync(dir).sort()).toEqual(['k.id.two.test.json', 'k.id.two.test.pem', 'k.json', 'k.pem']);
+      expect(JSON.parse(readFileSync(join(dir, 'k.json'), 'utf8')).home).toBe('id.one.test');
+    });
+
+    it('when the recipe names another home in its place: the new one registers afresh, and the old one is there to come back to', async () => {
+      const { dir, id } = registeredAt('id.one.test');
+      const record = readFileSync(join(dir, 'k.json'), 'utf8');
+      const net = homes();
+      const moved = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.two.test', fetchImpl: net.fetchImpl });
+
+      const status = (await moved.handleToolCall(call('status', {}))).data as any;
+      expect(status.registeredAs).toBe(null);
+      expect(status.note).toContain('No registration with id.two.test is recorded on this host.');
+      const res = await moved.handleToolCall(call('accept_invite', { invite: 'i2', name: 'Ferro' }));
+      expect(res.success).toBe(true);
+      expect(new URL(net.posts('/enroll')[0].url).host).toBe('id.two.test');
+      expect(net.posts('/enroll')[0].body.id).not.toBe(id);
+      expect(readFileSync(join(dir, 'k.json'), 'utf8')).toBe(record);
+
+      const back = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.one.test', fetchImpl: net.fetchImpl });
+      expect(back.sub()).toBe('agent:ferro@id.one.test');
+      expect(await back.accessFor('docs')).toBe('aid1.id.one.test.docs');
+      expect(net.posts('/token')[0].body.id).toBe(id);
+    });
+
+    it('when the home made the default is one registered under its own files, and the first default never registered', async () => {
+      const dir = tempDir('ident-homes-');
+      const net = homes();
+      const first = two(dir, net);
+      await first.handleToolCall(call('status', {}));
+      await first.handleToolCall(call('accept_invite', { invite: 'i2', name: 'Ferro', home: 'id.two.test' }));
+      const id = net.posts('/enroll')[0].body.id;
+      expect(readdirSync(dir).sort()).toEqual(['k.id.two.test.json', 'k.id.two.test.pem', 'k.pem']);
+
+      for (const config of [{ home: 'id.two.test', homes: ['id.one.test'] }, { home: 'id.two.test' }]) {
+        const swapped = new IdentityModule({ keyPath: join(dir, 'k.pem'), ...config, fetchImpl: net.fetchImpl });
+        expect(swapped.sub()).toBe('agent:ferro@id.two.test');
+        expect(await swapped.accessFor('docs')).toBe('aid1.id.two.test.docs');
+        const sent = net.posts('/token');
+        expect(sent[sent.length - 1].body.id).toBe(id);
+      }
+      expect(net.posts('/enroll')).toHaveLength(1);
+    });
+  });
+
+  it('names each home\'s files for the home, so no two homes share a pair', async () => {
+    const dir = tempDir('ident-homes-');
+    const mod = new IdentityModule({
+      keyPath: join(dir, 'k.pem'), home: 'id.one.test', homes: ['id.two.test:8443', 'id.two.test_8443'], fetchImpl: homes().fetchImpl,
+    });
+    await mod.handleToolCall(call('status', {}));
+    expect(readdirSync(dir).sort()).toEqual(['k.id.two.test%3A8443.pem', 'k.id.two.test_8443.pem', 'k.pem']);
+  });
+
+  it('status shows the other homes\' standings when one home\'s record or key can\'t be had, and the log names that home', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const mod = two(dir, net);
+    await mod.handleToolCall(call('accept_invite', { invite: 'i1', name: 'Ferro', home: 'id.one.test' }));
+    writeFileSync(join(dir, 'k.id.two.test.json'), 'not json');
+
+    let res: any;
+    const lines = await logged(async () => { res = await mod.handleToolCall(call('status', {})); });
+    expect(res.success).toBe(true);
+    expect(res.data.identityServices).toEqual([
+      { recognizedBy: 'id.one.test', registeredAs: 'Ferro', id: 'agent:ferro@id.one.test', since: expect.any(String) },
+      {
+        recognizedBy: 'id.two.test',
+        problem: 'This host\'s registration record couldn\'t be read, so whether this host is registered is unknown. It\'s the ' +
+          'host\'s to fix: ask your operator, who can find the reason in the host\'s log.',
+      },
+    ]);
+    // Nothing shows as unregistered, so the note doesn't offer registering.
+    expect(res.data.note).not.toContain('invitation code');
+    expect(JSON.stringify(res.data)).not.toContain(dir);
+    expect(lines).toEqual([
+      `[identity] status of id.two.test: this host's registration record ${join(dir, 'k.id.two.test.json')} couldn't be read ` +
+        "(it isn't JSON), so whether this host is registered is unknown until it is fixed or restored",
+    ]);
+    expect(await mod.accessFor('docs')).toBe('aid1.id.one.test.docs');
+  });
+
+  it('request: a home whose service list couldn\'t be read isn\'t said to have no such service', async () => {
+    const dir = tempDir('ident-homes-');
+    const net = homes();
+    const down = (async (url: any, init?: any) =>
+      String(url) === 'https://id.two.test/services' ? new Response('nope', { status: 503 }) : net.fetchImpl(url, init)) as typeof fetch;
+    const mod = new IdentityModule({ keyPath: join(dir, 'k.pem'), home: 'id.one.test', homes: ['id.two.test'], fetchImpl: down });
+    let res: any;
+    await logged(async () => { res = await mod.handleToolCall(call('request', { service: 'docs@id.two.test', path: '/x' })); });
+    expect(res.error).toBe(
+      'Nothing was sent: the service list of id.two.test couldn\'t be read just now, so whether it has a service "docs" ' +
+      'isn\'t known. Try again shortly.',
+    );
+    expect(net.posts('/token')).toEqual([]);
   });
 });
