@@ -12,6 +12,7 @@ import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
 import { buildWorkspaceMounts, workspaceConfig } from './workspace-mounts.js';
 import { OWN_SETTINGS_MOUNT } from './own-settings-table.js';
+import { validateNoticeHome, type NoticeHomeConfig } from './notice-home-config.js';
 
 const takes = (phrase: string) => ({
   error: (issue: { readonly code?: string }) => (issue.code === 'unrecognized_keys' ? undefined : phrase),
@@ -1736,13 +1737,27 @@ const activityShape = { channels: textList().optional() };
 const activity: z.ZodType<Exact<typeof activityShape>> = z.looseObject(activityShape, takes('an object'));
 
 const noticeList = () => listOf(nonEmptyText(), 'a list of non-empty strings');
+const noticeHome = z.custom<NoticeHomeConfig>().check(rule<unknown>([''], (value) => {
+  try {
+    validateNoticeHome(value);
+  } catch (error) {
+    const reason = (error as Error).message;
+    return () => `Recipe ${reason}.`;
+  }
+}));
 const notices = z.strictObject({
+  /** Fixed, no-LLM Zulip service home. Mutually exclusive with legacy options. */
+  home: noticeHome.optional(),
   statusChannels: noticeList().optional(),
   reply: z.strictObject({ in: noticeList().optional(), not: noticeList().optional() }, takes('an object ({ in?, not? })')).optional(),
   kinds: mapOf(oneOf(['silent', 'status', 'reply']), 'an object of kind → tier').optional(),
   quietMs: nonNegative('a non-negative number').optional(),
   renotifyMs: nonNegative('a non-negative number').optional(),
-}, takes('true, false or an object'));
+}, takes('true, false or an object'))
+  .check(rule<{ home?: NoticeHomeConfig }>(['home'], (n) =>
+    n.home !== undefined && Object.keys(n).some((key) => key !== 'home')
+      ? ({ at }) => `Recipe ${at('home')} cannot be combined with legacy notice options.`
+      : undefined));
 
 const mcplAdminShape = { surface: oneOf(['tools', 'utilities']).optional() };
 const mcplAdmin: z.ZodType<Exact<typeof mcplAdminShape>> = z.looseObject(mcplAdminShape, takes('an object'));
