@@ -69,6 +69,11 @@ export function homeNameFault(name: string): string | undefined {
   return undefined;
 }
 
+/** Why `named` is no service or access name ("<name>" or "<name>@<home>"): nothing before its @. Undefined where it is one. */
+export function serviceNameFault(named: string): string | undefined {
+  return named.lastIndexOf('@') === 0 ? 'names no service before its @' : undefined;
+}
+
 export class IdentityError extends Error {
   constructor(message: string, readonly forAgent: string) {
     super(message);
@@ -353,12 +358,6 @@ export class IdentityModule implements Module {
   private homeOf(named: string): { name: string; home: Home | undefined } {
     const at = named.lastIndexOf('@');
     if (at < 0) return { name: named, home: this.defaultHome };
-    if (at === 0) {
-      throw new IdentityError(
-        `"${named}" names no service before its @ (a service or access name is "<name>" or "<name>@<home>")`,
-        'this host asked for access without naming a service before the @. It\'s the host\'s to fix: ask your operator',
-      );
-    }
     return { name: named.slice(0, at), home: this.homes.get(named.slice(at + 1)) };
   }
 
@@ -369,6 +368,13 @@ export class IdentityModule implements Module {
         'access was asked for without naming an audience, and the identity module sets no default ' +
           '(modules.identity.audience in the recipe)',
         'this host asked for access without naming a service. It\'s the host\'s to fix: ask your operator',
+      );
+    }
+    const fault = serviceNameFault(named);
+    if (fault !== undefined) {
+      throw new IdentityError(
+        `access to "${named}" ${fault} (an access name is "<name>" or "<name>@<home>"; modules.identity.audience or the server's access in the recipe)`,
+        'this host asked for access without naming a service before the @. It\'s the host\'s to fix: ask your operator',
       );
     }
     const { name, home } = this.homeOf(named);

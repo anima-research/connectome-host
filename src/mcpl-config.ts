@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { serviceNameFault } from './modules/identity-module.js';
 import { resolve, dirname } from 'node:path';
 import { agentOverlayPath } from './update/agent-overlay-path.js';
 import { namesEnvReference, type RecipeToolLifecycle } from './recipe.js';
@@ -323,6 +324,7 @@ export function readOverlayEntry(raw: unknown, opts: { strict?: boolean } = {}):
     for (const k of ['command', 'url', 'token', 'access', 'toolPrefix']) {
       if (e[k] !== undefined && typeof e[k] !== 'string') problems.push(`its ${k} isn't text`);
     }
+    if (typeof e.access === 'string' && serviceNameFault(e.access) !== undefined) problems.push(`its access ${serviceNameFault(e.access)}`);
     if (e.transport !== undefined && e.transport !== 'stdio' && e.transport !== 'websocket') {
       problems.push('its transport is neither stdio nor websocket');
     }

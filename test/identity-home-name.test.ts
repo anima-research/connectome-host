@@ -3,7 +3,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateRecipe } from '../src/recipe-schema.js';
-import { IdentityModule, homeNameFault } from '../src/modules/identity-module.js';
+import { IdentityModule, homeNameFault, serviceNameFault } from '../src/modules/identity-module.js';
+import { readOverlayEntry } from '../src/mcpl-config.js';
 
 const recipe = (identity: unknown, mcpServers?: unknown) => ({ name: 't', agent: { name: 'A', systemPrompt: 's' }, ...(mcpServers ? { mcpServers } : {}), modules: { identity } });
 const dir = () => mkdtempSync(join(tmpdir(), 'ident-home-'));
@@ -40,5 +41,21 @@ describe('an identity home is a host name, as it stands in https://<home>/', () 
   test('an access name with nothing before its @ is refused as such, not as an unknown home', async () => {
     const mod = new IdentityModule({ keyPath: join(dir(), 'k.pem'), home: 'id.example' });
     await expect(mod.accessFor('@id.example')).rejects.toThrow('names no service before its @');
+  });
+
+  test('a service the agent names with nothing before its @ is answered as an unknown service, which the agent can correct', async () => {
+    const fetchImpl = (async () => { throw new Error('offline'); }) as unknown as typeof fetch;
+    const mod = new IdentityModule({ keyPath: join(dir(), 'k.pem'), home: 'id.example', fetchImpl });
+    const result = await mod.handleToolCall({ id: 'c1', name: 'request', input: { service: '@id.example' } } as never) as { success: boolean; error?: string };
+    expect(result.success).toBe(false);
+    expect(result.error).not.toContain('ask your operator');
+  });
+
+  test("an overlay entry's access, from mcpl-servers.json or mcpl_deploy, is held to the same rule", () => {
+    expect(serviceNameFault('@id.example')).toBe('names no service before its @');
+    expect(serviceNameFault('docs@id.example')).toBeUndefined();
+    const read = readOverlayEntry({ command: 'x', access: '@id.example' }, { strict: true } as never);
+    expect(JSON.stringify(read)).toContain('names no service before its @');
+    expect(JSON.stringify(readOverlayEntry({ command: 'x', access: 'docs@id.example' }, { strict: true } as never))).not.toContain('names no service');
   });
 });

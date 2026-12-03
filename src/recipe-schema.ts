@@ -8,7 +8,7 @@ import { shown } from './modules/shown.js';
 import { noteRecipeWarning } from './recipe-warnings.js';
 import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
-import { homeNameFault } from './modules/identity-module.js';
+import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
@@ -40,7 +40,7 @@ const trueOrFalse = (phrase = 'true or false') => z.boolean(takes(phrase));
 /** An identity home: a host name as it stands in https://<home>/ (homeNameFault). */
 const homeName = () => textWhere('a host name, as it stands in https://<home>/', (s) => homeNameFault(s) === undefined);
 /** A service or access name, "<name>" or "<name>@<home>": the name before the @ is not empty. */
-const serviceName = (phrase: string) => textWhere(phrase, (s) => s !== '' && s.lastIndexOf('@') !== 0);
+const serviceName = (phrase: string) => textWhere(phrase, (s) => s !== '' && serviceNameFault(s) === undefined);
 const oneOf = <const T extends readonly [string, ...string[]]>(values: T, phrase = listed(values)) =>
   z.enum(values, takes(phrase));
 // JSON's 1e400 parses as Infinity, which zod's number refuses: "a number" alone would not say why.
