@@ -524,7 +524,9 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
         const read = modelFacts(request.model);
         const by = read?.thinking?.adaptive === false
           ? `Anthropic's Models API lists no adaptive thinking type for it, read ${read.readAt}`
-          : 'by the host\'s own list; the Models API gave no facts for it';
+          : read
+            ? `by the host's own list; the Models API's facts for it, read ${read.readAt}, say nothing of its thinking types`
+            : 'by the host\'s own list; the Models API gave no facts for it';
         console.error(
           `[reasoning] ${request.model} does not accept adaptive thinking — not sent ` +
             `(${by}; reasoning stays enabled for models that do).`,
@@ -569,7 +571,9 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
       if (current.block_binding !== undefined && current.block_binding !== null) return request;
       thinking = { ...current, block_binding: DROP_BLOCK };
     } else {
-      if (!facts.thinksWithoutConfig) return request;
+      // The control rides on an adaptive config, which a model that refuses
+      // adaptive thinking (the Models API's word, or the list's) can't be sent.
+      if (!facts.thinksWithoutConfig || !modelAcceptsAdaptiveThinking(request.model)) return request;
       thinking = { type: 'adaptive', display: 'omitted', block_binding: DROP_BLOCK };
     }
     return { ...request, extra: { ...request.extra, thinking } };
@@ -586,6 +590,9 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
       const type = current.type ?? 'enabled';
       if (type !== 'adaptive' && type !== 'enabled') return request;
       if (current.display === 'summarized' || current.display === 'updates') return request;
+    } else if (!modelAcceptsAdaptiveThinking(request.model)) {
+      // Without a config to add 'updates' to, one would be made adaptive.
+      return request;
     }
     return {
       ...request,
