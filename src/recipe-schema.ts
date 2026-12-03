@@ -405,7 +405,8 @@ const strategyShape = {
   /** Verbatim tail. When unset, 40% of the compile budget (120k of a 300k
    *  budget), or 40% of the budget less agent.maxTokens where the head and
    *  that tail wouldn't fit beside agent.maxTokens with overBudgetGraceRatio's
-   *  grace. */
+   *  grace; on a model that binds its thinking, 100k where either comes to
+   *  more (memory-defaults.ts). */
   recentWindowTokens: number().optional(),
   compressionModel: text().optional(),
   /** Cap compression `max_tokens` at the compression model's OUTPUT ceiling.
@@ -826,7 +827,9 @@ const agentShape = {
    * This configures tool visibility; dispatch enforcement belongs to the framework. */
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
-  /** The reply's max_tokens; 16,384 when unset. On a model the host knows a
+  /** The reply's max_tokens. When unset, 32,000 on a model that binds its
+   *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
+   *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
    *  window for (on Anthropic's API, recipe-fit.ts), a load that resolves
    *  the system prompt refuses one over the model's maximum output. */
   maxTokens: number().optional(),
@@ -845,8 +848,9 @@ const agentShape = {
   /** Per-agent context compile budget (input tokens), which holds
    *  maxTokens for the reply. When unset: on a model the host knows a window
    *  for (on Anthropic's API, recipe-fit.ts), with a maxTokens that is unset
-   *  or a positive number, the smaller of 300k and the window less the system
-   *  prompt and 32k for the tools; otherwise 300k. Where the host knows the
+   *  or a positive number, the smaller of the model's default (830k where it
+   *  binds its thinking, else 300k: memory-defaults.ts) and the window less
+   *  the system prompt and 32k for the tools; otherwise 300k. Where the host knows the
    *  window and maxTokens is unset or a positive number, a load that
    *  resolves the system prompt refuses a budget that
    *  leaves too little room for the head and the verbatim tail once

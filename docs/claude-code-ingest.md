@@ -497,7 +497,8 @@ made all of them but the Web UI.
 - **`contextBudgetTokens`**: choose one of two. Either make it large enough to hold
   the whole seed raw: a 370-message session with heavy tool I/O was ~730k real tokens,
   and a 600k budget on a 1M-window model folded the oldest third at first compile. Or
-  keep the fleet default (300k), and accept that the early conversation folds into
+  leave it out for the host's default (830k on a model that binds its thinking and
+  whose window the host knows, 300k on any other), and accept that what of the early conversation is over it folds into
   first-person summaries before the first wake. Both are fine; decide deliberately.
   `DEPLOYMENTS.md`'s "The context budget and the model's window" has the window
   arithmetic.

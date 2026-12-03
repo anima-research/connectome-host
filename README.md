@@ -156,21 +156,36 @@ them through its merged view.
 **Memory defaults**: `agent.strategy` may be omitted entirely. The default is
 the autobiographical memory strategy with adaptive resolution, **kv-unified
 folding** (a cost-aware solver that weighs budget fit, prompt-cache cost and
-continuity), a context budget with a verbatim tail of 40% of it, compression by
+continuity), a context budget with a verbatim tail, compression by
 the agent's own model, and summaries voiced as the agent itself
 (`summaryParticipant` defaults to the agent's name), each introduced by
 context-manager's default label unless a recipe sets its own
-(`summaryContextLabel`). On a model the host knows a
+(`summaryContextLabel`). The sizes come in two sets, and the model picks one
+(`src/memory-defaults.ts`). A model that binds a reply's thinking to its
+request (Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, the Mythos
+models, and a Claude model the host doesn't list) loses the thinking behind
+every reply after a fold's first change, on an account that enforces the
+binding. So its set folds seldom, and far each
+time: a budget of 830k, a tail of 40% of the budget up to 100k, 32,000 for
+`maxTokens` where the recipe leaves the budget out too (beside a budget of its
+own it is 16,384, so that budget keeps the room it had), and a solver block
+that holds the layout while recent thinking is
+live and then folds to 60-71% of the budget. Every other model (OpenAI's and
+Gemini's, and Claude up to Fable 5 and Opus 5) keeps its thinking across a
+fold, so its set folds a little at a time: a budget of 300k, a tail of 40% of
+the budget, and 16,384 for `maxTokens`. On a model the host knows a
 window for (Claude from 4.5 on, on Anthropic's API), with an `agent.maxTokens`
 that is unset or a positive number, the budget is the smaller
-of 300k and the window less the system prompt and 32k for the tools: 300k (a
-120k tail) on a 1M-window model with a system prompt under 668k tokens, and on
+of its set's budget and the window less the system prompt and 32k for the
+tools. On a 1M-window model that is 830k (a 100k tail) with a system prompt
+under 138k tokens, or 300k (a 120k tail) with one under 668k, and on
 a 200k-window model 168k less the system prompt, so a compile that keeps to
-the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Otherwise it's 300k, so set
+the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Otherwise it's 300k in either set, so set
 `agent.contextBudgetTokens` yourself. Where the
-head and a tail of 40% of the budget wouldn't fit in the budget less
+head and that tail wouldn't fit in the budget less
 `maxTokens` (with context-manager's over-budget grace), the tail is 40% of the
-budget less `maxTokens`. On Anthropic's API
+budget less `maxTokens`, and on a model that binds, no more than the same
+100k. On Anthropic's API
 a recipe load that resolves the system prompt refuses a `maxTokens` over the
 model's maximum output, a budget that leaves the conversation too little room
 for the head and the tail once `maxTokens` is kept for the reply, or a budget
