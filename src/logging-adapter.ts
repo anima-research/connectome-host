@@ -51,6 +51,7 @@
 // complete calls when the provider stopped it with a literal `end_turn`
 // (membrane#168), and none under any other reason or none.
 
+import { modelFacts } from './model-facts.js';
 import { AnthropicAdapter, cacheLineageKey } from '@animalabs/membrane';
 import type {
   ProviderRequest,
@@ -88,11 +89,15 @@ export function modelAcceptsEffort(model: string, level: EffortLevel): boolean {
   if (/claude-(opus|sonnet)-4-6/.test(model)) return level !== 'xhigh';
   return /claude-(fable|mythos)-|claude-opus-(4-[7-9]|[5-9])|claude-sonnet-[5-9]/.test(model);
 }
-/** Whether `model` accepts `thinking: { type: 'adaptive' }`. Adaptive
- *  thinking arrived with the 4.6 pair; Haiku 4.5, Sonnet 4.5, Opus 4.5 and
- *  older reject it with a 400 ("adaptive thinking is not supported on this
- *  model"). */
+/** Whether `model` accepts `thinking: { type: 'adaptive' }`. What Anthropic's
+ *  Models API said of the model at start decides (model-facts: its thinking
+ *  types); the list below stands in for a model the facts don't cover — the
+ *  read failed, MODEL_FACTS=off, or another provider. Adaptive thinking
+ *  arrived with the 4.6 pair; Haiku 4.5, Sonnet 4.5, Opus 4.5 and older reject
+ *  it with a 400 ("adaptive thinking is not supported on this model"). */
 export function modelAcceptsAdaptiveThinking(model: string): boolean {
+  const read = modelFacts(model)?.thinking?.adaptive;
+  if (read !== undefined) return read;
   return /claude-(fable|mythos)-|claude-opus-(4-[6-9]|[5-9])|claude-sonnet-(4-6|[5-9])|claude-haiku-5-5(?!\d|-\d{1,2}(?!\d))/.test(model);
 }
 
@@ -516,9 +521,13 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
     if (!modelAcceptsAdaptiveThinking(request.model)) {
       if (!this.warnedThinking.has(request.model)) {
         this.warnedThinking.add(request.model);
+        const read = modelFacts(request.model);
+        const by = read?.thinking?.adaptive === false
+          ? `Anthropic's Models API lists no adaptive thinking type for it, read ${read.readAt}`
+          : 'by the host\'s own list; the Models API gave no facts for it';
         console.error(
           `[reasoning] ${request.model} does not accept adaptive thinking — not sent ` +
-            `(reasoning stays enabled for models that do).`,
+            `(${by}; reasoning stays enabled for models that do).`,
         );
       }
       return request;
