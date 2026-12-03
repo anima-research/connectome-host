@@ -498,7 +498,11 @@ export function frameScope(root: string): FrameScope {
   let tracked: Set<string> | null = null;
   if (existsSync(join(root, '.git'))) {
     const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000 });
-    tracked = new Set(listed.status === 0 ? listed.stdout.split('\0').filter((name) => name !== '') : []);
+    // A git that can't answer (the checkout owned by another user, no git on
+    // the machine, the timeout) leaves tracked null, "can't tell", as a root
+    // with no .git does and as hostCommit reads its own git — never the empty
+    // set, which would read as "nothing is ours" and drop every host frame.
+    tracked = listed.status === 0 ? new Set(listed.stdout.split('\0').filter((name) => name !== '')) : null;
   }
   const packageRoots = new Map<string, string>();
   for (const pkg of OUR_PACKAGES) {
