@@ -131,7 +131,7 @@ const ERROR_CLASSES = new Set([
  * Two tests keep the list whole: bug-report.test.ts reads the host's own src
  * for tags it starts strings with, and log-tags-by-source.test.ts reads each
  * package's source for the tags its logging calls, assignments and returns
- * start a string literal with.
+ * start a string literal with. A tag neither can see goes on the list by hand.
  */
 export const HOST_LOG_TAGS = new Set([
   'addmessage', 'agent', 'agent-framework-mcp', 'agent-framework-recover', 'agent-settings',
@@ -142,7 +142,7 @@ export const HOST_LOG_TAGS = new Set([
   'closed-channel-note', 'cm-cache', 'coalescing', 'code_execution', 'completionsformatter',
   'compression-debt', 'compression-quarantine', 'context-maintenance', 'context-manager', 'continue',
   'conversation', 'credential', 'credential-monitor', 'debuglogcontext', 'deferral', 'dendrite',
-  'deprecated', 'diag', 'diagnostics', 'discord', 'discord-awareness', 'drafts', 'echo', 'ephemeral',
+  'deprecated', 'diagnostics', 'discord', 'discord-awareness', 'drafts', 'echo', 'ephemeral',
   'estimator-calibration', 'fit', 'fleet', 'fold-diff', 'fold-journal', 'framework', 'gate',
   'gate-telemetry', 'health', 'heartbeat', 'history', 'history/semantic', 'host', 'host-command',
   'host-mode', 'host-notice', 'identity', 'image', 'inbound', 'inference-dropped', 'inference-failed',
@@ -155,7 +155,7 @@ export const HOST_LOG_TAGS = new Set([
   'merge-quarantine', 'merge-topology', 'message-store', 'mint-preimage', 'model-facts', 'nativeformatter', 'notice',
   'notices', 'nudge', 'openai-codex', 'openaicompletionsadapter', 'operator', 'operator-log', 'ops-alert',
   'own-settings', 'picker-config-drift', 'picker-dead-ids', 'picker-unrealizable', 'pins', 'plan-vs-actual', 'presentation',
-  'process', 'process-response-refused', 'profile', 'prose', 'provider-admission', 'provider-cooldown',
+  'process', 'process-response-refused', 'prose', 'provider-admission', 'provider-cooldown',
   'provider-wait', 'puppet', 'push-event-dropped', 'push-event-refused', 'push-event-rejected',
   'push-render-failed', 'reasoning', 'reasoning-effort', 'refs', 'refusal-retry', 'refusal-rewind',
   'request-only-rows', 'rfc005', 'route-failure', 'routespeech', 'routing', 'save_recent_image', 'section',
