@@ -56,6 +56,19 @@ function diskRemedy(error: WorkspaceReadError): string {
   }
 }
 
+/** Why `name` is no home: a home is a host name as it stands in `https://<home>/`, which is where the module reaches it. Undefined where it is one. */
+export function homeNameFault(name: string): string | undefined {
+  if (name.trim() === '') return 'is empty';
+  if (/\s/.test(name)) return 'has whitespace in it';
+  if (name.includes('@')) return 'has an @ in it, which in a service or access name is what sets the service apart from its home';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) return 'is a URL, where a home is the host the module reaches at https://<home>/';
+  if (name.includes('/')) return 'has a path in it, where a home is the host the module reaches at https://<home>/';
+  let host: string;
+  try { host = new URL(`https://${name}`).host; } catch { return "isn't a host name"; }
+  if (host !== name) return `isn't a host name as it stands in https://<home>/, which reaches "${host}"`;
+  return undefined;
+}
+
 export class IdentityError extends Error {
   constructor(message: string, readonly forAgent: string) {
     super(message);
@@ -197,6 +210,12 @@ export class IdentityModule implements Module {
   constructor(private readonly config: IdentityModuleConfig) {
     const names = [...new Set([config.home, ...(config.homes ?? [])])];
     for (const name of names) {
+      const fault = homeNameFault(name);
+      if (fault !== undefined) {
+        throw new Error(`the identity home "${name}" ${fault}; modules.identity.home and homes in the recipe, and IDENTITY_HOME, take a host name such as id.animalabs.ai`);
+      }
+    }
+    for (const name of names) {
       this.homes.set(name, new Home(
         name,
         keyPathOf(config.keyPath, name, config.home),
@@ -334,6 +353,12 @@ export class IdentityModule implements Module {
   private homeOf(named: string): { name: string; home: Home | undefined } {
     const at = named.lastIndexOf('@');
     if (at < 0) return { name: named, home: this.defaultHome };
+    if (at === 0) {
+      throw new IdentityError(
+        `"${named}" names no service before its @ (a service or access name is "<name>" or "<name>@<home>")`,
+        'this host asked for access without naming a service before the @. It\'s the host\'s to fix: ask your operator',
+      );
+    }
     return { name: named.slice(0, at), home: this.homes.get(named.slice(at + 1)) };
   }
 
