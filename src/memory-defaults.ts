@@ -8,7 +8,8 @@ export interface MemoryDefaults {
   /** The compile budget, before the model's window holds it lower
    *  (recipe-fit.ts). */
   budgetTokens: number;
-  /** The reply's max_tokens. */
+  /** The reply's max_tokens, for a recipe that leaves its budget out too
+   *  (`effectiveMaxTokens` in recipe-fit.ts). */
   maxTokens: number;
   /** The most the verbatim tail comes to, which is otherwise 40% of the
    *  budget; Infinity where nothing caps it. */

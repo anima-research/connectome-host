@@ -13,8 +13,14 @@ const DEFAULT_HEAD_WINDOW_TOKENS = 4000;
 
 const DEFAULT_RECENT_WINDOW_RATIO = 0.4;
 
+/** The reply's max_tokens for a recipe that sets a budget of its own and no
+ *  maxTokens, whatever the model: what such a recipe got before the sets
+ *  differed, so its budget keeps the compile room it was sized with. */
+const OWN_BUDGET_MAX_TOKENS = 16_384;
+
 export function effectiveMaxTokens(recipe: Recipe, model: string): number {
-  return recipe.agent.maxTokens ?? memoryDefaults(model).maxTokens;
+  const ownBudget = recipe.agent.contextBudgetTokens !== undefined && recipe.agent.contextBudgetTokens !== null;
+  return recipe.agent.maxTokens ?? (ownBudget ? OWN_BUDGET_MAX_TOKENS : memoryDefaults(model).maxTokens);
 }
 
 const unreadableMaxTokens = (recipe: Recipe): boolean => recipe.agent.maxTokens !== undefined && recipe.agent.maxTokens <= 0;

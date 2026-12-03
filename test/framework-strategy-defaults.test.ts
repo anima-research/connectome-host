@@ -378,6 +378,14 @@ describe('memory defaults by whether the model binds its thinking', () => {
     expect(config.recentWindowTokens).toBe(100_000);
   });
 
+  test('beside a budget of its own, a binding model\'s reply stays 16,384, so the budget keeps its compile room', () => {
+    for (const model of BINDS) {
+      expect([model, built({ contextBudgetTokens: 160_000 }, model).agent.maxTokens]).toEqual([model, 16_384]);
+    }
+    expect(built({ contextBudgetTokens: 160_000, maxTokens: 24_000 }, 'claude-opus-5-5').agent.maxTokens).toBe(24_000);
+    expect(built({ contextBudgetTokens: null }, 'claude-opus-5-5').agent).toMatchObject({ contextBudgetTokens: 830_000, maxTokens: 32_000 });
+  });
+
   test('a binding model\'s tail is 40% of a budget that puts it under 100k, and a recipe\'s own numbers win', () => {
     expect(built({ contextBudgetTokens: 200_000 }, 'claude-fable-5-2').config.recentWindowTokens).toBe(80_000);
     expect(built({ contextBudgetTokens: 600_000 }, 'claude-fable-5-2').config.recentWindowTokens).toBe(100_000);

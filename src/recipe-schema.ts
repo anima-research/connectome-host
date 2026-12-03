@@ -828,7 +828,8 @@ const agentShape = {
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
   /** The reply's max_tokens. When unset, 32,000 on a model that binds its
-   *  thinking and 16,384 on any other (memory-defaults.ts). On a model the host knows a
+   *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
+   *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
    *  window for (on Anthropic's API, recipe-fit.ts), a load that resolves
    *  the system prompt refuses one over the model's maximum output. */
   maxTokens: number().optional(),

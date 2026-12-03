@@ -164,9 +164,12 @@ context-manager's default label unless a recipe sets its own
 (`src/memory-defaults.ts`). A model that binds a reply's thinking to its
 request (Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, the Mythos
 models, and a Claude model the host doesn't list) loses the thinking behind
-every reply after a fold's first change. So its set folds seldom, and far each
+every reply after a fold's first change, on an account that enforces the
+binding. So its set folds seldom, and far each
 time: a budget of 830k, a tail of 40% of the budget up to 100k, 32,000 for
-`maxTokens`, and a solver block that holds the layout while recent thinking is
+`maxTokens` where the recipe leaves the budget out too (beside a budget of its
+own it is 16,384, so that budget keeps the room it had), and a solver block
+that holds the layout while recent thinking is
 live and then folds to 60-71% of the budget. Every other model (OpenAI's and
 Gemini's, and Claude up to Fable 5 and Opus 5) keeps its thinking across a
 fold, so its set folds a little at a time: a budget of 300k, a tail of 40% of
@@ -181,7 +184,8 @@ the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Othe
 `agent.contextBudgetTokens` yourself. Where the
 head and that tail wouldn't fit in the budget less
 `maxTokens` (with context-manager's over-budget grace), the tail is 40% of the
-budget less `maxTokens`, up to the same 100k. On Anthropic's API
+budget less `maxTokens`, and on a model that binds, no more than the same
+100k. On Anthropic's API
 a recipe load that resolves the system prompt refuses a `maxTokens` over the
 model's maximum output, a budget that leaves the conversation too little room
 for the head and the tail once `maxTokens` is kept for the reply, or a budget
