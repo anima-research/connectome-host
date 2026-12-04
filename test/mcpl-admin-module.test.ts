@@ -465,6 +465,11 @@ describe('mcpl_deploy', () => {
     );
     expect(calls).toEqual([]);
     expect(readAgentOverlay(overlayPath)).toEqual({});
+    mod.setIdentity({ accessFor: async () => 'grant-token', accessFault: (named) => named.endsWith('@id.exmaple') ? "names a home this host isn't set up with: its homes are id.example (modules.identity.home and homes in the recipe)" : undefined });
+    const wrongHome = await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: 'docs@id.exmaple' });
+    expectSays(wrongHome.error, 'Nothing was deployed or saved', '`access` "docs@id.exmaple" names a home this host isn\'t set up with', 'its homes are id.example', 'name one of those homes after the @');
+    expect(calls).toEqual([]);
+    expect(readAgentOverlay(overlayPath)).toEqual({});
     mod.setIdentity({ accessFor: async () => 'grant-token' });
     expect((await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: '  eidoverse  ' })).success).toBe(true);
     expect(readAgentOverlay(overlayPath).world).toEqual({ url: 'ws://localhost:3101', transport: 'websocket', access: 'eidoverse' });
