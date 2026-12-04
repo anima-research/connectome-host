@@ -749,6 +749,13 @@ export function overlayWarnings(
       );
       continue;
     }
+    const access = (entry as Record<string, unknown>).access;
+    if (typeof access === 'string' && serviceNameFault(access) !== undefined) {
+      lines.push(
+        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${serviceNameFault(access)}, ` +
+        'so every dial of it is refused; deploy it again with mcpl_deploy and an access of "<name>" or "<name>@<home>"',
+      );
+    }
     for (const note of reading.notes) {
       lines.push(`[mcpl] server "${id}": the agent overlay (${overlayPath}) entry loads, but ${note}`);
     }

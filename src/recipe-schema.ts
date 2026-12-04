@@ -40,7 +40,7 @@ const trueOrFalse = (phrase = 'true or false') => z.boolean(takes(phrase));
 /** An identity home: a host name as it stands in https://<home>/ (homeNameFault). */
 const homeName = () => textWhere('a host name, as it stands in https://<home>/', (s) => homeNameFault(s) === undefined);
 /** A service or access name, "<name>" or "<name>@<home>": the name before the @ is not empty. */
-const serviceName = (phrase: string) => textWhere(phrase, (s) => s !== '' && serviceNameFault(s) === undefined);
+const serviceName = (phrase: string) => textWhere(phrase, (s) => serviceNameFault(s) === undefined);
 const oneOf = <const T extends readonly [string, ...string[]]>(values: T, phrase = listed(values)) =>
   z.enum(values, takes(phrase));
 // JSON's 1e400 parses as Infinity, which zod's number refuses: "a number" alone would not say why.

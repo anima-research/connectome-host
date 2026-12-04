@@ -188,6 +188,16 @@ const HELD_NOTE =
  * the default home's, unless that home already has a pair of its own. Every
  * other home's pair is beside it, named for the home.
  */
+/** The home the record beside `keyPath` names, where there is one it can read. */
+function recordedHome(keyPath: string): string | undefined {
+  try {
+    const home = (JSON.parse(readFileSync(keyPath.replace(/\.pem$/, '') + '.json', 'utf8')) as { home?: unknown } | null)?.home;
+    return typeof home === 'string' ? home : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
   const stem = keyPath.replace(/\.pem$/, '');
   let recorded: unknown;
@@ -217,7 +227,12 @@ export class IdentityModule implements Module {
     for (const name of names) {
       const fault = homeNameFault(name);
       if (fault !== undefined) {
-        throw new Error(`the identity home "${name}" ${fault}; modules.identity.home and homes in the recipe, and IDENTITY_HOME, take a host name such as id.animalabs.ai`);
+        throw new Error(
+          `the identity home "${name}" ${fault}; modules.identity.home and homes in the recipe, and IDENTITY_HOME, take a host name ` +
+          `such as id.animalabs.ai${recordedHome(config.keyPath) === name
+            ? `. The registration record beside ${config.keyPath} names this spelling, and a registration is held under its home's spelling: another spelling starts unregistered, and this one is reachable only as recorded`
+            : ''}`,
+        );
       }
     }
     for (const name of names) {
@@ -373,7 +388,7 @@ export class IdentityModule implements Module {
     const fault = serviceNameFault(named);
     if (fault !== undefined) {
       throw new IdentityError(
-        `access to "${named}" ${fault} (an access name is "<name>" or "<name>@<home>"; modules.identity.audience or the server's access in the recipe)`,
+        `access to "${named}" ${fault} (an access name is "<name>" or "<name>@<home>": modules.identity.audience, or the server's access in the recipe or its agent overlay)`,
         'this host asked for access without naming a service before the @. It\'s the host\'s to fix: ask your operator',
       );
     }
@@ -474,6 +489,13 @@ export class IdentityModule implements Module {
   }): Promise<ToolResult> {
     const service = typeof input.service === 'string' ? input.service : '';
     const { name, home } = this.homeOf(service);
+    if (home && serviceNameFault(service) !== undefined) {
+      const known = await this.knownServices(home);
+      return fail(
+        `Nothing was sent: "${service}" names no service before its @; a service is "<name>" or "<name>@<home>". ` +
+        (known ? `The services are ${known}.` : 'No services are listed here.'),
+      );
+    }
     const baseOf = (map: Record<string, string>): string | undefined => (Object.hasOwn(map, name) ? map[name] : undefined);
     let base = home ? baseOf(await home.resolveServices()) : undefined;
     if (!base && home && service) base = baseOf(await home.resolveServices({ force: true }));

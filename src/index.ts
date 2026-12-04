@@ -456,7 +456,7 @@ async function createFramework(
     const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
     identityModule = new IdentityModule({
       keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-      home: idCfg.home ?? process.env.IDENTITY_HOME ?? 'id.animalabs.ai',
+      home: idCfg.home ?? (process.env.IDENTITY_HOME || 'id.animalabs.ai'),
       ...(idCfg.homes ? { homes: idCfg.homes } : {}),
       ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
     });
