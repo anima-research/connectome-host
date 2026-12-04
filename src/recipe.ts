@@ -11,6 +11,7 @@
  *   - Built-in default (generic assistant)
  */
 
+import { modelFacts } from './model-facts.js';
 import { readFileSync, writeFileSync, lstatSync, statSync, mkdirSync, rmSync, chmodSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type { ClockConfig } from '@animalabs/agent-framework';
@@ -200,6 +201,19 @@ async function resolveSystemPrompt(recipe: Recipe): Promise<Recipe> {
     };
   }
   return recipe;
+}
+
+/** The start's refusal of a recipe whose agent.thinking asks adaptive thinking
+ *  of a model the Models API says takes none: every call would be refused
+ *  with a 400, so the start is, by name. Undefined where the facts don't say
+ *  so, the list's word included, since a recipe's config goes as written. */
+export function adaptiveThinkingRefusal(recipe: Recipe, model: string): string | undefined {
+  const thinking = recipe.agent.thinking;
+  if (!thinking?.enabled || thinking.type !== 'adaptive') return undefined;
+  const read = modelFacts(model);
+  if (read?.thinking?.adaptive !== false) return undefined;
+  return `[fit] Recipe agent.thinking.type is "adaptive", and Anthropic's Models API lists no adaptive thinking type for ${model} ` +
+    `(read ${read.readAt}), so every call would be refused. Set agent.thinking.type to "enabled" with a budgetTokens, or leave agent.thinking out.`;
 }
 
 export function runningFit(recipe: Recipe, envModel: string | undefined): RecipeFit {

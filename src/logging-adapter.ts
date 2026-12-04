@@ -92,13 +92,22 @@ export function modelAcceptsEffort(model: string, level: EffortLevel): boolean {
 /** Whether `model` accepts `thinking: { type: 'adaptive' }`. What Anthropic's
  *  Models API said of the model at start decides (model-facts: its thinking
  *  types); the list below stands in for a model the facts don't cover — the
- *  read failed, MODEL_FACTS=off, or another provider. Adaptive thinking
+ *  read failed, MODEL_FACTS=off, another provider, or a model the start's read
+ *  doesn't cover (a subagent's model override, a strategy's compressionModel,
+ *  the judge's and modules.fetch's models; #693). Adaptive thinking
  *  arrived with the 4.6 pair; Haiku 4.5, Sonnet 4.5, Opus 4.5 and older reject
  *  it with a 400 ("adaptive thinking is not supported on this model"). */
 export function modelAcceptsAdaptiveThinking(model: string): boolean {
   const read = modelFacts(model)?.thinking?.adaptive;
   if (read !== undefined) return read;
   return /claude-(fable|mythos)-|claude-opus-(4-[6-9]|[5-9])|claude-sonnet-(4-6|[5-9])|claude-haiku-5-5(?!\d|-\d{1,2}(?!\d))/.test(model);
+}
+
+/** Whether the host sends `model` the drop control: its row sends one, and
+ *  the model takes the adaptive config the control rides on. The adapter,
+ *  the agent config and the binding probe all ask this, so they agree. */
+export function sendsDropControl(model: string): boolean {
+  return modelThinking(model).dropBlock && modelAcceptsAdaptiveThinking(model);
 }
 
 /** Whether `model` returns the notes it writes between tool calls ("found X,
@@ -525,10 +534,14 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
         const by = read?.thinking?.adaptive === false
           ? `Anthropic's Models API lists no adaptive thinking type for it, read ${read.readAt}`
           : read
-            ? `by the host's own list; the Models API's facts for it, read ${read.readAt}, say nothing of its thinking types`
-            : 'by the host\'s own list; the Models API gave no facts for it';
+            ? `by the host's own list; the Models API's facts for it, read ${read.readAt}, say nothing of adaptive thinking`
+            : 'by the host\'s own list; no Models API facts for it';
+        const carried = ((request.extra as { thinking?: unknown } | undefined)?.thinking ?? request.thinking) as { type?: unknown } | null | undefined;
+        const went = carried?.type === 'adaptive'
+          ? "the recipe's agent.thinking config goes as written, and reasoning_enabled adds nothing to it"
+          : 'not sent';
         console.error(
-          `[reasoning] ${request.model} does not accept adaptive thinking — not sent ` +
+          `[reasoning] ${request.model} does not accept adaptive thinking — ${went} ` +
             `(${by}; reasoning stays enabled for models that do).`,
         );
       }
@@ -561,7 +574,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
   private withBinding(request: ProviderRequest): ProviderRequest {
     const facts = modelThinking(request.model);
     // An account that shows such a block is asked to drop it by the control.
-    if (!facts.binds || !facts.dropBlock || accountBinding(request.model) === 'shows') return request;
+    if (!facts.binds || !sendsDropControl(request.model) || accountBinding(request.model) === 'shows') return request;
     const extraThinking = (request.extra as { thinking?: unknown } | undefined)?.thinking;
     const current = (extraThinking ?? request.thinking) as Record<string, unknown> | null | undefined;
     let thinking: Record<string, unknown>;
@@ -571,9 +584,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
       if (current.block_binding !== undefined && current.block_binding !== null) return request;
       thinking = { ...current, block_binding: DROP_BLOCK };
     } else {
-      // The control rides on an adaptive config, which a model that refuses
-      // adaptive thinking (the Models API's word, or the list's) can't be sent.
-      if (!facts.thinksWithoutConfig || !modelAcceptsAdaptiveThinking(request.model)) return request;
+      if (!facts.thinksWithoutConfig) return request;
       thinking = { type: 'adaptive', display: 'omitted', block_binding: DROP_BLOCK };
     }
     return { ...request, extra: { ...request.extra, thinking } };
