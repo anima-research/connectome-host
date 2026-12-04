@@ -212,7 +212,9 @@ describe('null, where the code gives it a meaning, and where it doesn\'t', () =>
     const identity = { home: 'id.a.example', homes: ['id.b.example'] };
     expect(validateRecipe(base({ modules: { identity } })).modules?.identity).toEqual(identity);
     expect(refusal(() => validateRecipe(base({ modules: { identity: { homes: ['id.b.example', ''] } } }))))
-      .toBe('Recipe modules.identity.homes[1] must be a non-empty string, got "".');
+      .toBe('Recipe modules.identity.homes[1] must be a host name, as it stands in https://<home>/, got "".');
+    expect(refusal(() => validateRecipe(base({ modules: { identity: { home: 'https://id.a.example' } } }))))
+      .toBe('Recipe modules.identity.home must be a host name, as it stands in https://<home>/, got "https://id.a.example".');
   });
 
   test('a null at a setting that the code gives no meaning is refused, and the message says to leave the key out only where it may be left out', () => {
