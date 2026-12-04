@@ -360,6 +360,13 @@ const kvUnifiedShape = {
    * once it is gone anyway. Optional; absent or 0 prices none, and a model
    * that doesn't bind thinking is never priced. */
   thinkingLambda: nonNegative().optional(),
+  /** How many minimum-token merge what-ifs the picker evaluates per run when
+   * no cut fits the nominal budget (context-manager's
+   * `pressureMergeMaxCandidates`, default 16); 0 turns pressure merges off.
+   * An integer of 0 or more: context-manager floors what it is given and
+   * reads anything not finite or above 0 as off, so a fraction, a negative,
+   * NaN or Infinity is refused here by name instead. */
+  pressureMergeMaxCandidates: nonNegativeSafeInteger('an integer of 0 or more').optional(),
   /** How far back thinking still counts for `thinkingLambda`: a reply's
    * thinking weighs half as much for each this many raw tokens between it
    * and the newest message. Optional; 50,000 unless set. */
