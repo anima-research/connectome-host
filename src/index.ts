@@ -504,7 +504,23 @@ async function createFramework(
     fileServers as unknown as Array<{ id: string } & Record<string, unknown>>,
   );
 
-  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH)) console.warn(line);
+  // An access whose home this host has no key for fails at every dial. The
+  // recipe's are refused here, by name; the agent overlay's are warned of
+  // below, since the agent can deploy them again.
+  if (identityModule) {
+    for (const server of allServers) {
+      const access = typeof server.access === 'string' ? server.access : '';
+      const fault = access === '' ? undefined : identityModule.accessFault(access);
+      if (fault !== undefined) {
+        console.error(
+          `[mcpl] server "${server.id}": access "${access}" ${fault}, so every dial of it would be refused. ` +
+          'Name one of this host\'s homes after the @, or none for the default home, or add the home to modules.identity.homes.',
+        );
+        process.exit(1);
+      }
+    }
+  }
+  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH, identityModule?.homeNames())) console.warn(line);
   const finalServers = applyAgentOverlay(allServers, DEFAULT_AGENT_OVERLAY_PATH).map((server) => {
     const withEnv: { id: string; command?: string; url?: string; [k: string]: unknown } = {
       ...server,

@@ -727,6 +727,8 @@ export function overlayEntryReplaces(entry: unknown): entry is AgentOverlayEntry
 export function overlayWarnings(
   operatorServers: ReadonlyArray<{ id: string } & Record<string, unknown>>,
   overlayPath: string,
+  /** This host's identity homes, where it has an identity module: an entry's access naming another home is warned of. */
+  homes?: readonly string[],
 ): string[] {
   const operatorById = new Map(operatorServers.map((server) => [server.id, server]));
   const lines: string[] = [];
@@ -746,6 +748,13 @@ export function overlayWarnings(
         (operatorById.has(id) ? ' and the operator\'s definition loads' : ''),
       );
       continue;
+    }
+    const access = (entry as Record<string, unknown>).access;
+    if (homes !== undefined && typeof access === 'string' && access.includes('@') && !homes.includes(access.slice(access.lastIndexOf('@') + 1))) {
+      lines.push(
+        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" names a home this host isn't set up with ` +
+        `(its homes are ${homes.join(', ')}), so every dial of it is refused; deploy it again with mcpl_deploy and one of those homes after the @`,
+      );
     }
     for (const note of reading.notes) {
       lines.push(`[mcpl] server "${id}": the agent overlay (${overlayPath}) entry loads, but ${note}`);

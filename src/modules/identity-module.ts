@@ -322,6 +322,20 @@ export class IdentityModule implements Module {
     return this.defaultHome.record() !== null;
   }
 
+  /** This host's homes by name, the default first. */
+  homeNames(): string[] {
+    return [...this.homes.keys()];
+  }
+
+  /** Why `named` can't be an access or service name of this host, told
+   *  without a request: the home after its @ is none of this host's. The
+   *  start, mcpl_deploy and the overlay's boot read ask this, so a wrong home
+   *  is named where it is written, not at the first dial. */
+  accessFault(named: string): string | undefined {
+    if (this.homeOf(named).home) return undefined;
+    return `names a home this host isn't set up with: its homes are ${listOf(this.homeNames())} (modules.identity.home and homes in the recipe)`;
+  }
+
   /** This host's id at its default home. */
   sub(): string | null {
     return this.defaultHome.record()?.sub ?? null;
@@ -348,11 +362,9 @@ export class IdentityModule implements Module {
     }
     const { name, home } = this.homeOf(named);
     if (!home) {
-      const homes = listOf([...this.homes.keys()]);
       throw new IdentityError(
-        `access to "${named}" names a home this host isn't set up with: its homes are ${homes} ` +
-          '(modules.identity.home and homes in the recipe)',
-        `"${named}" names an identity service this host isn't set up with: its identity services are ${homes}`,
+        `access to "${named}" ${this.accessFault(named)}`,
+        `"${named}" names an identity service this host isn't set up with: its identity services are ${listOf(this.homeNames())}`,
       );
     }
     return home.accessFor(name);

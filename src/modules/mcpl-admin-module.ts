@@ -143,8 +143,8 @@ export class McplAdminModule implements Module {
     this.framework = framework;
   }
 
-  private identity: { accessFor(audience?: string): Promise<string> } | null = null;
-  setIdentity(identity: { accessFor(audience?: string): Promise<string> } | null): void {
+  private identity: { accessFor(audience?: string): Promise<string>; accessFault?(named: string): string | undefined } | null = null;
+  setIdentity(identity: { accessFor(audience?: string): Promise<string>; accessFault?(named: string): string | undefined } | null): void {
     this.identity = identity;
   }
 
@@ -579,7 +579,13 @@ export class McplAdminModule implements Module {
           'this machine), or ask your operator to enable identity (recipe `identity`).',
         );
       } else {
-        fields.access = typeof input.access === 'string' ? input.access.trim() : input.access;
+        const named = typeof input.access === 'string' ? input.access.trim() : undefined;
+        const fault = named !== undefined ? this.identity?.accessFault?.(named) : undefined;
+        if (fault !== undefined) {
+          problems.push(`\`access\` "${named}" ${fault}: name one of those homes after the @, or none for the default home`);
+        } else {
+          fields.access = named ?? input.access;
+        }
       }
     }
     if (givenText(input.toolPrefix)) fields.toolPrefix = input.toolPrefix;
