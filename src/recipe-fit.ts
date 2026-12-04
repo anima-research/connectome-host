@@ -283,6 +283,30 @@ function thinkingOf(recipe: Recipe): number | undefined {
   return recipe.agent.thinking?.enabled === true ? recipe.agent.thinking.budgetTokens : undefined;
 }
 
+/** A subagent launched with no maxTokens of its own takes
+ *  modules.subagents.defaultMaxTokens, else the agent's maxTokens, and runs on
+ *  modules.subagents.defaultModel: that number over the model's maximum
+ *  output is refused by the API on every subagent reply, so the start refuses
+ *  it, as it refuses the agent's own. Undefined where it fits, where the
+ *  recipe names no default model, or where the host doesn't know its output;
+ *  a model named in the spawn call itself is the call's to fit. */
+function subagentRefusal(recipe: Recipe, agentModel: string): string | undefined {
+  const subagents = recipe.modules?.subagents;
+  if (typeof subagents !== 'object' || subagents === null || typeof subagents.defaultModel !== 'string') return undefined;
+  const window = modelWindow(recipe, subagents.defaultModel);
+  if (!window) return undefined;
+  const own = typeof subagents.defaultMaxTokens === 'number';
+  const reply = own ? subagents.defaultMaxTokens as number : effectiveMaxTokens(recipe, agentModel);
+  if (!(reply > window.maxOutputTokens)) return undefined;
+  const setting = own
+    ? `modules.subagents.defaultMaxTokens (${n(reply)})`
+    : `agent.maxTokens (${n(reply)}${recipe.agent.maxTokens === undefined || recipe.agent.maxTokens === null ? ', its default' : ''}), ` +
+      'which a subagent launched with no maxTokens of its own takes,';
+  return `Recipe ${setting} is over ${subagents.defaultModel}'s maximum output of ${n(window.maxOutputTokens)} tokens ` +
+    `(modules.subagents.defaultModel), which Anthropic's API refuses on every subagent reply. ` +
+    `Set modules.subagents.defaultMaxTokens at or below ${n(window.maxOutputTokens)}.`;
+}
+
 export function recipeFit(recipe: Recipe, model: string): RecipeFit {
   const notChecked = (reason: string): RecipeFit => ({
     checked: false,
@@ -313,7 +337,10 @@ export function recipeFit(recipe: Recipe, model: string): RecipeFit {
     ...numbers, window: window.maxContextTokens, maxOutput: window.maxOutputTokens, system: systemPromptTokens(recipe),
   };
   const problem = problemOf(f);
-  if (problem === undefined) return { checked: true, fits: true };
+  if (problem === undefined) {
+    const subagent = subagentRefusal(recipe, model);
+    return subagent === undefined ? { checked: true, fits: true } : { checked: true, fits: false, refusal: subagent };
+  }
   const budget = budgetOf(f);
   const room = budget - f.reply;
   const tail = tailOf(f, budget);
