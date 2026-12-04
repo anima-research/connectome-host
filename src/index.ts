@@ -99,24 +99,7 @@ import { HOST_PACKAGE_JSON } from './bun-floor-check.js';
 import { switchLeftForStop, switchSessionSteps } from './session-switch.js';
 import { resolveAgentName } from './agent-name.js';
 import { generateSessionName, namingSummary } from './synesthete.js';
-import {
-  type Recipe,
-  DEFAULT_RECIPE,
-  envText,
-  loadRecipeDetailed,
-  saveRecipe,
-  loadSavedRecipeDetailed,
-  SavedRecipeDirectoryError,
-  savedRecipeDirectory,
-  savedRecipePath,
-  clearSavedRecipe,
-  parseRecipeArg,
-  deprecatedConversationsNotices,
-  deprecatedSurfaceNotices,
-  resolveProvider,
-  recipeModel,
-  runningFit,
-} from './recipe.js';
+import { adaptiveThinkingRefusal, type Recipe, DEFAULT_RECIPE, envText, loadRecipeDetailed, saveRecipe, loadSavedRecipeDetailed, SavedRecipeDirectoryError, savedRecipeDirectory, savedRecipePath, clearSavedRecipe, parseRecipeArg, deprecatedConversationsNotices, deprecatedSurfaceNotices, resolveProvider, recipeModel, runningFit } from './recipe.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
 import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
@@ -977,6 +960,11 @@ async function main() {
     process.exit(1);
   }
   if (!fit.checked) console.log(fit.line);
+  const adaptiveRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe));
+  if (adaptiveRefusal !== undefined) {
+    console.error(adaptiveRefusal);
+    process.exit(1);
+  }
   // Once per process, before the runtimes own stderr, and into their logs:
   // a session switch builds the framework again, and the warning depends on
   // the recipe alone.
