@@ -28,6 +28,7 @@ import { JsStore } from '@animalabs/chronicle';
 import { ContextManager, StoreTopologyError } from '@animalabs/context-manager';
 import type { Membrane } from '@animalabs/membrane';
 import { resolveAgentName } from '../agent-name.js';
+import { tornStoreReason } from '../store-integrity.js';
 import { HOST_PACKAGE_JSON } from '../bun-floor-check.js';
 import { AUDIT_POINTER, loadRepairAlert, loadRepairLines, type LoadRepairReport } from '../web/load-repair-alert.js';
 import { loadExtensions, type ExtensionRegistry } from '../extensions.js';
@@ -502,6 +503,8 @@ async function auditStore(path: string, resident: Resident): Promise<Outcome> {
   } catch (error) {
     return { unaudited: `it can't be reached: ${oneLine(error)}` };
   }
+  const torn = tornStoreReason(path);
+  if (torn !== null) return { refused: torn };
   endIfOrphaned();
   let store: JsStore;
   try {

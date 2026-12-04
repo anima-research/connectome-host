@@ -51,6 +51,14 @@ const positiveSafeInteger = (phrase = 'a positive safe integer') =>
   numberWhere(phrase, (v) => Number.isSafeInteger(v) && v > 0);
 const nonNegativeSafeInteger = (phrase = 'a non-negative safe integer') =>
   numberWhere(phrase, (v) => Number.isSafeInteger(v) && v >= 0);
+// Preserves "must be a number" / "must be a finite number" on type/infinity errors while
+// rejecting zero, negative, or non-integer values cleanly (#653/#656/#681/#724).
+const positiveTokenCount = (phrase = 'a positive safe integer') =>
+  number().refine((v) => Number.isSafeInteger(v) && v > 0, takes(phrase));
+const nonNegativeTokenCount = (phrase = 'a non-negative safe integer') =>
+  number().refine((v) => Number.isSafeInteger(v) && v >= 0, takes(phrase));
+const nonNegativeFiniteNumber = (phrase = 'a finite non-negative number') =>
+  number().refine((v) => Number.isFinite(v) && v >= 0, takes(phrase));
 const listOf = <T extends z.ZodType>(item: T, phrase: string) => z.array(item, takes(phrase));
 const textList = (phrase = 'a list of strings') => listOf(text(), phrase);
 const mapOf = <T extends z.ZodType>(value: T, phrase = 'an object') => z.record(z.string(), value, takes(phrase));
@@ -401,25 +409,25 @@ const strategyShape = {
   /** Built-in strategy name, or a custom type registered by a
    *  `kind: "strategy"` extension (see `Recipe.extensions`). */
   type: nonEmptyText('"autobiographical", "passthrough", "frontdesk" or a custom type').nullable().optional(),
-  headWindowTokens: number().optional(),
+  headWindowTokens: nonNegativeTokenCount().optional(),
   /** Verbatim tail. When unset, 40% of the compile budget (120k of a 300k
    *  budget), or 40% of the budget less agent.maxTokens where the head and
    *  that tail wouldn't fit beside agent.maxTokens with overBudgetGraceRatio's
    *  grace; on a model that binds its thinking, 100k where either comes to
    *  more (memory-defaults.ts). */
-  recentWindowTokens: number().optional(),
-  compressionModel: text().optional(),
+  recentWindowTokens: nonNegativeTokenCount().optional(),
+  compressionModel: nonBlankText('a non-empty string').optional(),
   /** Cap compression `max_tokens` at the compression model's OUTPUT ceiling.
    *  Required for pre-4.x models (Claude 3 Opus caps at 4096) — without it the
    *  summarizer's 16k floor is rejected and the agent never folds. */
-  compressionMaxTokens: number().optional(),
+  compressionMaxTokens: positiveTokenCount().optional(),
   /**
    * Opt-in compatibility for a non-reasoning model that authors the complete
    * compression result inside one closed literal `<thinking>…</thinking>`
    * text wrapper. Recovers only that exact whole-response shape as prose.
    */
   recoverLiteralThinkingWrappedCompression: trueOrFalse().optional(),
-  maxMessageTokens: number().optional(),
+  maxMessageTokens: nonNegativeTokenCount().optional(),
   /** Maximum live image count, newest-first (default 6). Zero means up to
    * context-manager's image ceiling, 500, and a larger value is held to it. */
   maxLiveImages: nonNegativeSafeInteger().optional(),
@@ -430,9 +438,9 @@ const strategyShape = {
    * Zero means up to context-manager's byte ceiling, 24 MiB, and a larger
    * value is held to it. Count and depth limits still apply. */
   maxLiveImageBytes: nonNegativeSafeInteger().optional(),
-  overBudgetGraceRatio: number().optional(),
+  overBudgetGraceRatio: nonNegativeFiniteNumber().optional(),
   enforceBudget: trueOrFalse().optional(),
-  maxSpeculativeL1s: number().optional(),
+  maxSpeculativeL1s: nonNegativeTokenCount().optional(),
   /** Number of coverage-equivalent recall curves to try after the canonical
    * autobiographical compression request is explicitly refused. Zero disables
    * fallback while retaining the canonical attempt. */
@@ -832,7 +840,7 @@ const agentShape = {
    *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
    *  window for (on Anthropic's API, recipe-fit.ts), a load that resolves
    *  the system prompt refuses one over the model's maximum output. */
-  maxTokens: number().optional(),
+  maxTokens: positiveTokenCount().optional(),
   /**
    * Per-agent stream token budget — the accumulated-input ceiling at which the
    * framework breaks the stream and lets the strategy compress. Mirrors the
@@ -857,7 +865,7 @@ const agentShape = {
    *  maxTokens is kept for the reply, or one whose prompt (the budget less
    *  maxTokens, or the head and tail where they come to more, plus the
    *  system prompt) is over the window. */
-  contextBudgetTokens: number().nullable().optional(),
+  contextBudgetTokens: positiveTokenCount().nullable().optional(),
   /** Prompt-cache TTL ('5m' | '1h') forwarded to the provider. Defaults to
    *  '1h'; set '5m' explicitly for high-frequency, sub-5-minute workloads.
    *  Not forwarded on bedrock — that transport only has the default 5m
@@ -1401,7 +1409,7 @@ const either = <T extends z.ZodType>(object: T, phrase: string) => z.union([bool
 
 const subagentsShape = {
   defaultModel: text().optional(),
-  defaultMaxTokens: number().optional(),
+  defaultMaxTokens: positiveTokenCount().optional(),
   /**
    * What a forked or spawned stream is told at its start. `'full'`
    * (default) describes the launch and the stream's place in it, and

@@ -14,6 +14,7 @@ import {
 } from '@opentui/core';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { sessionMarker } from './session-marker.js';
+import { guardLogStream } from './log-stream-guard.js';
 import type { AgentFramework, SessionUsage } from '@animalabs/agent-framework';
 import { continuesBody, type AutobiographicalStrategy, type StoredMessage } from '@animalabs/context-manager';
 import type { Membrane, NormalizedRequest } from '@animalabs/membrane';
@@ -349,19 +350,23 @@ export async function runTui(app: AppContext): Promise<void> {
   const logDir = process.env.DATA_DIR || './data';
   mkdirSync(logDir, { recursive: true });
   const logPath = `${logDir}/tui-error.log`;
-  const logStream = createWriteStream(logPath, { flags: 'a' });
-  logStream.write(`\n${sessionMarker(new Date())}\n`);
-  for (const warning of takeRecipeWarnings()) logStream.write(`warning: ${warning}\n`);
   const origStderrWrite = process.stderr.write.bind(process.stderr);
+  const logStream = createWriteStream(logPath, { flags: 'a' });
+  const logGuard = guardLogStream(logStream, 'tui-error.log', (line) => { origStderrWrite(line); });
+  const safeLogWrite = (chunk: string | Uint8Array): void => {
+    if (logGuard.isWritable()) logStream.write(chunk);
+  };
+  safeLogWrite(`\n${sessionMarker(new Date())}\n`);
+  for (const warning of takeRecipeWarnings()) safeLogWrite(`warning: ${warning}\n`);
   process.stderr.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
-    logStream.write(chunk);
+    safeLogWrite(chunk);
     return true;
   }) as typeof process.stderr.write;
 
   const consoleBeforeRenderer = consoleMethods();
   const renderer = await createCliRenderer({ exitOnCtrlC: false });
   // After the renderer, which reassigns the console methods itself (#670).
-  const restoreConsole = routeConsoleToLog(logStream, consoleBeforeRenderer);
+  const restoreConsole = routeConsoleToLog({ write: (line) => safeLogWrite(line) }, consoleBeforeRenderer);
 
   let stopping = false;
 
@@ -3105,13 +3110,15 @@ export async function runTui(app: AppContext): Promise<void> {
     process.stderr.write = origStderrWrite;
     const settled = async (): Promise<void> => {
       logEnded = true;
-      await new Promise<void>((done) => {
-        const limit = setTimeout(() => {
-          console.error(`[host] tui-error.log hadn't taken its last lines after ${LOG_CLOSE_LIMIT_MS / 1000} s, so the TUI ends without them`);
-          done();
-        }, LOG_CLOSE_LIMIT_MS);
-        logStream.end(() => { clearTimeout(limit); done(); });
-      });
+      if (!logGuard.failed && !logStream.destroyed && !logStream.errored) {
+        await new Promise<void>((done) => {
+          const limit = setTimeout(() => {
+            console.error(`[host] tui-error.log hadn't taken its last lines after ${LOG_CLOSE_LIMIT_MS / 1000} s, so the TUI ends without them`);
+            done();
+          }, LOG_CLOSE_LIMIT_MS);
+          logStream.end(() => { clearTimeout(limit); done(); });
+        });
+      }
       for (const signal of STOP_SIGNALS) process.off(signal, cleanup);
     };
     // agent-framework's stop() gives a later call the stop under way, or the
