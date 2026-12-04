@@ -190,6 +190,13 @@ describe('kv-unified recipe plumbing', () => {
       expect(() => validateRecipe(recipe({ ...config(), thinkingLambda: 2, thinkingHalfLifeTokens: bad as never })))
         .toThrow(/kvUnified\.thinkingHalfLifeTokens must be a finite number above 0/);
     }
+    for (const bad of [-1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '16', null]) {
+      expect(() => validateRecipe(recipe({ ...config(), pressureMergeMaxCandidates: bad as never })))
+        .toThrow(/kvUnified\.pressureMergeMaxCandidates must be an integer of 0 or more/);
+    }
+    for (const cap of [0, 16]) {
+      expect(validateRecipe(recipe({ ...config(), pressureMergeMaxCandidates: cap })).agent.strategy?.kvUnified?.pressureMergeMaxCandidates).toBe(cap);
+    }
   });
 
   test('rejects a kvUnified object when another solver is selected', () => {
