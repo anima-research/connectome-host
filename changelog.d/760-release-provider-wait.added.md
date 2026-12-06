@@ -15,18 +15,26 @@
   credentials, as it already is for every other command (#760).
 - **Web UI:** while a provider wait holds an agent, its alert row shows the
   model, until when, and when it was set, read from the health snapshot. The
-  row goes once no wait holds the agent. A row for an agent the snapshot no
+  row goes once the snapshot lists no wait for the agent. The snapshot lists
+  only agent-framework's own waits, not one that only the agent's
+  compression lane holds; `/release-provider-wait` lifts that one too. A row for an agent the snapshot no
   longer lists (a disposed fork) keeps its words but has no Release button. A client the host has welcomed as
   full-authority gets a Release button on the row. The strip shows it only
   while the client is full-authority, so a page that has just loaded, or one
   that reconnected as an observer, shows none. The button sends the agent
   and model as recorded, so a model with a space in its name is released as
   itself. It also sends the session the row was read in (`/healthz` now
-  carries `sessionId`), and the host refuses it once another session is
-  open. The host's answer, a release or a refusal, shows as its own row in
-  the alert strip, so it is seen with chat hidden. If no answer comes within
+  carries `sessionId`; a `?scope=<child>` answer doesn't), and the host
+  refuses it once another session is open. The host's answer, a release or
+  a refusal, shows on a row of its own in the alert strip, so it is seen
+  with chat hidden. There is one such row for each agent, and the agent's
+  latest Release writes it: a Release of another of its models replaces
+  it. If no answer comes within
   15 s, or the socket closes first, the row reads "No answer from the host
   yet; check the wait" rather than a refusal, since the host may still have
   released. An answer that comes later isn't written to the strip; it shows
   in the transcript as any command answer or error does, and the next health
-  read shows whether the wait is still held.
+  read shows whether the wait is still held. Every row of the alert strip,
+  not just this one, now wraps a long message onto further lines instead of
+  cutting it off. Its buttons, and the credential buttons in the Health
+  panel, wrap too.
