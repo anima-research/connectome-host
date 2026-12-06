@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from './health-alerts';
+import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -266,25 +266,48 @@ export function App() {
    *  model with a space in it), with the session the row was read in, so the
    *  host refuses it once another is open. The host answers as it does a
    *  command, and the answer (a release or a refusal) also goes on a strip
-   *  row of its own, so it shows with chat hidden; the next health read
+   *  row of its own, so it shows with chat hidden. That row says the Release
+   *  is waiting from the click on, and ends on this frame's answer or error
+   *  reply, or (a closed socket, no answer in time) as unanswered; only the
+   *  agent's latest click writes it. The next health read
    *  replans the provider-wait row from the waits still held (gone if none
    *  is, as after a release that lifted them all). A client not known to be
    *  full-authority now has no button (withReleaseGated), and sends nothing,
    *  asked again after the confirmation. */
   let releaseSeq = 0;
+  const RELEASE_TIMEOUT_MS = 15_000;
+  const latestReleases = new LatestReleases();
   const releaseProviderWait = (frame: ReleaseProviderWaitMessage): void => {
     if (!wire.fullAuthority()) return;
     const model = frame.model === undefined ? 'every model' : JSON.stringify(frame.model);
     if (!window.confirm(`Lift ${frame.agent}'s provider wait on ${model} now? The provider may refuse calls until its limit resets.`)) return;
     if (!wire.fullAuthority()) return;
     const corrId = `rpw-${++releaseSeq}`;
-    const off = wire.onMessage((msg) => {
+    // The row is replaced at once, and an earlier click's answer for this
+    // agent is not written over it; it ends on this frame's answer or error,
+    // the socket closing or a timeout, and each drops the listener.
+    latestReleases.begin(frame.agent, corrId);
+    upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, RELEASE_PENDING, false);
+    let done = false;
+    const finish = (answer: string): void => {
+      if (done) return;
+      done = true;
+      offMessage();
+      clearTimeout(timer);
+      disposeWatch();
+      if (latestReleases.isLatest(frame.agent, corrId)) upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, answer, false);
+    };
+    const offMessage = wire.onMessage((msg) => {
       const answer = releaseAnswer(msg, corrId);
-      if (answer === null) return;
-      off();
-      upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, answer, false);
+      if (answer !== null) finish(answer);
+    });
+    const timer = setTimeout(() => finish(RELEASE_UNANSWERED), RELEASE_TIMEOUT_MS);
+    const disposeWatch = createRoot((dispose) => {
+      createEffect(on(wire.status, (s) => { if (s !== 'open') finish(RELEASE_UNANSWERED); }, { defer: true }));
+      return dispose;
     });
     wire.send({ ...frame, corrId });
+    if (wire.status() !== 'open') finish(RELEASE_UNANSWERED);
   };
 
   const [health, setHealth] = createSignal<HealthSnapshot | null>(null);

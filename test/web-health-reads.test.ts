@@ -49,8 +49,12 @@ describe("the page's /healthz reads", () => {
 
   test("once the grant is known again, a late refusal of a read asked before doesn't stop the reads", () => {
     const reads = new HealthReads();
+    // Denied first, as an observer's refused read leaves it.
+    expect(reads.refused(reads.ask())).toBe(true);
+    expect(reads.denied).toBe(true);
     const before = reads.ask();
     reads.cleared();
+    expect(reads.denied).toBe(false);
     expect(reads.refused(before)).toBe(false);
     expect(reads.denied).toBe(false);
     // A read asked after it still speaks for the grant.

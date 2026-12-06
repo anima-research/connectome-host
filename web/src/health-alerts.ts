@@ -30,11 +30,40 @@ export const PROVIDER_WAIT = 'provider-wait';
  *  is open, until it is dismissed or the next Release replaces it. */
 export const PROVIDER_WAIT_RELEASED = 'provider-wait-release';
 
+/** What the answer row says from the click until the host answers. */
+export const RELEASE_PENDING = 'Release sent, waiting for the host';
+/** What it says when no answer comes: the socket closed or the wait timed
+ *  out. Not a refusal: the host may yet have released. */
+export const RELEASE_UNANSWERED = 'No answer from the host yet; check the wait';
+
 /** The host's answer to the Release frame sent with `corrId`, as the strip's
- *  row shows it, or null for any other message. */
-export function releaseAnswer(msg: { type: string; corrId?: string; lines?: Array<{ text: string }> }, corrId: string): string | null {
+ *  row shows it, or null for any other message. Only an `error` that echoes
+ *  this frame's corrId ends it as a refusal (the host's "not ready" does for
+ *  a Release): an error without one may be another request's, and the row
+ *  waits on for its own answer or the timeout. */
+export function releaseAnswer(
+  msg: { type: string; corrId?: string; lines?: Array<{ text: string }>; message?: string },
+  corrId: string,
+): string | null {
+  if (msg.type === 'error') {
+    if (msg.corrId !== corrId) return null;
+    return `Release refused: ${typeof msg.message === 'string' && msg.message.trim() !== '' ? msg.message.trim() : 'the host answered with an error'}`;
+  }
   if (msg.type !== 'command-result' || msg.corrId !== corrId || !Array.isArray(msg.lines)) return null;
   return msg.lines.map((l) => l.text.trim()).filter((t) => t !== '').join(' · ');
+}
+
+/** Each agent's latest Release, by corrId: only that click's answer may
+ *  write the agent's answer row, so an earlier click's late answer never
+ *  overwrites a newer pending row or its answer. */
+export class LatestReleases {
+  private readonly latest = new Map<string, string>();
+  begin(agent: string, corrId: string): void {
+    this.latest.set(agent, corrId);
+  }
+  isLatest(agent: string, corrId: string): boolean {
+    return this.latest.get(agent) === corrId;
+  }
 }
 
 /** A provider-wait row's release button's id: the prefix, then the JSON of

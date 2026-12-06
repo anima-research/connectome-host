@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from '../web/src/health-alerts';
+import { LatestReleases, RELEASE_PENDING, RELEASE_UNANSWERED, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from '../web/src/health-alerts';
 import { quarantineAlarm } from '../src/web/quarantine-alert.js';
 import type { HealthSnapshot } from '../web/src/Health';
 
@@ -281,5 +281,31 @@ test("a Release's answer is the host's reply to that frame only, read as one row
   // Another frame's answer, an uncorrelated command's, or another kind of message is not this one's.
   expect(releaseAnswer(released, 'rpw-2')).toBeNull();
   expect(releaseAnswer({ type: 'command-result', lines: [{ text: 'x' }] }, 'rpw-2')).toBeNull();
-  expect(releaseAnswer({ type: 'error', corrId: 'rpw-2' }, 'rpw-2')).toBeNull();
+  expect(releaseAnswer({ type: 'welcome' }, 'rpw-2')).toBeNull();
+});
+
+test("only an error reply echoing the Release's corrId ends it as a refusal", () => {
+  expect(releaseAnswer({ type: 'error', corrId: 'rpw-2', message: 'host not ready' }, 'rpw-2')).toBe('Release refused: host not ready');
+  expect(releaseAnswer({ type: 'error', corrId: 'rpw-2', message: ' forbidden ' }, 'rpw-2')).toBe('Release refused: forbidden');
+  expect(releaseAnswer({ type: 'error', corrId: 'rpw-2' }, 'rpw-2')).toBe('Release refused: the host answered with an error');
+  // Another request's error, or one without a corrId (another workspace's or
+  // command's), is not this Release's: the row waits for its own answer.
+  expect(releaseAnswer({ type: 'error', corrId: 'other-1', message: 'x' }, 'rpw-2')).toBeNull();
+  expect(releaseAnswer({ type: 'error', message: 'host not ready' }, 'rpw-2')).toBeNull();
+  expect(RELEASE_PENDING).toBe('Release sent, waiting for the host');
+  expect(RELEASE_UNANSWERED).toBe('No answer from the host yet; check the wait');
+  expect(RELEASE_UNANSWERED).not.toContain('refused');
+});
+
+test("only an agent's latest Release may write its answer row", () => {
+  const latest = new LatestReleases();
+  latest.begin('alpha', 'rpw-1');
+  expect(latest.isLatest('alpha', 'rpw-1')).toBe(true);
+  latest.begin('alpha', 'rpw-2');
+  latest.begin('beta', 'rpw-3');
+  // The first click's late answer does not overwrite the second's row.
+  expect(latest.isLatest('alpha', 'rpw-1')).toBe(false);
+  expect(latest.isLatest('alpha', 'rpw-2')).toBe(true);
+  expect(latest.isLatest('beta', 'rpw-3')).toBe(true);
+  expect(latest.isLatest('beta', 'rpw-2')).toBe(false);
 });

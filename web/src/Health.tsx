@@ -156,7 +156,7 @@ export function CredentialActionButtons(props: {
 }) {
   return (
     <Show when={props.actions && props.actions.length > 0}>
-      <span class="flex items-center gap-1 shrink-0">
+      <span class="flex flex-wrap items-center gap-1 min-w-0">
         <For each={props.actions}>{(act) => (
           <button
             type="button"
@@ -186,7 +186,7 @@ export function OpsAlertStrip(props: {
           <span class={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
           <span class="font-mono font-semibold shrink-0">{a.agent}</span>
           <span class="font-mono text-[10px] uppercase tracking-wider opacity-70 shrink-0">{a.kind}</span>
-          <span class="truncate" title={a.message}>{a.message}</span>
+          <span class="min-w-0 break-words" title={a.message}>{a.message}</span>
           <Show when={props.onAction}>
             <CredentialActionButtons actions={a.actions} onAction={(id) => props.onAction!(a, id)} />
           </Show>

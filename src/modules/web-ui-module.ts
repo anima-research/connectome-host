@@ -1821,7 +1821,10 @@ export class WebUiModule implements Module {
     }
 
     if (!sharedServer?.app) {
-      this.send(client, { type: 'error', message: 'host not ready' });
+      // A Release's not-ready is tied to its frame, so its answer row ends on it.
+      this.send(client, parsed.type === 'release-provider-wait'
+        ? { type: 'error', corrId: parsed.corrId, message: 'host not ready' }
+        : { type: 'error', message: 'host not ready' });
       return;
     }
     const app = sharedServer.app;

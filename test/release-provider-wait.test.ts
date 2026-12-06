@@ -76,7 +76,11 @@ describe('/release-provider-wait on a real framework', () => {
 
     // No agent and no model named: the agent the host resolved, every model.
     recordWait(framework, 'test-model');
-    expect(text(handleCommand('/release-provider-wait', app(framework)))).toContain('test-model');
+    recordWait(framework, 'other-model');
+    const bare = text(handleCommand('/release-provider-wait', app(framework)));
+    expect(bare).toStartWith('Released 2 provider wait(s) for main:');
+    expect(bare).toContain('test-model');
+    expect(bare).toContain('other-model');
     expect(framework.providerWaitSnapshot('main')).toEqual([]);
     expect(text(handleCommand('/release-provider-wait main *', app(framework))))
       .toBe('No provider wait held main; nothing was released.');
@@ -96,6 +100,12 @@ describe('/release-provider-wait on a real framework', () => {
     // A model that isn't one is refused, never widened to every model.
     const empty = releaseProviderWaitFor(app(framework), { agent: 'main', model: '' }, { via: 'webui' });
     expect(empty.refused).toBe(true);
+    // So is one with a control character in it.
+    for (const bad of ['alpha\n', 'al\tpha', 'alpha\u0000']) {
+      const refused = releaseProviderWaitFor(app(framework), { agent: 'main', model: bad }, { via: 'webui' });
+      expect(refused.refused).toBe(true);
+      expect(text(refused)).toBe("/release-provider-wait: the model must be a model name, or '*' (or omitted) for every model.");
+    }
     expect(framework.providerWaitSnapshot('main').map((w) => w.model)).toEqual(['alpha']);
     // The typed command names the model without the space.
     expect(text(handleCommand('/release-provider-wait main alpha', app(framework)))).toMatch(/^Released 1 .*\n  alpha — held/);
@@ -155,6 +165,8 @@ describe('/release-provider-wait on a real framework', () => {
     const result = handleCommand('/release-provider-wait main', app(framework));
     expect(result.refused).toBeUndefined();
     expect(text(result)).toStartWith('Released 1 provider wait(s) for main:\n  test-model — held until');
+    expect(text(result)).toContain("\n  compression lane — its release method couldn't be read or wrapped here, so whether it held " +
+      'a wait, and whether that wait was released, is unknown');
     expect(framework.providerWaitSnapshot('main')).toEqual([]);
   });
 
@@ -169,7 +181,8 @@ describe('/release-provider-wait on a real framework', () => {
 /** A framework that records each release it is asked for. */
 function recordingApp() {
   const released: Array<[string, string | undefined, string]> = [];
-  const cm = { getAllMessages: () => [], currentBranch: () => ({ id: 'b1', name: 'main' }) };
+  // A strategy with no lane release method: there is no lane to report.
+  const cm = { getAllMessages: () => [], currentBranch: () => ({ id: 'b1', name: 'main' }), getStrategy: () => ({}) };
   const agent = { name: 'main', state: { status: 'idle' }, getContextManager: () => cm };
   const app = {
     framework: {
@@ -220,9 +233,9 @@ describe('who may release a provider wait', () => {
     ];
     const said = text(handleCommand('/release-provider-wait main *',
       { ...app, framework: { ...app.framework, releaseProviderWait: () => receipt } } as never));
-    // (This stub has no lane to hear, so a line on the lane follows.)
-    expect(said).toStartWith('Released 2 provider wait(s) for main:\n  a — held with no end stated (pending)\n' +
-      '  b — held until 2026-12-06T12:00:00.000Z (in-process override)\n');
+    // The stub's strategy has no lane release method, so no line on the lane follows.
+    expect(said).toBe('Released 2 provider wait(s) for main:\n  a — held with no end stated (pending)\n' +
+      '  b — held until 2026-12-06T12:00:00.000Z (in-process override)');
   });
 
   test('a release chosen in another session than the one open now is refused, and nothing is released', () => {
