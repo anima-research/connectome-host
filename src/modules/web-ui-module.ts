@@ -237,6 +237,16 @@ function refusalReply(
   }
 }
 
+/** A Release frame's corrId, for an error that refuses the frame before it
+ *  is read (a malformed one, an observer's), so the answer row it sent ends
+ *  on that error rather than waiting for its timeout. Other frames' errors
+ *  stay as they were. */
+export function releaseCorrIdOf(frame: unknown): { corrId?: string } {
+  if (typeof frame !== 'object' || frame === null) return {};
+  const { type, corrId } = frame as { type?: unknown; corrId?: unknown };
+  return type === 'release-provider-wait' && typeof corrId === 'string' ? { corrId } : {};
+}
+
 export function switchRefusalFor(
   app: { switching?: boolean },
   message: WebUiClientMessage,
@@ -1802,7 +1812,7 @@ export class WebUiModule implements Module {
       return;
     }
     if (!isClientMessage(parsed)) {
-      this.send(client, { type: 'error', message: 'unknown message shape' });
+      this.send(client, { type: 'error', ...releaseCorrIdOf(parsed), message: 'unknown message shape' });
       return;
     }
 
@@ -1816,7 +1826,7 @@ export class WebUiModule implements Module {
     }
     if (client.auth === 'pending') return;
     if (client.auth === 'observer' && !this.observerMaySend(client, parsed.type)) {
-      this.send(client, { type: 'error', message: `forbidden for observer scope (${parsed.type})` });
+      this.send(client, { type: 'error', ...releaseCorrIdOf(parsed), message: `forbidden for observer scope (${parsed.type})` });
       return;
     }
 

@@ -136,7 +136,9 @@ The module accepts three credentials:
   gets health without the text of failures, which are `ops`'s: the words of
   an error, a failed read or a provider's wait come empty, the credential's
   message among them, while its numbers, times, names and codes stay, and so
-  does a pending device-code login. The host's mode and its quiesce traces
+  does a pending device-code login. `/healthz`'s `sessionId` comes empty to
+  such an observer too; one with `ops` reads it. Neither can release a
+  provider wait. The host's mode and its quiesce traces
   still carry the reason an operator gave for quiescing, an operator's own
   words. Observers are read-only; `/files/…` and `/debug/retrieval*` stay
   password-only. An observer page's context panels (makeup and coverage,
@@ -257,7 +259,7 @@ travel over the WebSocket.
 | `/`, `/assets/…` | the SPA (other unknown paths fall back to `index.html`; missing assets 404) |
 | `/ws` | the WebSocket (Origin-checked) |
 | `/auth/basic` | password sign-in (above) |
-| `/healthz` | health JSON: gate state, queued work, per-agent status and last inference |
+| `/healthz` | health JSON: gate state, queued work, per-agent status and last inference (with each agent's provider waits), and `sessionId`, the session the snapshot was read in, which the Web UI's provider-wait Release button sends so the host refuses it once another session is open |
 | `/quota` | subscription quota windows (`{"subscription": false}` on API keys) |
 | `/media/<messageId>/<block>[?agent=]` | one inline transcript image |
 | `/files/<mount>/<path>` | a workspace file, with `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy` under which an HTML or SVG file runs no script. Such a page shows its text and inline styles, stylesheets from the Web UI's `/files/`, and images, fonts, audio and video from its `/files/` or `data:` URLs. Its scripts, forms, frames that load a page, a link that opens a new window, and a download it starts stay off, and it loads nothing from another host, nor from a Web UI route other than `/files/` and the static app shell; a plain link in it still navigates the tab. A download from a file's own `/files/` URL isn't affected. `403` for: a path no mount holds or one leading out of its mount; one its mount's `include` doesn't cover; one in another mount's directory nested in it (refused from agent-framework's release with anima-research/agent-framework#460), or reached through a link into one (from the release with anima-research/agent-framework#468); a file that is itself a link, on a mount that doesn't follow links (its `followSymlinks`, off unless the recipe sets it), or one reached through such a link among its directories (refused from agent-framework's release with anima-research/agent-framework#468); and one whose canonical path leaves its mount. `404` for a file the read can't give, such as one in a mount whose directory has gone, until agent-framework's release with anima-research/agent-framework#533. `503` with no workspace, or for a mount the read refuses as unavailable, which from that release includes a mount whose directory has gone |

@@ -1232,8 +1232,11 @@ describe('WebUiModule observer flow (e2e)', () => {
       if (check()) return;
       ws.addEventListener('message', () => { check(); });
     });
-    ws.send(JSON.stringify({ type: 'release-provider-wait', agent: 'main', model: 'm', sessionId: 's1' }));
-    expect(String((await refusalOf('release-provider-wait')).message)).toContain('forbidden');
+    ws.send(JSON.stringify({ type: 'release-provider-wait', agent: 'main', model: 'm', sessionId: 's1', corrId: 'obs-r' }));
+    const forbiddenRelease = await refusalOf('release-provider-wait');
+    expect(String(forbiddenRelease.message)).toContain('forbidden');
+    // The refusal carries the frame's corrId, so a Release's answer row ends on it.
+    expect(forbiddenRelease.corrId).toBe('obs-r');
     ws.send(JSON.stringify({ type: 'command', command: '/release-provider-wait main m' }));
     expect(String((await refusalOf('command')).message)).toContain('forbidden');
 

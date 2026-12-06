@@ -665,7 +665,8 @@ export function releaseProviderWaitFor(
 }
 
 /** /release-provider-wait [agent] [model|*]: the typed form of
- *  releaseProviderWaitFor. No model, or `*`, lifts every model's. A model
+ *  releaseProviderWaitFor. No model, or `*`, lifts every model's; a lone
+ *  `*` is every model of the host's agent. A model
  *  with whitespace in it can't be typed: the Web UI's Release button
  *  sends it as it is. */
 function handleReleaseProviderWait(app: AppContext, args: string[], requester: OperatorRequester): CommandResult {
@@ -673,7 +674,10 @@ function handleReleaseProviderWait(app: AppContext, args: string[], requester: O
   if (args.length > 2 && OPERATOR_SURFACES.has(requester.via)) {
     return { lines: [{ text: 'Usage: /release-provider-wait [agent] [model|*]', style: 'system' }], refused: true };
   }
-  return releaseProviderWaitFor(app, { agent: args[0], model: args[1] }, requester);
+  // A lone `*` is the model selector, every model of the host's agent, as
+  // in the usage line; it is never read as an agent named `*`.
+  const [agent, model] = args.length === 1 && args[0] === '*' ? [undefined, '*'] : args;
+  return releaseProviderWaitFor(app, { agent, model }, requester);
 }
 
 /** /update: the state, and Update, Restart and Go back. Each answer's

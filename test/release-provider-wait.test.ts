@@ -84,6 +84,13 @@ describe('/release-provider-wait on a real framework', () => {
     expect(framework.providerWaitSnapshot('main')).toEqual([]);
     expect(text(handleCommand('/release-provider-wait main *', app(framework))))
       .toBe('No provider wait held main; nothing was released.');
+
+    // A lone `*` is every model of the host's agent, not an agent named `*`.
+    recordWait(framework, 'test-model');
+    recordWait(framework, 'other-model');
+    const star = text(handleCommand('/release-provider-wait *', app(framework)));
+    expect(star).toStartWith('Released 2 provider wait(s) for main:');
+    expect(framework.providerWaitSnapshot('main')).toEqual([]);
   });
 
   test('a model with a space in it is released as itself, not as the model without it', async () => {
@@ -401,6 +408,8 @@ describe('who may release a provider wait', () => {
         ws.send(JSON.stringify({ type: 'release-provider-wait', agent: 'main', model: 'test-model', corrId: 'bare' }));
         await until(() => answers.length >= 2, 'the unstamped answer');
         expect(answers[1]!.type).toBe('error');
+        // Refused before it is read, it still carries its corrId, so its answer row ends on it.
+        expect(answers[1]!.corrId).toBe('bare');
         expect(released).toEqual([]);
       } finally {
         ws.close();

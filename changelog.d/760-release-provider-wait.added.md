@@ -1,4 +1,5 @@
-- **`/release-provider-wait [agent] [model|*]`** lifts a provider wait: the
+- **`/release-provider-wait [agent] [model|*]`** lifts a provider wait (a
+  lone `*` is every model of the host's agent): the
   stated retry-after agent-framework records after a provider usage limit and
   keeps across restarts. It calls the framework's release, which records the
   override, the same release agent-framework's `host.releaseProviderWait` and
@@ -23,4 +24,9 @@
   itself. It also sends the session the row was read in (`/healthz` now
   carries `sessionId`), and the host refuses it once another session is
   open. The host's answer, a release or a refusal, shows as its own row in
-  the alert strip, so it is seen with chat hidden.
+  the alert strip, so it is seen with chat hidden. If no answer comes within
+  15 s, or the socket closes first, the row reads "No answer from the host
+  yet; check the wait" rather than a refusal, since the host may still have
+  released. An answer that comes later isn't written to the strip; it shows
+  in the transcript as any command answer or error does, and the next health
+  read shows whether the wait is still held.
