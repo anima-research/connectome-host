@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { PROVIDER_WAIT_RELEASED, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from './health-alerts';
+import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -204,7 +204,10 @@ export function App() {
       removeOpsAlert(`${agent}:${kind.slice(0, -'-clear'.length)}`);
       return;
     }
-    upsertOpsAlert(kind, agent, message, true, readActions((e.data as { actions?: unknown } | undefined)?.actions));
+    // A provider-wait trace rewrites the row's words for a wait the planned
+    // Release buttons may not name: they go until the next health read.
+    const actions = readActions((e.data as { actions?: unknown } | undefined)?.actions);
+    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined));
   };
 
   const readActions = (raw: unknown): CredentialAction[] | undefined => {
@@ -264,7 +267,8 @@ export function App() {
    *  host refuses it once another is open. The host answers as it does a
    *  command, and the answer (a release or a refusal) also goes on a strip
    *  row of its own, so it shows with chat hidden; the next health read
-   *  clears the provider-wait row. A client not known to be
+   *  replans the provider-wait row from the waits still held (gone if none
+   *  is, as after a release that lifted them all). A client not known to be
    *  full-authority now has no button (withReleaseGated), and sends nothing,
    *  asked again after the confirmation. */
   let releaseSeq = 0;
@@ -298,7 +302,7 @@ export function App() {
 
   const loadHealth = async (force = false): Promise<void> => {
     if (healthReads.denied && !force) return;
-    if (force) healthReads.denied = false;
+    if (force) healthReads.cleared();
     const scope = panelScope();
     const frameSeqAtStart = credentialFrameSeq;
     const asked = healthReads.ask();
@@ -378,7 +382,7 @@ export function App() {
   // A full client's reads are granted: a denial an observer's read left is
   // no longer this client's word, so it doesn't stop that read.
   createEffect(on(() => wire.fullAuthority(), (full) => {
-    if (full) healthReads.denied = false;
+    if (full) healthReads.cleared();
     refreshLocalUpdate();
   }, { defer: true }));
 

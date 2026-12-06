@@ -14,7 +14,8 @@
   credentials, as it already is for every other command (#760).
 - **Web UI:** while a provider wait holds an agent, its alert row shows the
   model, until when, and when it was set, read from the health snapshot. The
-  row goes once no wait holds the agent. A client the host has welcomed as
+  row goes once no wait holds the agent. A row for an agent the snapshot no
+  longer lists (a disposed fork) keeps its words but has no Release button. A client the host has welcomed as
   full-authority gets a Release button on the row. The strip shows it only
   while the client is full-authority, so a page that has just loaded, or one
   that reconnected as an observer, shows none. The button sends the agent

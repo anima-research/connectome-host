@@ -190,6 +190,26 @@ describe('a provider-wait row (#760)', () => {
     expect([...rows.keys()].sort()).toEqual(['fork-1:provider-wait', 'framework:provider-wait']);
   });
 
+  test("a row whose agent leaves the snapshot keeps its words but loses its Release button", () => {
+    // A fork held a wait and had a button; then it was disposed, and no
+    // later snapshot lists it: its row can't be checked or released here.
+    const rows = new Map<string, Row>();
+    planOnto({ sessionId: 'sess-a', agents: [
+      { name: 'main', providerAdmission: { providerWaits: [WAIT] } },
+      { name: 'fork-1', providerAdmission: { providerWaits: [WAIT] } },
+    ] }, rows, true);
+    const message = rows.get('fork-1:provider-wait')!.message;
+    expect(rows.get('fork-1:provider-wait')!.actions).toHaveLength(1);
+
+    planOnto(held(), rows, true);
+    expect(rows.get('fork-1:provider-wait')).toEqual({ message, actions: [] });
+    expect(rows.get('main:provider-wait')!.actions).toHaveLength(1);
+    // Nothing more to change on the next read; the gate gives nothing back.
+    expect(planHealthAlerts(held(), rows, { canRelease: true }).upsert).toEqual([]);
+    const shown = withReleaseGated([...rows.entries()].map(([key, r]) => ({ key, ...r })), true);
+    expect(shown.find((a) => a.key === 'fork-1:provider-wait')!.actions).toEqual([]);
+  });
+
   test('names each model on its button when more than one wait holds the agent', () => {
     const rows = new Map<string, Row>();
     planOnto(held([WAIT, { ...WAIT, model: 'claude-y' }]), rows, true);

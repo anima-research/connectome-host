@@ -212,6 +212,19 @@ describe('who may release a provider wait', () => {
     expect(released).toHaveLength(1);
   });
 
+  test('the answer names each wait as the release returned it: its reach, and no end when none was stated', () => {
+    const { app } = recordingApp();
+    const receipt = [
+      { model: 'a', until: null, release: 'pending' },
+      { model: 'b', until: '2026-12-06T12:00:00.000Z', release: 'in-process override' },
+    ];
+    const said = text(handleCommand('/release-provider-wait main *',
+      { ...app, framework: { ...app.framework, releaseProviderWait: () => receipt } } as never));
+    // (This stub has no lane to hear, so a line on the lane follows.)
+    expect(said).toStartWith('Released 2 provider wait(s) for main:\n  a — held with no end stated (pending)\n' +
+      '  b — held until 2026-12-06T12:00:00.000Z (in-process override)\n');
+  });
+
   test('a release chosen in another session than the one open now is refused, and nothing is released', () => {
     const { app, released } = recordingApp();
     // Chosen in session s0, and s1 is open now: the same-named agent there keeps its wait.
@@ -223,6 +236,14 @@ describe('who may release a provider wait', () => {
     const switching = releaseProviderWaitFor({ ...app, switching: true } as never,
       { agent: 'main', model: 'test-model', sessionId: 's1' }, { via: 'webui' });
     expect(switching.refused).toBe(true);
+    expect(released).toEqual([]);
+
+    // A host that can't say which session is open refuses any stamped release.
+    const unknown = releaseProviderWaitFor({ ...app, frameworkSessionId: undefined } as never,
+      { agent: 'main', model: 'test-model', sessionId: 's1' }, { via: 'webui' });
+    expect(unknown.refused).toBe(true);
+    expect(text(unknown)).toBe("/release-provider-wait refused: it was chosen in session s1, and this host can't say " +
+      'which session is open. Nothing changed.');
     expect(released).toEqual([]);
 
     expect(text(releaseProviderWaitFor(app as never, { agent: 'main', model: 'test-model', sessionId: 's1' }, { via: 'webui' })))

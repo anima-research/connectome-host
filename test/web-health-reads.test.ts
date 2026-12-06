@@ -47,6 +47,17 @@ describe("the page's /healthz reads", () => {
     expect(reads.denied).toBe(false);
   });
 
+  test("once the grant is known again, a late refusal of a read asked before doesn't stop the reads", () => {
+    const reads = new HealthReads();
+    const before = reads.ask();
+    reads.cleared();
+    expect(reads.refused(before)).toBe(false);
+    expect(reads.denied).toBe(false);
+    // A read asked after it still speaks for the grant.
+    expect(reads.refused(reads.ask())).toBe(true);
+    expect(reads.denied).toBe(true);
+  });
+
   test('the page takes the newest local snapshot, whatever order they answer in', () => {
     const reads = new HealthReads();
     const first = reads.ask();

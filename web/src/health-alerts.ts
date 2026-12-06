@@ -21,8 +21,8 @@ const EXHAUSTED = 'inference-exhausted';
  *  rewrites that row with the wait as it stands, gives it its release
  *  buttons, and takes it away once no wait holds the agent (agent-framework
  *  sends no clear for it). A row for an agent the snapshot doesn't list
- *  stays: a disposed fork's wait stays recorded, and so does
- *  `framework`'s row for waits that could not be read. */
+ *  stays, without its Release buttons: a disposed fork's wait stays
+ *  recorded, and so does `framework`'s row for waits that could not be read. */
 export const PROVIDER_WAIT = 'provider-wait';
 /** The kind of the row the host's answer to a Release goes on: a row of its
  *  own in the alert strip, beside the provider-wait row (which a health read
@@ -160,9 +160,15 @@ export function planHealthAlerts(
   }
   if (Array.isArray(agents)) {
     const present = new Set(agents.map((a) => a.name));
-    for (const key of current.keys()) {
+    for (const [key, row] of current) {
       const agent = agentOf(key, EXHAUSTED) ?? agentOf(key, QUARANTINE);
       if (agent !== undefined && !present.has(agent)) plan.remove.push(key);
+      // A provider-wait row for an agent no longer listed (a disposed fork)
+      // stays, but its wait can't be checked or released here: no button.
+      const waiting = agentOf(key, PROVIDER_WAIT);
+      if (waiting !== undefined && !present.has(waiting) && row.actions?.some(isReleaseAction)) {
+        plan.upsert.push({ kind: PROVIDER_WAIT, agent: waiting, message: row.message, actions: row.actions.filter((x) => !isReleaseAction(x)) });
+      }
     }
   }
   return plan;
