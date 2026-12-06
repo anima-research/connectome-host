@@ -4,9 +4,10 @@
   override, the same release agent-framework's `host.releaseProviderWait` and
   `release-provider-wait` host command make. It lists what the release
   lifted, including a wait the agent's compression lane held, which the
-  framework's receipt doesn't list. If the lane's answer can't be read (a
-  read-only method on the strategy), the release still goes ahead and says
-  the lane's part is unknown. Only the host's console (TUI, readline, piped)
+  framework's receipt doesn't list. If the lane's method can't be read or
+  wrapped (a read-only method on the strategy), the release still goes ahead
+  and says the lane's part is unknown. It is refused while a session switch
+  is under way or the host is quiesced for a release switch. Only the host's console (TUI, readline, piped)
   and a full Web UI client can give it. A headless socket's client, a fleet
   parent and a read-only observer are refused, whatever their frame carries.
   A Web UI on loopback with no `basicAuth` is a full client without
@@ -20,4 +21,5 @@
   and model as recorded, so a model with a space in its name is released as
   itself. It also sends the session the row was read in (`/healthz` now
   carries `sessionId`), and the host refuses it once another session is
-  open.
+  open. The host's answer, a release or a refusal, shows as its own row in
+  the alert strip, so it is seen with chat hidden.

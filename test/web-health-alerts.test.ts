@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { planHealthAlerts, providerWaitRelease, withReleaseGated } from '../web/src/health-alerts';
+import { planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from '../web/src/health-alerts';
 import { quarantineAlarm } from '../src/web/quarantine-alert.js';
 import type { HealthSnapshot } from '../web/src/Health';
 
@@ -227,7 +227,7 @@ describe('a provider-wait row (#760)', () => {
     planOnto(held([WAIT], 'sess-b'), rows, true);
     expect(providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, rows.get('main:provider-wait')!.actions![0]!.id)!.sessionId)
       .toBe('sess-b');
-    // A snapshot that doesn't name its session (an observer's, blanked) gives no button.
+    // A snapshot that doesn't name its session (blanked for an observer without ops) gives no button.
     planOnto(held([WAIT], ''), rows, true);
     expect(rows.get('main:provider-wait')!.actions).toEqual([]);
     // A button whose stamp names another agent than its row, or no session, is no release.
@@ -251,4 +251,15 @@ describe('a provider-wait row (#760)', () => {
     expect(withReleaseGated([credential], false)).toEqual([credential]);
     expect(withReleaseGated(shown, true)).toEqual(shown);
   });
+});
+
+test("a Release's answer is the host's reply to that frame only, read as one row", () => {
+  const refusal = { type: 'command-result', corrId: 'rpw-2', lines: [{ text: '/release-provider-wait refused: a session switch is under way.' }] };
+  expect(releaseAnswer(refusal, 'rpw-2')).toBe('/release-provider-wait refused: a session switch is under way.');
+  const released = { type: 'command-result', corrId: 'rpw-3', lines: [{ text: 'Released 1 provider wait(s) for main:' }, { text: '  claude-x — held until t (recorded)' }] };
+  expect(releaseAnswer(released, 'rpw-3')).toBe('Released 1 provider wait(s) for main: · claude-x — held until t (recorded)');
+  // Another frame's answer, an uncorrelated command's, or another kind of message is not this one's.
+  expect(releaseAnswer(released, 'rpw-2')).toBeNull();
+  expect(releaseAnswer({ type: 'command-result', lines: [{ text: 'x' }] }, 'rpw-2')).toBeNull();
+  expect(releaseAnswer({ type: 'error', corrId: 'rpw-2' }, 'rpw-2')).toBeNull();
 });

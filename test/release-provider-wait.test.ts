@@ -14,7 +14,8 @@ import { join } from 'node:path';
 import { AgentFramework, type ModuleContext } from '@animalabs/agent-framework';
 import { AutobiographicalStrategy } from '@animalabs/context-manager';
 import { handleCommand, releaseProviderWaitFor } from '../src/commands.js';
-import { WebUiModule, __getSharedServerPortForTests, stopWebUiServer } from '../src/modules/web-ui-module.js';
+import { WebUiModule, __getSharedServerPortForTests, releaseQuiesceRefusalFor, stopWebUiServer } from '../src/modules/web-ui-module.js';
+import { switchQuiesceReason } from '../src/update/contract.js';
 import { connectWhenAccepting } from './ipc-connect.js';
 
 // A real framework's start and stop run past bun's 5 s default on a loaded host.
@@ -65,8 +66,17 @@ describe('/release-provider-wait on a real framework', () => {
     framework = await start();
     expect(framework.providerWaitSnapshot('main').map((w) => w.model)).toEqual(['other-model']);
 
-    // No agent named: the agent the host resolved; `*`: every model.
-    expect(text(handleCommand('/release-provider-wait', app(framework)))).toContain('other-model');
+    // `*`: every model's, run while waits are still held.
+    recordWait(framework, 'third-model');
+    const wildcard = text(handleCommand('/release-provider-wait main *', app(framework)));
+    expect(wildcard).toStartWith('Released 2 provider wait(s) for main:');
+    expect(wildcard).toContain('other-model');
+    expect(wildcard).toContain('third-model');
+    expect(framework.providerWaitSnapshot('main')).toEqual([]);
+
+    // No agent and no model named: the agent the host resolved, every model.
+    recordWait(framework, 'test-model');
+    expect(text(handleCommand('/release-provider-wait', app(framework)))).toContain('test-model');
     expect(framework.providerWaitSnapshot('main')).toEqual([]);
     expect(text(handleCommand('/release-provider-wait main *', app(framework))))
       .toBe('No provider wait held main; nothing was released.');
@@ -127,12 +137,12 @@ describe('/release-provider-wait on a real framework', () => {
 
     const said = text(handleCommand('/release-provider-wait main test-model', app(framework)));
     expect(said).toMatch(/^Released 1 provider wait\(s\) for main:\n  test-model — held until \d{4}-.*\(recorded\)\n/);
-    expect(said).toContain("  compression lane on test-model — offered the release by agent-framework; its answer couldn't be read here");
+    expect(said).toContain("  compression lane on test-model — its release method couldn't be read or wrapped here");
     expect(framework.providerWaitSnapshot('main')).toEqual([]);
 
     // Nothing recorded left: the answer doesn't claim nothing was released.
     const again = text(handleCommand('/release-provider-wait main', app(framework)));
-    expect(again).toStartWith('No recorded provider wait held main.\n  compression lane — offered the release');
+    expect(again).toStartWith("No recorded provider wait held main.\n  compression lane — its release method couldn't be read");
     expect(again).not.toContain('nothing was released');
   });
 
@@ -229,6 +239,28 @@ describe('who may release a provider wait', () => {
       'try again once the switch has finished.');
     expect(releaseProviderWaitFor(switchingApp, { agent: 'main', model: 'test-model' }, { via: 'webui' }).refused).toBe(true);
     expect(released).toEqual([]);
+  });
+
+  test("while the host is quiesced for a release switch, the typed command and the Release button's frame are refused, and nothing is released", () => {
+    const { app, released } = recordingApp();
+    const quiesced = {
+      ...app,
+      framework: { ...app.framework, getHostModeStatus: () => ({ quiesced: true, reason: switchQuiesceReason('0.15.0') }) },
+    } as never;
+    const typed = handleCommand('/release-provider-wait main test-model', quiesced);
+    expect(typed.refused).toBe(true);
+    expect(text(typed)).toStartWith('/release-provider-wait refused: this host is quiesced for a release switch.');
+    const stamped = releaseProviderWaitFor(quiesced, { agent: 'main', model: 'test-model', sessionId: 's1' }, { via: 'webui' });
+    expect(stamped.refused).toBe(true);
+    // The frame is answered before it reaches the release, as the other session-changing frames are.
+    const reply = releaseQuiesceRefusalFor(quiesced,
+      { type: 'release-provider-wait', agent: 'main', model: 'test-model', sessionId: 's1', corrId: 'c1' });
+    expect(reply).toMatchObject({ type: 'command-result', corrId: 'c1' });
+    expect(released).toEqual([]);
+    // A quiesce that isn't a switch's (an operator's own) doesn't stop a release.
+    const own = { ...app, framework: { ...app.framework, getHostModeStatus: () => ({ quiesced: true, reason: 'maintenance' }) } };
+    expect(releaseProviderWaitFor(own as never, { agent: 'main', model: 'test-model' }, { via: 'webui' }).refused).toBeUndefined();
+    expect(released).toHaveLength(1);
   });
 
   describe('over the wire', () => {

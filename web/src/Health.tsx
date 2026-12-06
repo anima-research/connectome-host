@@ -59,7 +59,7 @@ export type LedgerRow = CallLedgerRow;
 
 export interface HealthSnapshot {
   at?: string;
-  /** The session the snapshot was read in (blank to an observer). */
+  /** The session the snapshot was read in (blank to an observer without the ops scope). */
   sessionId?: string;
   credential?: CredentialInfo;
   update?: UpdateStatus;

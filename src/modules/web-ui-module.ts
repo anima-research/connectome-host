@@ -275,7 +275,8 @@ export function releaseQuiesceRefusalFor(
   message: WebUiClientMessage,
 ): WebUiServerMessage | null {
   const changes = message.type === 'rollback' || message.type === 'suppress' || message.type === 'fleet-stop' ||
-    message.type === 'fleet-restart' || PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type);
+    message.type === 'fleet-restart' || message.type === 'release-provider-wait' ||
+    PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type);
   if (!changes) return null;
   return refusalReply(message, (what) => refusedWhileSwitchQuiesced(app, what));
 }
@@ -1146,8 +1147,9 @@ export class WebUiModule implements Module {
       if (!app) return Response.json({ error: 'app not bound yet' }, { status: 503 });
       try {
         // sessionId: the session this snapshot was read in, which a
-        // provider-wait row's Release button names (an observer's reads it
-        // blank, and gets no button).
+        // provider-wait row's Release button names. An observer without the
+        // ops scope reads it blank (HEALTH_STRINGS doesn't keep it); one with
+        // ops reads it, but has no button either way (observerMaySend).
         const snapshot = {
           ...buildHealthSnapshot(app),
           agentPhases: sharedServer!.agentPhases.snapshot(),
@@ -1854,7 +1856,8 @@ export class WebUiModule implements Module {
         // Observers never get here (observerMaySend), and the requester is
         // this connection's, never the frame's: releaseProviderWaitFor
         // checks it again, and refuses a release chosen in another session
-        // (sessionRefusalFor above has already).
+        // or during a release switch's quiesce (sessionRefusalFor and
+        // releaseQuiesceRefusalFor above have already).
         const result = releaseProviderWaitFor(app, { agent: parsed.agent, model: parsed.model, sessionId: parsed.sessionId },
           this.requesterFor(client));
         this.send(client, { type: 'command-result', corrId: parsed.corrId, lines: result.lines });

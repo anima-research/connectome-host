@@ -24,6 +24,19 @@ const EXHAUSTED = 'inference-exhausted';
  *  stays: a disposed fork's wait stays recorded, and so does
  *  `framework`'s row for waits that could not be read. */
 export const PROVIDER_WAIT = 'provider-wait';
+/** The kind of the row the host's answer to a Release goes on: a row of its
+ *  own in the alert strip, beside the provider-wait row (which a health read
+ *  replans), so the answer shows where the Release was clicked whatever view
+ *  is open, until it is dismissed or the next Release replaces it. */
+export const PROVIDER_WAIT_RELEASED = 'provider-wait-release';
+
+/** The host's answer to the Release frame sent with `corrId`, as the strip's
+ *  row shows it, or null for any other message. */
+export function releaseAnswer(msg: { type: string; corrId?: string; lines?: Array<{ text: string }> }, corrId: string): string | null {
+  if (msg.type !== 'command-result' || msg.corrId !== corrId || !Array.isArray(msg.lines)) return null;
+  return msg.lines.map((l) => l.text.trim()).filter((t) => t !== '').join(' · ');
+}
+
 /** A provider-wait row's release button's id: the prefix, then the JSON of
  *  the session the snapshot was read in, the agent and the model. */
 export const RELEASE_PROVIDER_WAIT = 'release-provider-wait:';

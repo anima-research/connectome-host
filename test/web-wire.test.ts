@@ -111,8 +111,16 @@ describe("the page's wire", () => {
       ws.send(JSON.stringify({ type: 'observer-ack', scopes: ['health'], sessionToken: 'a'.repeat(64), label: 'probe' }));
       ws.send(JSON.stringify({ type: 'welcome' }));
     }
-    await until('the observer sign-in', () => wire.observerState() === 'observer');
-    await Bun.sleep(20);
+    // The welcome that follows the grant has been taken in, not just the grant.
+    await until("the observer's welcome", () => wire.observerState() === 'observer' && wire.lastMessage()?.type === 'welcome');
+    expect(wire.fullAuthority()).toBe(false);
+  });
+
+  test('a page that closes its wire is no longer full-authority, at once', async () => {
+    const { wire } = connect(null);
+    await until("the full client's welcome", () => wire.fullAuthority());
+    wire.close();
+    expect(wire.status()).toBe('closed');
     expect(wire.fullAuthority()).toBe(false);
   });
 

@@ -584,8 +584,8 @@ function listenToLane(app: AppContext, agentName: string):
  * `framework.releaseProviderWait`, so there is one release, not a second.
  * The host's own checks come first: only the host's console and a full Web
  * UI client may release, no release goes ahead while a session switch is
- * under way, and a release chosen in another session than the one open now
- * is refused.
+ * under way or the host is quiesced for a release switch, and a release
+ * chosen in another session than the one open now is refused.
  *
  * The answer is what the release returns, each wait with how far its
  * release reaches. agent-framework also offers the release to the agent's
@@ -608,9 +608,12 @@ export function releaseProviderWaitFor(
       'Web UI client can lift a provider wait.', true);
   }
   // While a session switch is under way, no session is sure: a release then
-  // could lift the old session's wait. Every release is refused, stamped or not.
+  // could lift the old session's wait. While the host is quiesced for a
+  // release switch, that switch's stop can cut the release off, as it can any
+  // other change to the session. Either way every release is refused,
+  // stamped or not.
   const what = '/release-provider-wait';
-  const switching = refusedWhileSwitching(app, what);
+  const switching = refusedWhileSwitching(app, what) ?? refusedWhileSwitchQuiesced(app, what);
   if (switching) return say(switching, true);
   if (request.sessionId !== undefined) {
     const refusal = app.frameworkSessionId === undefined
@@ -638,8 +641,8 @@ export function releaseProviderWaitFor(
   const scope = model === undefined || model === '*' ? '' : ` on ${modelText(model)}`;
   const laneReleased = lane !== null && lane !== 'unheard' && lane.heard();
   const unheard = lane === 'unheard'
-    ? [{ text: `  compression lane${scope} — offered the release by agent-framework; its answer couldn't be read here, ` +
-        'so whether it held a wait is unknown', style: 'system' as const }]
+    ? [{ text: `  compression lane${scope} — its release method couldn't be read or wrapped here, so whether it held ` +
+        'a wait, and whether that wait was released, is unknown', style: 'system' as const }]
     : [];
   const count = released.length + (laneReleased ? 1 : 0);
   if (count === 0) {

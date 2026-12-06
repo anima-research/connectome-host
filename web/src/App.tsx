@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { planHealthAlerts, providerWaitRelease, withReleaseGated } from './health-alerts';
+import { PROVIDER_WAIT_RELEASED, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -262,15 +262,25 @@ export function App() {
    *  in a frame of their own (never a command line, which would split a
    *  model with a space in it), with the session the row was read in, so the
    *  host refuses it once another is open. The host answers as it does a
-   *  command; the next health read clears the row. A client not known to be
+   *  command, and the answer (a release or a refusal) also goes on a strip
+   *  row of its own, so it shows with chat hidden; the next health read
+   *  clears the provider-wait row. A client not known to be
    *  full-authority now has no button (withReleaseGated), and sends nothing,
    *  asked again after the confirmation. */
+  let releaseSeq = 0;
   const releaseProviderWait = (frame: ReleaseProviderWaitMessage): void => {
     if (!wire.fullAuthority()) return;
     const model = frame.model === undefined ? 'every model' : JSON.stringify(frame.model);
     if (!window.confirm(`Lift ${frame.agent}'s provider wait on ${model} now? The provider may refuse calls until its limit resets.`)) return;
     if (!wire.fullAuthority()) return;
-    wire.send(frame);
+    const corrId = `rpw-${++releaseSeq}`;
+    const off = wire.onMessage((msg) => {
+      const answer = releaseAnswer(msg, corrId);
+      if (answer === null) return;
+      off();
+      upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, answer, false);
+    });
+    wire.send({ ...frame, corrId });
   };
 
   const [health, setHealth] = createSignal<HealthSnapshot | null>(null);
@@ -365,7 +375,12 @@ export function App() {
   // Whether this client may release a provider wait is known only once the
   // host has welcomed it: the local alerts are planned again then (and when
   // it stops being so), so the Release buttons follow what the host will take.
-  createEffect(on(() => wire.fullAuthority(), () => refreshLocalUpdate(), { defer: true }));
+  // A full client's reads are granted: a denial an observer's read left is
+  // no longer this client's word, so it doesn't stop that read.
+  createEffect(on(() => wire.fullAuthority(), (full) => {
+    if (full) healthReads.denied = false;
+    refreshLocalUpdate();
+  }, { defer: true }));
 
   const [branches, setBranches] = createSignal<BranchRow[]>([]);
   const [branchesCurrentId, setBranchesCurrentId] = createSignal<string | null>(null);

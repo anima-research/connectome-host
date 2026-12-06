@@ -154,6 +154,7 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
     },
     close() {
       stopped = true;
+      setFullAuthority(false);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
       setStatus('closed');
