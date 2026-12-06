@@ -1,5 +1,5 @@
-import { test, expect } from 'bun:test';
-import { planHealthAlerts } from '../web/src/health-alerts';
+import { describe, test, expect } from 'bun:test';
+import { planHealthAlerts, providerWaitRelease, withReleaseGated } from '../web/src/health-alerts';
 import { quarantineAlarm } from '../src/web/quarantine-alert.js';
 import type { HealthSnapshot } from '../web/src/Health';
 
@@ -125,4 +125,130 @@ test('present agents keep the existing behaviour', () => {
   expect(planHealthAlerts(down, alerts).upsert).toEqual([]);
   apply({ agents: [{ name: 'main' }], compressionQuarantine: { main: { count: 0 } } }, alerts);
   expect(alerts.size).toBe(0);
+});
+
+describe('a provider-wait row (#760)', () => {
+  type Row = { message: string; actions?: Array<{ id: string; label: string }> };
+  const planOnto = (h: HealthSnapshot, rows: Map<string, Row>, canRelease: boolean): void => {
+    const plan = planHealthAlerts(h, rows, { canRelease });
+    for (const key of plan.remove) rows.delete(key);
+    for (const u of plan.upsert) rows.set(`${u.agent}:${u.kind}`, { message: u.message, actions: u.actions });
+  };
+  const WAIT = { model: 'claude-x', until: '2026-12-06T18:00:00.000Z', setAt: '2026-12-06T13:00:00.000Z' };
+  const held = (waits = [WAIT], sessionId = 'sess-a'): HealthSnapshot =>
+    ({ sessionId, agents: [{ name: 'main', providerAdmission: { providerWaits: waits } }] });
+  const id = (model: string, agent = 'main', session = 'sess-a') => `release-provider-wait:${JSON.stringify([session, agent, model])}`;
+
+  test('shows the model, until and when it was set while a wait holds the agent, and goes when none does', () => {
+    const rows = new Map<string, Row>();
+    planOnto({ agents: [{ name: 'main', providerAdmission: { providerWaits: [] } }] }, rows, true);
+    expect(rows.has('main:provider-wait')).toBe(false);
+
+    planOnto(held(), rows, true);
+    expect(rows.get('main:provider-wait')!.message).toBe(
+      'Held by a provider wait: claude-x until 2026-12-06T18:00:00.000Z (set 2026-12-06T13:00:00.000Z)');
+    planOnto(held([{ ...WAIT, until: null }]), rows, true);
+    expect(rows.get('main:provider-wait')!.message).toBe(
+      'Held by a provider wait: claude-x until released (set 2026-12-06T13:00:00.000Z)');
+    planOnto(held([{ ...WAIT, reason: 'usage limit reached' }]), rows, true);
+    expect(rows.get('main:provider-wait')!.message).toContain('(set 2026-12-06T13:00:00.000Z: usage limit reached)');
+
+    // A snapshot that says nothing of the waits leaves the row; an empty list takes it away.
+    planOnto({ agents: [{ name: 'main' }] }, rows, true);
+    expect(rows.has('main:provider-wait')).toBe(true);
+    planOnto({ agents: [{ name: 'main', providerAdmission: { providerWaits: [] } }] }, rows, true);
+    expect(rows.has('main:provider-wait')).toBe(false);
+  });
+
+  test('has a release button for a full-authority client only', () => {
+    const full = new Map<string, Row>();
+    planOnto(held(), full, true);
+    expect(full.get('main:provider-wait')!.actions).toEqual([
+      { id: id('claude-x'), label: 'Release', hint: "Lift main's wait on claude-x now (recorded as your override)" },
+    ]);
+
+    const observer = new Map<string, Row>();
+    planOnto(held(), observer, false);
+    expect(observer.get('main:provider-wait')!.message).toContain('claude-x');
+    expect(observer.get('main:provider-wait')!.actions).toEqual([]);
+
+    // A row planned before the client's authority was known loses its button.
+    planOnto(held(), full, false);
+    expect(full.get('main:provider-wait')!.actions).toEqual([]);
+  });
+
+  test("rewrites agent-framework's own row for the wait, and keeps a row for an agent the snapshot doesn't list", () => {
+    const rows = new Map<string, Row>([
+      ['main:provider-wait', { message: 'provider wait on claude-x holds until … release it with release-provider-wait' }],
+      ['framework:provider-wait', { message: 'recorded provider waits could not be read' }],
+      ['fork-1:provider-wait', { message: 'provider wait on claude-x holds until …' }],
+    ]);
+    planOnto(held(), rows, true);
+    expect(rows.get('main:provider-wait')!.message).toStartWith('Held by a provider wait: claude-x');
+    expect(rows.get('main:provider-wait')!.actions).toHaveLength(1);
+    planOnto({ agents: [{ name: 'main', providerAdmission: { providerWaits: [] } }] }, rows, true);
+    expect([...rows.keys()].sort()).toEqual(['fork-1:provider-wait', 'framework:provider-wait']);
+  });
+
+  test('names each model on its button when more than one wait holds the agent', () => {
+    const rows = new Map<string, Row>();
+    planOnto(held([WAIT, { ...WAIT, model: 'claude-y' }]), rows, true);
+    expect(rows.get('main:provider-wait')!.actions!.map((a) => [a.id, a.label])).toEqual([
+      [id('claude-x'), 'Release claude-x'],
+      [id('claude-y'), 'Release claude-y'],
+    ]);
+  });
+
+  test('a Release button sends the agent and model exactly as recorded, a space and all', () => {
+    const rows = new Map<string, Row>();
+    planOnto(held([{ ...WAIT, model: 'alpha ' }, { ...WAIT, model: 'alpha' }]), rows, true);
+    const row = rows.get('main:provider-wait')!;
+    expect(row.message).toStartWith('Held by a provider wait: "alpha " until');
+    expect(row.actions!.map((a) => a.label)).toEqual(['Release "alpha "', 'Release alpha']);
+    expect(row.actions!.map((a) => providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, a.id))).toEqual([
+      { type: 'release-provider-wait', agent: 'main', model: 'alpha ', sessionId: 'sess-a' },
+      { type: 'release-provider-wait', agent: 'main', model: 'alpha', sessionId: 'sess-a' },
+    ]);
+    // An agent with a space in its name goes as itself too.
+    expect(providerWaitRelease({ kind: 'provider-wait', agent: 'my agent' }, id('m', 'my agent')))
+      .toEqual({ type: 'release-provider-wait', agent: 'my agent', model: 'm', sessionId: 'sess-a' });
+    // Any other row's buttons are not a release.
+    expect(providerWaitRelease({ kind: 'quota-spent', agent: 'main' }, id('m'))).toBeNull();
+    expect(providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, 'refresh')).toBeNull();
+  });
+
+  test('a Release button names the session its row was read in, and a row read in another session is restamped', () => {
+    const rows = new Map<string, Row>();
+    planOnto(held(), rows, true);
+    const inA = providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, rows.get('main:provider-wait')!.actions![0]!.id);
+    expect(inA).toEqual({ type: 'release-provider-wait', agent: 'main', model: 'claude-x', sessionId: 'sess-a' });
+
+    // The same wait read in session B is B's row: its button names B.
+    planOnto(held([WAIT], 'sess-b'), rows, true);
+    expect(providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, rows.get('main:provider-wait')!.actions![0]!.id)!.sessionId)
+      .toBe('sess-b');
+    // A snapshot that doesn't name its session (an observer's, blanked) gives no button.
+    planOnto(held([WAIT], ''), rows, true);
+    expect(rows.get('main:provider-wait')!.actions).toEqual([]);
+    // A button whose stamp names another agent than its row, or no session, is no release.
+    expect(providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, id('claude-x', 'other'))).toBeNull();
+    expect(providerWaitRelease({ kind: 'provider-wait', agent: 'main' }, id('claude-x', 'main', ''))).toBeNull();
+  });
+
+  test('the strip shows no Release button to a client not full-authority now, whatever its rows were planned with', () => {
+    // Planned while full; then the client reconnected as an observer, and the
+    // health read that would replan the row failed: the row keeps its button.
+    const rows = new Map<string, Row>();
+    planOnto(held(), rows, true);
+    const shown = [...rows.entries()].map(([key, r]) => ({ key, kind: 'provider-wait', ...r }));
+    expect(shown[0]!.actions).toHaveLength(1);
+
+    const observer = withReleaseGated(shown, false);
+    expect(observer.map((a) => a.actions)).toEqual([[]]);
+    expect(observer[0]!.message).toBe(shown[0]!.message);
+    // Other buttons stay; a full client sees the row as planned.
+    const credential = { key: 'main:credential', kind: 'credential', message: 'm', actions: [{ id: 'refresh', label: 'Refresh' }] };
+    expect(withReleaseGated([credential], false)).toEqual([credential]);
+    expect(withReleaseGated(shown, true)).toEqual(shown);
+  });
 });

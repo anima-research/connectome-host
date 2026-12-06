@@ -36,7 +36,7 @@ import type { BranchState, CommandResult } from '../commands.js';
 import type { CallLedger } from '../call-ledger.js';
 import type { QuotaMeter } from '../quota-meter.js';
 import type { CredentialMonitor } from '../credential-state.js';
-import { handleCommand } from '../commands.js';
+import { handleCommand, releaseProviderWaitFor } from '../commands.js';
 import {
   PANEL_OPS_THAT_CHANGE_THE_SESSION,
   refusedForAnotherSession,
@@ -224,6 +224,10 @@ function refusalReply(
       const text = refusal(message.type);
       return text ? { type: 'error', corrId: message.corrId, message: text } : null;
     }
+    case 'release-provider-wait': {
+      const text = refusal(message.type);
+      return text ? { type: 'command-result', corrId: message.corrId, lines: [{ text, style: 'system' }] } : null;
+    }
     default: {
       if (!PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type)) return null;
       if (isChildScope((message as { scope?: string }).scope)) return null;
@@ -280,6 +284,7 @@ const CHANGES_STAMPED_WITH_THEIR_SESSION: ReadonlySet<string> = new Set([
   'rollback',
   'suppress',
   'cancel-subagent',
+  'release-provider-wait',
   ...PANEL_OPS_THAT_CHANGE_THE_SESSION,
 ]);
 
@@ -1140,7 +1145,14 @@ export class WebUiModule implements Module {
       const app = this.panelApp();
       if (!app) return Response.json({ error: 'app not bound yet' }, { status: 503 });
       try {
-        const snapshot = { ...buildHealthSnapshot(app), agentPhases: sharedServer!.agentPhases.snapshot() };
+        // sessionId: the session this snapshot was read in, which a
+        // provider-wait row's Release button names (an observer's reads it
+        // blank, and gets no button).
+        const snapshot = {
+          ...buildHealthSnapshot(app),
+          agentPhases: sharedServer!.agentPhases.snapshot(),
+          sessionId: sharedServer!.app!.frameworkSessionId,
+        };
         return Response.json(keptStrings ? keepNamedStrings(snapshot, keptStrings) : snapshot);
       } catch (err) {
         const status = err instanceof PanelError ? err.status : 500;
@@ -1835,6 +1847,17 @@ export class WebUiModule implements Module {
 
       case 'command': {
         void this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true);
+        return;
+      }
+
+      case 'release-provider-wait': {
+        // Observers never get here (observerMaySend), and the requester is
+        // this connection's, never the frame's: releaseProviderWaitFor
+        // checks it again, and refuses a release chosen in another session
+        // (sessionRefusalFor above has already).
+        const result = releaseProviderWaitFor(app, { agent: parsed.agent, model: parsed.model, sessionId: parsed.sessionId },
+          this.requesterFor(client));
+        this.send(client, { type: 'command-result', corrId: parsed.corrId, lines: result.lines });
         return;
       }
 

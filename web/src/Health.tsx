@@ -59,6 +59,8 @@ export type LedgerRow = CallLedgerRow;
 
 export interface HealthSnapshot {
   at?: string;
+  /** The session the snapshot was read in (blank to an observer). */
+  sessionId?: string;
   credential?: CredentialInfo;
   update?: UpdateStatus;
   contextComposition?: Record<string, ContextComposition>;
@@ -75,6 +77,11 @@ export interface HealthSnapshot {
     /** The turn's wait for its next try, or null (agent-framework with it). */
     retrying?: AgentRetrying | null;
     budgetHold?: AgentBudgetHold | null;
+    /** The provider waits holding the agent now: a provider's stated
+     *  retry-after, which agent-framework keeps across restarts. */
+    providerAdmission?: {
+      providerWaits?: Array<{ model: string; until: string | null; setAt: string; reason?: string }>;
+    } | null;
     consecutiveInferenceFailures?: number;
     lastInference?: {
       startedAt?: number;

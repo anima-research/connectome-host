@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { planHealthAlerts } from './health-alerts';
+import { planHealthAlerts, providerWaitRelease, withReleaseGated } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -47,6 +47,7 @@ import {
   type BranchRow,
   type HostModeSnapshot,
   type SurgeryResultMessage,
+  type ReleaseProviderWaitMessage,
   type OperatorLogEntryWire,
   HISTORY_PAGE_MAX,
 } from '@conhost/web/protocol';
@@ -257,16 +258,31 @@ export function App() {
     wire.send({ type: 'credential-action', scope, action: actionId });
   };
 
+  /** A provider-wait row's Release: the agent and model as the row has them,
+   *  in a frame of their own (never a command line, which would split a
+   *  model with a space in it), with the session the row was read in, so the
+   *  host refuses it once another is open. The host answers as it does a
+   *  command; the next health read clears the row. A client not known to be
+   *  full-authority now has no button (withReleaseGated), and sends nothing,
+   *  asked again after the confirmation. */
+  const releaseProviderWait = (frame: ReleaseProviderWaitMessage): void => {
+    if (!wire.fullAuthority()) return;
+    const model = frame.model === undefined ? 'every model' : JSON.stringify(frame.model);
+    if (!window.confirm(`Lift ${frame.agent}'s provider wait on ${model} now? The provider may refuse calls until its limit resets.`)) return;
+    if (!wire.fullAuthority()) return;
+    wire.send(frame);
+  };
+
   const [health, setHealth] = createSignal<HealthSnapshot | null>(null);
   const [healthErr, setHealthErr] = createSignal<string | null>(null);
   const healthReads = new HealthReads();
 
   const reconcileHealthAlerts = (h: HealthSnapshot): void => {
     applyCredentialState(h.credential, 'local');
-    const plan = planHealthAlerts(h, opsAlerts());
+    const plan = planHealthAlerts(h, opsAlerts(), { canRelease: wire.fullAuthority() });
     for (const key of plan.remove) removeOpsAlert(key);
     for (const u of plan.upsert) {
-      upsertOpsAlert(u.kind, u.agent, u.message, false);
+      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions);
     }
   };
 
@@ -346,6 +362,10 @@ export function App() {
   createEffect(on(() => wire.observerState(), (state) => {
     if (state === 'observer') void loadHealth(true);
   }));
+  // Whether this client may release a provider wait is known only once the
+  // host has welcomed it: the local alerts are planned again then (and when
+  // it stops being so), so the Release buttons follow what the host will take.
+  createEffect(on(() => wire.fullAuthority(), () => refreshLocalUpdate(), { defer: true }));
 
   const [branches, setBranches] = createSignal<BranchRow[]>([]);
   const [branchesCurrentId, setBranchesCurrentId] = createSignal<string | null>(null);
@@ -1332,9 +1352,13 @@ export function App() {
       </Show>
       <ReconnectBanner status={wire.status()} />
       <OpsAlertStrip
-        alerts={alertList()}
+        alerts={withReleaseGated(alertList(), wire.fullAuthority())}
         onDismiss={removeOpsAlert}
-        onAction={(alert, id) => runCredentialAction(id, alert.scope ?? 'local')}
+        onAction={(alert, id) => {
+          const release = providerWaitRelease(alert, id);
+          if (release) releaseProviderWait(release);
+          else runCredentialAction(id, alert.scope ?? 'local');
+        }}
       />
       <UpdateBanner
         status={localUpdate()}
@@ -2433,6 +2457,7 @@ const COMMANDS: CommandHint[] = [
   { name: '/mcp', blurb: 'list/add/remove/env MCPL servers' },
   { name: '/tools', blurb: 'each tool\'s effective class and its source' },
   { name: '/fleet', blurb: 'list/peek/stop/restart fleet children' },
+  { name: '/release-provider-wait', blurb: 'lift a provider usage-limit wait: [agent] [model|*]' },
   { name: '/clear', blurb: 'clear conversation display' },
   { name: '/quit', blurb: 'export lessons + exit' },
 ];
