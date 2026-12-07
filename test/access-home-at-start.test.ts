@@ -2,36 +2,70 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IdentityModule } from '../src/modules/identity-module.js';
-import { overlayWarnings } from '../src/mcpl-config.js';
+import { IdentityModule, identityHomesOf, accessHomeFault } from '../src/modules/identity-module.js';
+import { overlayWarnings, accessHomeRefusal } from '../src/mcpl-config.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'access-home-'));
+const homes = ['id.example', 'id2.example'];
+const fault = (named: string) => accessHomeFault(named, homes);
 
 describe('an access whose home is none of the host\'s is named where it is written, not at the first dial', () => {
-  test('the module says so without a request, listing its homes', async () => {
+  test('the homes and the fault are known from the recipe alone, as the module knows them', async () => {
+    expect(identityHomesOf(undefined, 'env.example')).toBeUndefined();
+    expect(identityHomesOf(false, 'env.example')).toBeUndefined();
+    expect(identityHomesOf(true, undefined)).toEqual(['id.animalabs.ai']);
+    expect(identityHomesOf({}, 'env.example')).toEqual(['env.example']);
+    expect(identityHomesOf({ home: 'id.example', homes: ['id2.example', 'id.example'] }, 'env.example')).toEqual(homes);
+    expect(fault('docs')).toBeUndefined();
+    expect(fault('docs@id2.example')).toBeUndefined();
+    expect(fault('docs@id.exmaple')).toBe('names a home this host isn\'t set up with: its homes are id.example and id2.example (modules.identity.home and homes in the recipe)');
+    expect(fault('svc@')).toContain('names a home this host isn\'t set up with');
     const mod = new IdentityModule({ keyPath: join(dir(), 'k.pem'), home: 'id.example', homes: ['id2.example'] });
-    expect(mod.homeNames()).toEqual(['id.example', 'id2.example']);
-    expect(mod.accessFault('docs')).toBeUndefined();
+    expect(mod.homeNames()).toEqual(homes);
+    expect(mod.accessFault('docs@id.exmaple')).toBe(fault('docs@id.exmaple'));
     expect(mod.accessFault('docs@id2.example')).toBeUndefined();
-    expect(mod.accessFault('docs@id.exmaple')).toBe('names a home this host isn\'t set up with: its homes are id.example and id2.example (modules.identity.home and homes in the recipe)');
-    expect(mod.accessFault('svc@')).toContain('names a home this host isn\'t set up with');
     // accessFor says the same thing, so the two never disagree.
     await expect(mod.accessFor('docs@id.exmaple')).rejects.toThrow('access to "docs@id.exmaple" names a home this host isn\'t set up with: its homes are id.example and id2.example');
+    // The agent is told of identity services and what to name, not of recipe keys.
+    expect(mod.accessFaultForAgent('docs@id2.example')).toBeUndefined();
+    expect(mod.accessFaultForAgent('docs@id.exmaple')).toBe('names an identity service this host isn\'t set up with: its identity services are id.example and id2.example; name one of them after the @, or none for id.example.');
   });
 
-  test('the boot names an overlay entry whose access names another home, given the host\'s homes', () => {
+  test('the start refuses the recipe\'s access by name, with the way out, unless the agent overlay unloads or replaces the server', () => {
+    const overlay = join(dir(), 'mcpl-agent.json');
+    const servers = [{ id: 'typo', command: 'x', access: 'docs@id.exmaple' }, { id: 'fine', command: 'x', access: 'docs@id2.example' }, { id: 'plain', command: 'x' }];
+    const refusal = accessHomeRefusal(servers, overlay, fault);
+    expect(refusal).toContain('[mcpl] server "typo": access "docs@id.exmaple" names a home this host isn\'t set up with');
+    expect(refusal).toContain('the server would be dialled without it');
+    expect(refusal).toContain('add the home to modules.identity.homes');
+    expect(accessHomeRefusal(servers.slice(1), overlay, fault)).toBeUndefined();
+    writeFileSync(overlay, JSON.stringify({ mcplServers: { typo: { disabled: true } } }));
+    expect(accessHomeRefusal(servers, overlay, fault)).toBeUndefined();
+    writeFileSync(overlay, JSON.stringify({ mcplServers: { typo: { command: 'x', access: 'docs' } } }));
+    expect(accessHomeRefusal(servers, overlay, fault)).toBeUndefined();
+    // A malformed overlay entry loads nothing, so the recipe's server dials: refused.
+    writeFileSync(overlay, JSON.stringify({ mcplServers: { typo: 5 } }));
+    expect(accessHomeRefusal(servers, overlay, fault)).toContain('server "typo"');
+    // The audience is checked the same way, first.
+    expect(accessHomeRefusal([], overlay, fault, 'docs@id.exmaple')).toContain('modules.identity.audience "docs@id.exmaple" names a home');
+    expect(accessHomeRefusal([], overlay, fault, 'docs@id2.example')).toBeUndefined();
+  });
+
+  test('the boot names an overlay entry whose access names another home, by the module\'s rule, and skips a tombstone', () => {
     const overlay = join(dir(), 'mcpl-agent.json');
     writeFileSync(overlay, JSON.stringify({ mcplServers: {
       typo: { command: 'x', access: 'docs@id.exmaple' },
       fine: { command: 'x', access: 'docs@id2.example' },
       plain: { command: 'x', access: 'docs' },
+      gone: { disabled: true, access: 'docs@id.exmaple' },
     } }));
-    const lines = overlayWarnings([], overlay, ['id.example', 'id2.example']);
+    const lines = overlayWarnings([], overlay, fault);
     const named = lines.filter((l) => l.includes('names a home this host isn\'t set up with'));
     expect(named).toHaveLength(1);
     expect(named[0]).toContain('server "typo"');
-    expect(named[0]).toContain('its homes are id.example, id2.example');
-    // Without homes (no identity module), the boot says nothing of it: the access is unused then.
+    expect(named[0]).toContain('its homes are id.example and id2.example');
+    expect(named[0]).toContain('the server is dialled without it');
+    // Without a fault (no identity module), the boot says nothing of it: the access is unused then.
     expect(overlayWarnings([], overlay).filter((l) => l.includes('names a home'))).toHaveLength(0);
   });
 });

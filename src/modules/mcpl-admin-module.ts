@@ -143,8 +143,8 @@ export class McplAdminModule implements Module {
     this.framework = framework;
   }
 
-  private identity: { accessFor(audience?: string): Promise<string>; accessFault?(named: string): string | undefined } | null = null;
-  setIdentity(identity: { accessFor(audience?: string): Promise<string>; accessFault?(named: string): string | undefined } | null): void {
+  private identity: { accessFor(audience?: string): Promise<string>; accessFaultForAgent?(named: string): string | undefined } | null = null;
+  setIdentity(identity: { accessFor(audience?: string): Promise<string>; accessFaultForAgent?(named: string): string | undefined } | null): void {
     this.identity = identity;
   }
 
@@ -580,9 +580,9 @@ export class McplAdminModule implements Module {
         );
       } else {
         const named = typeof input.access === 'string' ? input.access.trim() : undefined;
-        const fault = named !== undefined ? this.identity?.accessFault?.(named) : undefined;
+        const fault = named !== undefined ? this.identity?.accessFaultForAgent?.(named) : undefined;
         if (fault !== undefined) {
-          problems.push(`\`access\` "${named}" ${fault}: name one of those homes after the @, or none for the default home`);
+          problems.push(`\`access\` "${named}" ${fault}`);
         } else {
           fields.access = named ?? input.access;
         }

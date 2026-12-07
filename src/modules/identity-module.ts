@@ -188,6 +188,24 @@ function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
 const listOf = (names: string[]): string =>
   names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
+/** The homes an identity config gives a host, the default first, or undefined
+ *  where the recipe runs no identity module. Known once the recipe resolves,
+ *  so the start can check its access grants before anything else runs. */
+export function identityHomesOf(identity: unknown, envHome: string | undefined): string[] | undefined {
+  if (identity === undefined || identity === false) return undefined;
+  const cfg = (typeof identity === 'object' && identity !== null ? identity : {}) as { home?: string; homes?: string[] };
+  const home = cfg.home ?? envHome ?? 'id.animalabs.ai';
+  return [...new Set([home, ...(cfg.homes ?? [])])];
+}
+
+/** Why `named` can't be an access or service name of a host with `homes`,
+ *  told without a request: the home after its @ is none of them. */
+export function accessHomeFault(named: string, homes: readonly string[]): string | undefined {
+  const at = named.lastIndexOf('@');
+  if (at < 0 || homes.includes(named.slice(at + 1))) return undefined;
+  return `names a home this host isn't set up with: its homes are ${listOf([...homes])} (modules.identity.home and homes in the recipe)`;
+}
+
 export class IdentityModule implements Module {
   readonly name = 'identity';
   /** This host's homes by name, the default first. */
@@ -332,8 +350,14 @@ export class IdentityModule implements Module {
    *  start, mcpl_deploy and the overlay's boot read ask this, so a wrong home
    *  is named where it is written, not at the first dial. */
   accessFault(named: string): string | undefined {
-    if (this.homeOf(named).home) return undefined;
-    return `names a home this host isn't set up with: its homes are ${listOf(this.homeNames())} (modules.identity.home and homes in the recipe)`;
+    return accessHomeFault(named, this.homeNames());
+  }
+
+  /** The same, in the agent's words: it knows identity services, not the recipe's keys. */
+  accessFaultForAgent(named: string): string | undefined {
+    if (this.accessFault(named) === undefined) return undefined;
+    return `names an identity service this host isn't set up with: its identity services are ${listOf(this.homeNames())}; ` +
+      `name one of them after the @, or none for ${this.defaultHome.home}.`;
   }
 
   /** This host's id at its default home. */

@@ -71,7 +71,7 @@ import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule } from './modules/identity-module.js';
+import { IdentityModule, identityHomesOf, accessHomeFault } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -79,7 +79,7 @@ import { askHidden } from './setup/terminal-secret.js';
 import { speakerOf } from './speaker.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { InstructionsModule } from './modules/instructions-module.js';
-import { loadMcplServers, applyAgentOverlay, mergeRecipeServers, composeMcplChildEnv, overlayWarnings, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
+import { loadMcplServers, applyAgentOverlay, mergeRecipeServers, composeMcplChildEnv, overlayWarnings, accessHomeRefusal, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
 import { toolClassConfig } from './tool-lifecycle-config.js';
 import { batchModeStartNotice, batchTeardownNotice, batchWebUiNotice, batchEchoLine, BATCH_MCPL_LOG_NOTE } from './batch-mode.js';
 import { createPipedTurns, switchFollowing, traceFollower } from './piped-turns.js';
@@ -504,23 +504,9 @@ async function createFramework(
     fileServers as unknown as Array<{ id: string } & Record<string, unknown>>,
   );
 
-  // An access whose home this host has no key for fails at every dial. The
-  // recipe's are refused here, by name; the agent overlay's are warned of
-  // below, since the agent can deploy them again.
-  if (identityModule) {
-    for (const server of allServers) {
-      const access = typeof server.access === 'string' ? server.access : '';
-      const fault = access === '' ? undefined : identityModule.accessFault(access);
-      if (fault !== undefined) {
-        console.error(
-          `[mcpl] server "${server.id}": access "${access}" ${fault}, so every dial of it would be refused. ` +
-          'Name one of this host\'s homes after the @, or none for the default home, or add the home to modules.identity.homes.',
-        );
-        process.exit(1);
-      }
-    }
-  }
-  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH, identityModule?.homeNames())) console.warn(line);
+  // The recipe's access grants were checked at main()'s start (accessHomeRefusal);
+  // the agent overlay's are warned of here, since the agent can deploy them again.
+  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH, identityModule ? (named) => identityModule!.accessFault(named) : undefined)) console.warn(line);
   const finalServers = applyAgentOverlay(allServers, DEFAULT_AGENT_OVERLAY_PATH).map((server) => {
     const withEnv: { id: string; command?: string; url?: string; [k: string]: unknown } = {
       ...server,
@@ -1291,6 +1277,20 @@ async function main() {
   }
 
   if (noTui && !batch && recipe.modules?.setup === true) earlyTerminal = openReadlineTerminal(config.dataDir, shownPrompt);
+  // An access whose home this host has none of is refused here, before
+  // extensions load and the binding probe sends anything: the recipe says all
+  // it takes. A supervised restart then costs nothing but this line.
+  const identityHomes = identityHomesOf(recipe.modules?.identity, process.env.IDENTITY_HOME);
+  if (identityHomes !== undefined) {
+    const idCfg = (typeof recipe.modules?.identity === 'object' ? recipe.modules.identity : {}) as { audience?: string };
+    const refusal = accessHomeRefusal(
+      mergeRecipeServers((recipe.mcpServers ?? {}) as unknown as Record<string, Record<string, unknown>>, []),
+      DEFAULT_AGENT_OVERLAY_PATH,
+      (named) => accessHomeFault(named, identityHomes),
+      idCfg.audience,
+    );
+    if (refusal !== undefined) throw new StartRefusal(refusal);
+  }
   const extensions = await loadExtensions(recipe);
   // Before any agent config is built: what this account does with thinking
   // whose earlier conversation changed decides whether agents leave it out.

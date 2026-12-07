@@ -465,9 +465,9 @@ describe('mcpl_deploy', () => {
     );
     expect(calls).toEqual([]);
     expect(readAgentOverlay(overlayPath)).toEqual({});
-    mod.setIdentity({ accessFor: async () => 'grant-token', accessFault: (named) => named.endsWith('@id.exmaple') ? "names a home this host isn't set up with: its homes are id.example (modules.identity.home and homes in the recipe)" : undefined });
+    mod.setIdentity({ accessFor: async () => 'grant-token', accessFaultForAgent: (named) => named.endsWith('@id.exmaple') ? "names an identity service this host isn't set up with: its identity services are id.example; name one of them after the @, or none for id.example." : undefined });
     const wrongHome = await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: 'docs@id.exmaple' });
-    expectSays(wrongHome.error, 'Nothing was deployed or saved', '`access` "docs@id.exmaple" names a home this host isn\'t set up with', 'its homes are id.example', 'name one of those homes after the @');
+    expectSays(wrongHome.error, 'Nothing was deployed or saved', '`access` "docs@id.exmaple" names an identity service this host isn\'t set up with', 'its identity services are id.example; name one of them after the @, or none for id.example.');
     expect(calls).toEqual([]);
     expect(readAgentOverlay(overlayPath)).toEqual({});
     mod.setIdentity({ accessFor: async () => 'grant-token' });

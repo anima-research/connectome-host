@@ -724,11 +724,41 @@ export function overlayEntryReplaces(entry: unknown): entry is AgentOverlayEntry
   return read !== undefined && read.disabled !== true;
 }
 
+/** Why the host can't start on its recipe's access grants, or undefined: the
+ *  first server whose access `fault` refuses, named with the way out, unless
+ *  the agent overlay tombstones or replaces it (nothing dials the recipe's
+ *  access then, and the boot's lines cover the overlay's); and an audience
+ *  `fault` refuses, first. Everything it reads is known once the recipe
+ *  resolves, so the start asks before loading extensions or probing. */
+export function accessHomeRefusal(
+  operatorServers: ReadonlyArray<{ id: string } & Record<string, unknown>>,
+  overlayPath: string,
+  fault: (named: string) => string | undefined,
+  audience?: string,
+): string | undefined {
+  const wayOut = "Name one of this host's homes after the @, or none for the default home, or add the home to modules.identity.homes.";
+  const audienceFault = audience ? fault(audience) : undefined;
+  if (audienceFault !== undefined) return `modules.identity.audience "${audience}" ${audienceFault}. ${wayOut}`;
+  const { servers } = readAgentOverlayFile(overlayPath);
+  for (const server of operatorServers) {
+    const access = typeof server.access === 'string' ? server.access : '';
+    if (access === '') continue;
+    const entry = Object.hasOwn(servers, server.id) ? servers[server.id] : undefined;
+    if (overlayEntryTombstones(entry) || overlayEntryReplaces(entry)) continue;
+    const accessFault = fault(access);
+    if (accessFault !== undefined) {
+      return `[mcpl] server "${server.id}": access "${access}" ${accessFault}, so the identity module would refuse its access at every dial ` +
+        'and the server would be dialled without it (with its token, or none; one with credentialRequired would fail). ' + wayOut;
+    }
+  }
+  return undefined;
+}
+
 export function overlayWarnings(
   operatorServers: ReadonlyArray<{ id: string } & Record<string, unknown>>,
   overlayPath: string,
-  /** This host's identity homes, where it has an identity module: an entry's access naming another home is warned of. */
-  homes?: readonly string[],
+  /** Why an access can't be this host's (the identity module's accessFault), where it has an identity module: an entry's access naming another home is warned of. */
+  fault?: (named: string) => string | undefined,
 ): string[] {
   const operatorById = new Map(operatorServers.map((server) => [server.id, server]));
   const lines: string[] = [];
@@ -749,11 +779,14 @@ export function overlayWarnings(
       );
       continue;
     }
-    const access = (entry as Record<string, unknown>).access;
-    if (homes !== undefined && typeof access === 'string' && access.includes('@') && !homes.includes(access.slice(access.lastIndexOf('@') + 1))) {
+    const read = reading.entry as Record<string, unknown> | undefined;
+    const access = read?.disabled === true ? undefined : read?.access;
+    const accessFault = fault !== undefined && typeof access === 'string' && access !== '' ? fault(access) : undefined;
+    if (accessFault !== undefined) {
       lines.push(
-        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" names a home this host isn't set up with ` +
-        `(its homes are ${homes.join(', ')}), so every dial of it is refused; deploy it again with mcpl_deploy and one of those homes after the @`,
+        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${accessFault}, ` +
+        'so the identity module refuses its access at every dial and the server is dialled without it (with its token, or none); ' +
+        'deploy it again with mcpl_deploy and one of those homes after the @',
       );
     }
     for (const note of reading.notes) {
