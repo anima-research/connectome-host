@@ -188,29 +188,25 @@ const HELD_NOTE =
  * the default home's, unless that home already has a pair of its own. Every
  * other home's pair is beside it, named for the home.
  */
-/** The home the record beside `keyPath` names, where there is one it can read. */
-function recordedHome(keyPath: string): string | undefined {
+function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
+  const stem = keyPath.replace(/\.pem$/, '');
+  const recorded = recordedHomeAt(stem);
+  if (recorded === home) return keyPath;
+  // encodeURIComponent leaves a domain as it is and gives no two homes one name.
+  const own = `${stem}.${encodeURIComponent(home)}`;
+  const anothers = recorded !== undefined && recorded !== '';
+  if (home === defaultHome && !anothers && !existsSync(`${own}.pem`) && !existsSync(`${own}.json`)) return keyPath;
+  return `${own}.pem`;
+}
+
+/** The home the record at `<stem>.json` names, where there is one it can read. */
+function recordedHomeAt(stem: string): string | undefined {
   try {
-    const home = (JSON.parse(readFileSync(keyPath.replace(/\.pem$/, '') + '.json', 'utf8')) as { home?: unknown } | null)?.home;
+    const home = (JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { home?: unknown } | null)?.home;
     return typeof home === 'string' ? home : undefined;
   } catch {
     return undefined;
   }
-}
-
-function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
-  const stem = keyPath.replace(/\.pem$/, '');
-  let recorded: unknown;
-  try {
-    recorded = (JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { home?: unknown } | null)?.home;
-  } catch {
-  }
-  if (recorded === home) return keyPath;
-  // encodeURIComponent leaves a domain as it is and gives no two homes one name.
-  const own = `${stem}.${encodeURIComponent(home)}`;
-  const anothers = typeof recorded === 'string' && recorded !== '';
-  if (home === defaultHome && !anothers && !existsSync(`${own}.pem`) && !existsSync(`${own}.json`)) return keyPath;
-  return `${own}.pem`;
 }
 
 const listOf = (names: string[]): string =>
@@ -229,8 +225,8 @@ export class IdentityModule implements Module {
       if (fault !== undefined) {
         throw new Error(
           `the identity home "${name}" ${fault}; modules.identity.home and homes in the recipe, and IDENTITY_HOME, take a host name ` +
-          `such as id.animalabs.ai${recordedHome(config.keyPath) === name
-            ? `. The registration record beside ${config.keyPath} names this spelling, and a registration is held under its home's spelling: another spelling starts unregistered, and this one is reachable only as recorded`
+          `such as id.animalabs.ai${recordedHomeAt(keyPathOf(config.keyPath, name, config.home).replace(/\.pem$/, '')) === name
+            ? `. The registration record beside ${keyPathOf(config.keyPath, name, config.home)} names this spelling, and a registration is held under its home's spelling: after changing the spelling, enrol again with a new invitation`
             : ''}`,
         );
       }
@@ -490,11 +486,13 @@ export class IdentityModule implements Module {
     const service = typeof input.service === 'string' ? input.service : '';
     const { name, home } = this.homeOf(service);
     if (home && serviceNameFault(service) !== undefined) {
+      await home.resolveServices();
+      const lead = `Nothing was sent: "${service}" names no service before its @; a service is "<name>" or "<name>@<home>". `;
+      if (!home.directoryRead && Object.keys(home.layerServices()).length === 0) {
+        return fail(lead + `The service list of ${home.home} couldn't be read just now, so its services can't be named. Try again shortly.`);
+      }
       const known = await this.knownServices(home);
-      return fail(
-        `Nothing was sent: "${service}" names no service before its @; a service is "<name>" or "<name>@<home>". ` +
-        (known ? `The services are ${known}.` : 'No services are listed here.'),
-      );
+      return fail(lead + (known ? `The services are ${known}.` : 'No services are listed here.'));
     }
     const baseOf = (map: Record<string, string>): string | undefined => (Object.hasOwn(map, name) ? map[name] : undefined);
     let base = home ? baseOf(await home.resolveServices()) : undefined;

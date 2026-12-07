@@ -48,12 +48,29 @@ describe('an identity home is a host name, as it stands in https://<home>/', () 
     await expect(mod.accessFor('@id.example')).rejects.toThrow('names no service before its @');
   });
 
-  test('a service the agent names with nothing before its @ is answered as no service, with the list, which the agent can correct', async () => {
-    const fetchImpl = (async () => new Response(JSON.stringify({ services: {} }), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  test('a service the agent names with nothing before its @ is answered as no service, with the list the home directory gives, which the agent can correct', async () => {
+    let fetches = 0;
+    const fetchImpl = (async () => { fetches++; return new Response(JSON.stringify({ services: { docs: 'https://docs.example' } }), { status: 200, headers: { 'content-type': 'application/json' } }); }) as unknown as typeof fetch;
     const mod = new IdentityModule({ keyPath: join(dir(), 'k.pem'), home: 'id.example', fetchImpl });
     const result = await mod.handleToolCall({ id: 'c1', name: 'request', input: { service: '@id.example' } } as never) as { success: boolean; error?: string };
     expect(result.success).toBe(false);
-    expect(result.error).toBe('Nothing was sent: "@id.example" names no service before its @; a service is "<name>" or "<name>@<home>". No services are listed here.');
+    expect(result.error).toBe('Nothing was sent: "@id.example" names no service before its @; a service is "<name>" or "<name>@<home>". The services are docs.');
+    expect(fetches).toBeGreaterThan(0);
+    // A directory that can't be read is said to be unread, not empty.
+    const offline = (async () => { throw new Error('offline'); }) as unknown as typeof fetch;
+    const unread = new IdentityModule({ keyPath: join(dir(), 'k.pem'), home: 'id.example', fetchImpl: offline });
+    const answer = await unread.handleToolCall({ id: 'c2', name: 'request', input: { service: '@id.example' } } as never) as { error?: string };
+    expect(answer.error).toContain("The service list of id.example couldn't be read just now");
+  });
+
+  test("the registration note reads the record the home's own key file keeps, not only the default's", () => {
+    const d = dir();
+    writeFileSync(join(d, 'k.json'), JSON.stringify({ sub: 's', name: 'n', home: 'id.a.example', enrolledAt: 'x' }));
+    writeFileSync(join(d, 'k.ID.Example.json'), JSON.stringify({ sub: 's', name: 'n', home: 'ID.Example', enrolledAt: 'x' }));
+    let message = '';
+    try { new IdentityModule({ keyPath: join(d, 'k.pem'), home: 'id.a.example', homes: ['ID.Example'] }); } catch (e) { message = (e as Error).message; }
+    expect(message).toContain(join(d, 'k.ID.Example.pem'));
+    expect(message).toContain('enrol again with a new invitation');
   });
 
   test('the boot names an access saved by an earlier mcpl_deploy that the rule refuses', () => {
@@ -63,6 +80,10 @@ describe('an identity home is a host name, as it stands in https://<home>/', () 
     const lines = overlayWarnings([], overlay);
     expect(lines.filter((l) => l.includes('names no service before its @'))).toHaveLength(1);
     expect(lines.find((l) => l.includes('names no service before its @'))).toContain('server "docs"');
+    expect(lines.find((l) => l.includes('names no service before its @'))).toContain('the server is dialled without it');
+    // A tombstone's access, hand-edited in, dials nothing and gets no line.
+    writeFileSync(overlay, JSON.stringify({ mcplServers: { gone: { disabled: true, access: '@id.example' } } }));
+    expect(overlayWarnings([], overlay).filter((l) => l.includes('names no service'))).toHaveLength(0);
   });
 
   test("an overlay entry's access, from mcpl_deploy, is held to the same rule", () => {
