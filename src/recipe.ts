@@ -210,10 +210,25 @@ async function resolveSystemPrompt(recipe: Recipe): Promise<Recipe> {
 export function adaptiveThinkingRefusal(recipe: Recipe, model: string): string | undefined {
   const thinking = recipe.agent.thinking;
   if (!thinking?.enabled || thinking.type !== 'adaptive') return undefined;
+  if (membraneBuildsNoThinkingFrom(model)) return undefined;
   const read = modelFacts(model);
   if (read?.thinking?.adaptive !== false) return undefined;
+  // The way out is one the same facts allow: "enabled" only where the API lists that type.
+  const wayOut = read.thinking.enabled === true
+    ? 'Set agent.thinking.type to "enabled" with a budgetTokens, or leave agent.thinking out.'
+    : read.thinking.enabled === false
+      ? 'The API lists no "enabled" thinking type for it either: leave agent.thinking out, or name a model that takes one.'
+      : 'Leave agent.thinking out, or name a model the API lists adaptive thinking for.';
   return `[fit] Recipe agent.thinking.type is "adaptive", and Anthropic's Models API lists no adaptive thinking type for ${model} ` +
-    `(read ${read.readAt}), so every call would be refused. Set agent.thinking.type to "enabled" with a budgetTokens, or leave agent.thinking out.`;
+    `(read ${read.readAt}), so every call would be refused. ${wayOut}`;
+}
+
+/** Membrane builds nothing from a recipe's thinking block for these ids: its
+ *  isAlwaysThinkingModel (membrane src/membrane.ts) sends a config only for a
+ *  binding control or a display setting. So the block can't be refused on their
+ *  account, whatever the facts say of them. */
+export function membraneBuildsNoThinkingFrom(model: string): boolean {
+  return /\b(fable|mythos)\b/.test(model);
 }
 
 export function runningFit(recipe: Recipe, envModel: string | undefined): RecipeFit {

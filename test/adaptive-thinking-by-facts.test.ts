@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spyOn } from 'bun:test';
 import { LoggingAnthropicAdapter, modelAcceptsAdaptiveThinking, sendsDropControl } from '../src/logging-adapter.js';
 import { thinkingBindingSettings } from '../src/framework-agent-config.js';
-import { probeThinkingBinding } from '../src/thinking-binding-probe.js';
-import { adaptiveThinkingRefusal } from '../src/recipe.js';
+import { adaptiveThinkingRefusal, membraneBuildsNoThinkingFrom } from '../src/recipe.js';
+import { probeAccountBinding, probeThinkingBinding as probeOne } from '../src/thinking-binding-probe.js';
+import { accountBinding } from '../src/logging-adapter.js';
 import type { Recipe } from '../src/recipe.js';
 import type { ProviderRequest } from '@animalabs/membrane';
 import { clearModelFacts, installModelFacts } from '../src/model-facts.js';
@@ -54,9 +55,51 @@ describe('adaptive thinking goes by what the Models API said of the model, and b
     expect(refusal).toStartWith('[fit] Recipe agent.thinking.type is "adaptive", and Anthropic\'s Models API lists no adaptive thinking type for claude-opus-5-5 (read 2026-12-04)');
     expect(adaptiveThinkingRefusal(recipe({ enabled: true, budgetTokens: 2048 }), 'claude-opus-5-5')).toBeUndefined();
     expect(adaptiveThinkingRefusal(recipe({ enabled: false, type: 'adaptive' }), 'claude-opus-5-5')).toBeUndefined();
+    // The way out is one the facts allow: no "enabled" where the API lists none.
+    installModelFacts('claude-opus-5-5', { id: 'claude-opus-5-5', readAt: '2026-12-04', thinking: { adaptive: false, enabled: false } });
+    const neither = adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-opus-5-5')!;
+    expect(neither).toContain('lists no "enabled" thinking type for it either');
+    expect(neither).not.toContain('Set agent.thinking.type to "enabled"');
+    // Membrane builds nothing from the block on Fable and Mythos, so there is nothing to refuse.
+    installModelFacts('claude-fable-5-2', { id: 'claude-fable-5-2', readAt: '2026-12-04', thinking: { adaptive: false } });
+    expect(membraneBuildsNoThinkingFrom('claude-fable-5-2')).toBe(true);
+    expect(adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-fable-5-2')).toBeUndefined();
     clearModelFacts();
     // The list alone never refuses a recipe's config: it goes as written.
     expect(adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-sonnet-4-5')).toBeUndefined();
+  });
+
+  test('a saved or probed "shows" is dropped where the facts leave the route no drop control to fall back on', async () => {
+    installModelFacts('claude-sonnet-5-5', { id: 'claude-sonnet-5-5', readAt: '2026-12-04', thinking: { adaptive: false, enabled: true } });
+    // An account that counts the signed block under a changed system text too: the probe reads that as "shows".
+    const membrane = { async complete(request: { messages: Array<{ participant: string; content: Array<{ type: string }> }>; system?: string }) {
+      const reply = request.messages.find((m) => m.participant === 'resident');
+      if (!reply) {
+        const usage = { inputTokens: 40, outputTokens: 30 };
+        return { content: [{ type: 'thinking', thinking: '', signature: 'sig' }, { type: 'text', text: '391' }], usage, details: { usage } };
+      }
+      const replayed = reply.content.some((b) => b.type === 'thinking');
+      const usage = { inputTokens: 70 + (replayed ? 60 : 0), outputTokens: 2, cacheReadTokens: 30 };
+      return { content: [{ type: 'text', text: 'You are welcome.' }], usage, details: { usage } };
+    } };
+    const lines: string[] = [];
+    await probeAccountBinding(membrane as never, { provider: 'anthropic', assistant: 'resident', models: ['claude-sonnet-5-5'], env: {}, log: (l: string) => lines.push(l) } as never);
+    expect(lines.some((l) => l.includes('no drop control to fall back on'))).toBe(true);
+    expect(accountBinding('claude-sonnet-5-5')).not.toBe('shows');
+  });
+
+  test('a model that thinks with no config is probed with none where the API lists no type, instead of being skipped', async () => {
+    installModelFacts('claude-opus-5-5', { id: 'claude-opus-5-5', readAt: '2026-12-04', thinking: { adaptive: false, enabled: false } });
+    const seen: Array<{ thinking?: unknown }> = [];
+    const membrane = { async complete(request: { config: { thinking?: unknown }; messages: Array<{ participant: string }> }) {
+      seen.push(request.config);
+      const usage = { inputTokens: 40, outputTokens: 30 };
+      return { content: [{ type: 'thinking', thinking: '', signature: 'sig' }, { type: 'text', text: '391' }], usage, details: { usage } };
+    } };
+    const result = await probeOne(membrane as never, 'claude-opus-5-5', 'A');
+    expect(result.detail).not.toContain('not probed');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((c) => c.thinking === undefined)).toBe(true);
   });
 
   test('the drop control goes by one predicate: the adapter, the agent config and the probe agree', async () => {
@@ -66,9 +109,10 @@ describe('adaptive thinking goes by what the Models API said of the model, and b
     expect(sendsDropControl('claude-opus-5-5')).toBe(false);
     expect(thinkingBindingSettings('claude-opus-5-5', 'anthropic').thinkingBinding?.dropBlock).toBe(false);
     // The probe falls back to an explicit budget where the API lists an enabled type, and probes nothing where it lists neither.
-    installModelFacts('claude-opus-5-5', { id: 'claude-opus-5-5', readAt: '2026-12-04', thinking: { adaptive: false, enabled: false } });
+    // A model that doesn't think without a config is not probed at all where the API lists neither type.
+    installModelFacts('claude-haiku-4-5', { id: 'claude-haiku-4-5', readAt: '2026-12-04', thinking: { adaptive: false, enabled: false } });
     const untouched = { complete: async () => { throw new Error('the probe should not have called'); } };
-    const result = await probeThinkingBinding(untouched as never, 'claude-opus-5-5', 'A');
+    const result = await probeOne(untouched as never, 'claude-haiku-4-5', 'A');
     expect(result.binding).toBeUndefined();
     expect(result.detail).toContain('neither an adaptive nor an enabled thinking type');
   });
@@ -112,6 +156,21 @@ describe('adaptive thinking goes by what the Models API said of the model, and b
     expect(await wire()).toBeNull();
     clearModelFacts();
     expect(((await wire()) as { type?: string } | null)?.type).toBe('adaptive');
+  }, 30000);
+
+  test("on Fable, agent-framework's drop control reaches the wire inside membrane's own adaptive config, so the host gates it upstream, in thinkingBindingSettings", async () => {
+    const { Membrane } = await import('@animalabs/membrane');
+    installModelFacts('claude-fable-5-2', { id: 'claude-fable-5-2', readAt: '2026-12-04', thinking: { adaptive: false, enabled: true } });
+    expect(thinkingBindingSettings('claude-fable-5-2', 'anthropic').thinkingBinding?.dropBlock).toBe(false);
+    const adapter = new LoggingAnthropicAdapter({ apiKey: 'sk-test', baseURL: 'http://127.0.0.1:9', maxRetries: 0 } as never, '/dev/null', () => ({ enabled: false, budgetTokens: 0 }) as never);
+    const membrane = new Membrane(adapter, { maxRetries: 0 } as never);
+    let body: { thinking?: { block_binding?: unknown } } | undefined;
+    try {
+      await membrane.stream({ messages: [{ participant: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        config: { model: 'claude-fable-5-2', maxTokens: 512, thinking: { enabled: false, blockBinding: { prefixMismatchBehavior: 'drop_block' } } } } as never,
+        { onChunk() {}, onRequest(r: unknown) { body = r as typeof body; } } as never);
+    } catch { /* closed port */ }
+    expect(body?.thinking?.block_binding).toBeDefined();
   }, 30000);
 
   test('facts that say nothing of thinking leave the list to decide', () => {
