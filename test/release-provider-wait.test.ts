@@ -134,13 +134,68 @@ describe('/release-provider-wait on a real framework', () => {
 
     const said = text(handleCommand('/release-provider-wait main', app(framework)));
     expect(said).not.toContain('nothing was released');
-    expect(said).toBe("Released 1 provider wait(s) for main:\n  compression lane — its provider's stated wait " +
+    expect(said).toBe('No recorded provider wait held main.\n  compression lane — its pause was lifted ' +
       '(its own backoff may still pace it)');
     expect(strategy.compressionPause!.statedUntil).toBeNull();
     // The lane is left as it was found, and the next release finds nothing.
     expect(Object.prototype.hasOwnProperty.call(strategy, 'releaseCompressionPause')).toBe(false);
     expect(text(handleCommand('/release-provider-wait main', app(framework))))
       .toBe('No provider wait held main; nothing was released.');
+  });
+
+  test("the lane's cached copy of the framework's own wait is not counted as a second wait (R1-2)", async () => {
+    framework = await start();
+    recordWait(framework, 'test-model');
+    // What context-manager installs when agent-framework's admission defers a
+    // compression call on the held model: a pause stated by the admission.
+    const strategy = framework.getAgent('main')!.getContextManager().getStrategy() as unknown as {
+      compressionPause: { statedUntil: number | null } | null;
+    };
+    strategy.compressionPause = {
+      backoffUntil: 0, statedUntil: Date.now() + 60_000, statedBy: 'admission', failures: 0,
+      membrane: {}, model: 'test-model', reason: 'deferred by provider admission',
+    } as never;
+
+    for (const model of ['test-model', undefined]) {
+      if (model === undefined) {
+        recordWait(framework, 'test-model');
+        strategy.compressionPause!.statedUntil = Date.now() + 60_000;
+        (strategy.compressionPause as { statedBy: string | null }).statedBy = 'admission';
+      }
+      const said = text(handleCommand(`/release-provider-wait main${model ? ` ${model}` : ''}`, app(framework)));
+      expect(said).toMatch(/^Released 1 provider wait\(s\) for main:\n  test-model — held until \d{4}-.*\(recorded\)\n/);
+      expect(said).toEndWith(`  compression lane${model ? ` on ${model}` : ''} — its pause was lifted too (its own backoff may still pace it)`);
+      expect(said).not.toContain("provider's stated wait");
+      expect(strategy.compressionPause!.statedUntil).toBeNull();
+      expect(framework.providerWaitSnapshot('main')).toEqual([]);
+    }
+  });
+
+  test("a lane method that throws after lifting its pause is reported as unknown, not as nothing released (R1-4)", async () => {
+    framework = await start();
+    const strategy = framework.getAgent('main')!.getContextManager().getStrategy() as unknown as {
+      compressionPause: { statedUntil: number | null } | null;
+      releaseCompressionPause(m?: string): boolean;
+    };
+    strategy.compressionPause = {
+      backoffUntil: 0, statedUntil: Date.now() + HOUR, statedBy: 'provider', failures: 1,
+      membrane: {}, model: 'test-model', reason: 'usage limit reached',
+    } as never;
+    const laneRelease = strategy.releaseCompressionPause;
+    const throwing = function (this: unknown, m?: string): boolean {
+      laneRelease.call(this, m);
+      throw new Error('logging failed');
+    };
+    strategy.releaseCompressionPause = throwing;
+
+    const result = handleCommand('/release-provider-wait main', app(framework));
+    expect(result.refused).toBeUndefined();
+    expect(text(result)).not.toContain('nothing was released');
+    expect(text(result)).toBe('No recorded provider wait held main.\n  compression lane — its release method threw, so whether ' +
+      'it held a wait, and whether that wait was released, is unknown');
+    expect(strategy.compressionPause!.statedUntil).toBeNull();
+    // The strategy's own method is put back.
+    expect(strategy.releaseCompressionPause).toBe(throwing);
   });
 
   test("a read-only lane method doesn't stop the release, and the answer says what was released", async () => {

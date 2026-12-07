@@ -19,6 +19,10 @@ export interface OpsAlert {
   count: number;
   actions?: CredentialAction[];
   scope?: string;
+  /** A provider-wait row whose words a health read wrote (not
+   *  agent-framework's own alert): only such a row is rewritten or taken
+   *  away by a later read. */
+  planned?: boolean;
 }
 
 export interface CredentialAction {

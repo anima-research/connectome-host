@@ -498,9 +498,11 @@ function dispatchCommand(command: string, cmd: string, change: string | null, ap
 /** The surfaces whose commands carry an operator's authority: the host's own
  *  console (the TUI, and the readline and piped modes) and a full-authority
  *  Web UI client (an observer's `webui-observer` can't send commands at
- *  all). The requester is set by the host for the surface the command came
- *  in on, never from the payload: a headless socket's client is `headless`
- *  and a fleet parent `fleet`, whatever else its frame says. */
+ *  all). Only a `via` the host sets for the surface itself, never from what
+ *  a frame says, may go here. The headless socket's `headless` and `fleet`
+ *  are not such: the socket picks between them from the frame's own `from`
+ *  field (headless.ts), so any socket client can claim `fleet`. Both are
+ *  refused, and neither may be added here. */
 const OPERATOR_SURFACES: ReadonlySet<string> = new Set(['host-console', 'webui']);
 
 /** What a release names: the agent (the host's resolved agent when
@@ -537,22 +539,31 @@ interface CompressionLane {
 /**
  * Listen for the lane's answer to the release agent-framework offers it, by
  * wrapping the strategy's releaseCompressionPause for the length of the
- * call. `heard()` is true once the lane said it released a wait; `restore()`
+ * call. `heard()` is true once the lane said it released a wait, `threw()`
+ * once its method threw (it may have lifted its pause first: the wrapper
+ * notes the throw and passes it on, for agent-framework to log); `restore()`
  * puts the method back as it was. Null when there's no lane method to hear
  * (agent-framework then offers nothing either). `unheard` when the method
  * couldn't be read or wrapped (a read-only one, a getter that throws): the
  * release still goes ahead, and the answer says the lane's part is unknown.
  */
 function listenToLane(app: AppContext, agentName: string):
-  { heard(): boolean; restore(): void } | 'unheard' | null {
+  { heard(): boolean; threw(): boolean; restore(): void } | 'unheard' | null {
   try {
     const lane = app.framework.getAgent(agentName)?.getContextManager().getStrategy() as CompressionLane | undefined;
     const laneRelease = lane?.releaseCompressionPause;
     if (!lane || typeof laneRelease !== 'function') return null;
     const own = Object.prototype.hasOwnProperty.call(lane, 'releaseCompressionPause');
     let released = false;
+    let threw = false;
     const wrapped = (m?: string): boolean => {
-      const answer = laneRelease.call(lane, m);
+      let answer: boolean;
+      try {
+        answer = laneRelease.call(lane, m);
+      } catch (err) {
+        threw = true;
+        throw err;
+      }
       if (answer === true) released = true;
       return answer;
     };
@@ -560,6 +571,7 @@ function listenToLane(app: AppContext, agentName: string):
     if (lane.releaseCompressionPause !== wrapped) return 'unheard';
     return {
       heard: () => released,
+      threw: () => threw,
       restore: () => {
         try {
           if (own) lane.releaseCompressionPause = laneRelease;
@@ -589,12 +601,14 @@ function listenToLane(app: AppContext, agentName: string):
  *
  * The answer is what the release returns, each wait with how far its
  * release reaches. agent-framework also offers the release to the agent's
- * compression lane, which can hold a provider's wait of its own after the
- * framework's is gone, but its receipt lists only the framework's waits.
- * The lane's answer to that same call is reported too, so a release that
- * lifted only the lane's wait doesn't read as "nothing was released". When
- * the lane's answer can't be heard, the release still goes ahead and the
- * answer says so.
+ * compression lane, but its receipt lists only the framework's waits. The
+ * lane's pause is most often its cached copy of the framework's own wait
+ * (context-manager's `statedBy: 'admission'`), so a lifted pause is never
+ * counted as a wait of its own: beside the receipt it is a line saying the
+ * pause was lifted too, and alone it keeps the answer from reading
+ * "nothing was released". When the lane's answer can't be heard, or its
+ * method threw, the release still goes ahead and the answer says the lane's
+ * part is unknown.
  */
 export function releaseProviderWaitFor(
   app: AppContext,
@@ -639,27 +653,33 @@ export function releaseProviderWaitFor(
   }
 
   const scope = model === undefined || model === '*' ? '' : ` on ${modelText(model)}`;
-  const laneReleased = lane !== null && lane !== 'unheard' && lane.heard();
-  const unheard = lane === 'unheard'
-    ? [{ text: `  compression lane${scope} — its release method couldn't be read or wrapped here, so whether it held ` +
-        'a wait, and whether that wait was released, is unknown', style: 'system' as const }]
-    : [];
-  const count = released.length + (laneReleased ? 1 : 0);
-  if (count === 0) {
-    if (unheard.length === 0) return say(`No provider wait held ${agentName}${scope}; nothing was released.`);
-    return { lines: [{ text: `No recorded provider wait held ${agentName}${scope}.`, style: 'system' }, ...unheard] };
+  const heard = lane !== null && lane !== 'unheard' ? lane : null;
+  const laneLifted = heard !== null && heard.heard() && !heard.threw();
+  const unknownBecause = lane === 'unheard'
+    ? "its release method couldn't be read or wrapped here"
+    : heard?.threw() ? 'its release method threw' : null;
+  const laneLines = [
+    ...(laneLifted
+      ? [{ text: `  compression lane${scope} — its pause was lifted${released.length > 0 ? ' too' : ''} (its own backoff may still pace it)`,
+        style: 'system' as const }]
+      : []),
+    ...(unknownBecause !== null
+      ? [{ text: `  compression lane${scope} — ${unknownBecause}, so whether it held a wait, and whether that wait was ` +
+          'released, is unknown', style: 'system' as const }]
+      : []),
+  ];
+  if (released.length === 0) {
+    if (laneLines.length === 0) return say(`No provider wait held ${agentName}${scope}; nothing was released.`);
+    return { lines: [{ text: `No recorded provider wait held ${agentName}${scope}.`, style: 'system' }, ...laneLines] };
   }
   return {
     lines: [
-      { text: `Released ${count} provider wait(s) for ${agentName}:`, style: 'system' },
+      { text: `Released ${released.length} provider wait(s) for ${agentName}:`, style: 'system' },
       ...released.map((r) => ({
         text: `  ${modelText(r.model)} — held ${r.until === null ? 'with no end stated' : `until ${r.until}`} (${r.release})`,
         style: 'system' as const,
       })),
-      ...(laneReleased
-        ? [{ text: `  compression lane${scope} — its provider's stated wait (its own backoff may still pace it)`, style: 'system' as const }]
-        : []),
-      ...unheard,
+      ...laneLines,
     ],
   };
 }

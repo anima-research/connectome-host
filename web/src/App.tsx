@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, planHealthAlerts, providerWaitRelease, releaseAnswer, withReleaseGated } from './health-alerts';
+import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, planHealthAlerts, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -169,7 +169,10 @@ export function App() {
   const alertList = createMemo(() =>
     [...opsAlerts().values()].sort((a, b) => b.at - a.at));
 
-  const upsertOpsAlert = (kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[]): void => {
+  /** `planned`: a health read wrote the row's words (a provider-wait row
+   *  of its own); any other upsert (agent-framework's alert) marks the row
+   *  as not the planner's, and a read then keeps its words. */
+  const upsertOpsAlert = (kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false): void => {
     const key = `${agent}:${kind}`;
     setOpsAlerts((prev) => {
       const next = new Map(prev);
@@ -183,6 +186,7 @@ export function App() {
         count: existing ? existing.count + (bump ? 1 : 0) : 1,
         scope: 'local',
         ...(actions ? { actions } : existing?.actions ? { actions: existing.actions } : {}),
+        ...(planned ? { planned: true } : {}),
       });
       return next;
     });
@@ -273,20 +277,21 @@ export function App() {
    *  replans the provider-wait row from the waits still held (gone if none
    *  is, as after a release that lifted them all). A client not known to be
    *  full-authority now has no button (withReleaseGated), and sends nothing,
-   *  asked again after the confirmation. */
-  let releaseSeq = 0;
+   *  asked again after the confirmation. `unreadableRecords`: the wait reads
+   *  like agent-framework's hold for unreadable records, and the question
+   *  says a restart brings that hold back, if it is that hold. The chat
+   *  leaves out the answer to a click made before the page last showed
+   *  another session (answersEarlierSession). */
   const RELEASE_TIMEOUT_MS = 15_000;
   const latestReleases = new LatestReleases();
-  const releaseProviderWait = (frame: ReleaseProviderWaitMessage): void => {
+  const releaseProviderWait = (frame: ReleaseProviderWaitMessage, unreadableRecords: boolean): void => {
     if (!wire.fullAuthority()) return;
-    const model = frame.model === undefined ? 'every model' : JSON.stringify(frame.model);
-    if (!window.confirm(`Lift ${frame.agent}'s provider wait on ${model} now? The provider may refuse calls until its limit resets.`)) return;
+    if (!window.confirm(releaseConfirmation(frame, unreadableRecords))) return;
     if (!wire.fullAuthority()) return;
-    const corrId = `rpw-${++releaseSeq}`;
     // The row is replaced at once, and an earlier click's answer for this
     // agent is not written over it; it ends on this frame's answer or error,
     // the socket closing or a timeout, and each drops the listener.
-    latestReleases.begin(frame.agent, corrId);
+    const corrId = latestReleases.begin(frame.agent);
     upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, RELEASE_PENDING, false);
     let done = false;
     const finish = (answer: string): void => {
@@ -310,16 +315,35 @@ export function App() {
     if (wire.status() !== 'open') finish(RELEASE_UNANSWERED);
   };
 
+  /** Another session is shown: the provider-wait rows and Release answers
+   *  were the last session's (their Release buttons name it, and an agent
+   *  this session lacks would keep its row), so they go, and no earlier
+   *  click's answer writes a row; the next health read plans this one's. */
+  const dropProviderWaitRows = (): void => {
+    latestReleases.forget();
+    setOpsAlerts((prev) => {
+      const next = new Map([...prev].filter(([, a]) => a.kind !== PROVIDER_WAIT && a.kind !== PROVIDER_WAIT_RELEASED));
+      return next.size === prev.size ? prev : next;
+    });
+  };
+
   const [health, setHealth] = createSignal<HealthSnapshot | null>(null);
   const [healthErr, setHealthErr] = createSignal<string | null>(null);
   const healthReads = new HealthReads();
+  /** How many welcomes have come: a health read compares the count when it
+   *  was asked with the count when it is answered (planHealthAlerts'
+   *  welcomedSinceAsked), as a read without a session stamp asked before a
+   *  welcome may be the last session's. */
+  let welcomes = 0;
 
-  const reconcileHealthAlerts = (h: HealthSnapshot): void => {
+  const reconcileHealthAlerts = (h: HealthSnapshot, welcomesWhenAsked: number): void => {
     applyCredentialState(h.credential, 'local');
-    const plan = planHealthAlerts(h, opsAlerts(), { canRelease: wire.fullAuthority() });
+    const plan = planHealthAlerts(h, opsAlerts(), {
+      canRelease: wire.fullAuthority(), shownSession: shownSession(), welcomedSinceAsked: welcomes !== welcomesWhenAsked,
+    });
     for (const key of plan.remove) removeOpsAlert(key);
     for (const u of plan.upsert) {
-      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions);
+      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions, u.planned === true);
     }
   };
 
@@ -329,6 +353,7 @@ export function App() {
     const scope = panelScope();
     const frameSeqAtStart = credentialFrameSeq;
     const asked = healthReads.ask();
+    const welcomesWhenAsked = welcomes;
     try {
       const res = await fetch(`/healthz${scopeQuery()}`, { credentials: 'same-origin' });
       if (!passedGrant(res.status)) {
@@ -346,7 +371,7 @@ export function App() {
       setHealth(h);
       setHealthErr(null);
       if (scope === 'local') {
-        reconcileHealthAlerts(h);
+        reconcileHealthAlerts(h, welcomesWhenAsked);
         takeLocalUpdate(h.update ?? null);
       }
       else if (h.credential && credentialFrameSeq === frameSeqAtStart) applyCredentialState(h.credential, scope, 'health');
@@ -359,13 +384,14 @@ export function App() {
   const reconcileLocalAlerts = async (): Promise<void> => {
     if (healthReads.denied) return;
     const asked = healthReads.ask();
+    const welcomesWhenAsked = welcomes;
     try {
       const res = await fetch('/healthz', { credentials: 'same-origin' });
       if (passedGrant(res.status)) healthReads.answered(asked);
       if (!res.ok) return;
       const h = (await res.json()) as HealthSnapshot;
       if (!healthReads.takeLocal(asked)) return;
-      reconcileHealthAlerts(h);
+      reconcileHealthAlerts(h, welcomesWhenAsked);
       takeLocalUpdate(h.update ?? null);
     } catch { }
   };
@@ -858,17 +884,25 @@ export function App() {
       return;
     }
     setProtoMismatch(null);
+    welcomes++;
     setWelcome(msg);
     if (panelScope() !== 'local' && !msg.childTrees.some((c) => c.name === panelScope())) {
       changePanelScope('local');
     }
-    if (shownSession() !== null && msg.session.id !== shownSession()) {
+    const firstWelcome = shownSession() === null;
+    const otherSession = !firstWelcome && msg.session.id !== shownSession();
+    if (otherSession) {
       clearMcpl();
       if (sidebarTab() === 'mcp') refreshMcpl();
       closePanel();
+      dropProviderWaitRows();
     }
     if (msg.session.id !== shownSession()) dropWhatWasPrepared();
     setShownSession(msg.session.id);
+    // The provider-wait rows were dropped with the last session's, or (the
+    // first welcome) none was planned yet, as a read answered before it may
+    // be another session's: read the waits that hold this one's agents now.
+    if (otherSession || firstWelcome) refreshLocalUpdate();
     const key = `${msg.session.id}/${msg.branch.id}`;
     const entries = msg.messages.map(entryToMessage);
 
@@ -1274,6 +1308,7 @@ export function App() {
         setOperatorLog: (entries, path) => { setOpLog(entries); setOpLogPath(path); setOpLogLoading(false); },
         onOperatorAction: () => { if (panelMode() === 'branches') refreshOpLog(); },
         onCommandAnswer: refreshLocalUpdate,
+        answersEarlierSession: (corrId) => latestReleases.answersEarlierSession(corrId),
         shownPanels,
         readPanels: readWindowPanels,
         askPanelsAgent: () => { refreshPins(); refreshSettings(); },
@@ -1398,7 +1433,7 @@ export function App() {
         onDismiss={removeOpsAlert}
         onAction={(alert, id) => {
           const release = providerWaitRelease(alert, id);
-          if (release) releaseProviderWait(release);
+          if (release) releaseProviderWait(release, releasesUnreadableRecordsHold(id));
           else runCredentialAction(id, alert.scope ?? 'local');
         }}
       />
@@ -1804,6 +1839,10 @@ interface HandlerHooks {
   setOperatorLog: (entries: OperatorLogEntryWire[], path?: string) => void;
   onOperatorAction: () => void;
   onCommandAnswer: () => void;
+  /** Whether a reply answers a Release clicked before the page last showed
+   *  another session: the chat leaves it out, as the strip dropped that
+   *  session's rows. */
+  answersEarlierSession: (corrId: string | undefined) => boolean;
   /** The panels' scope and the agent they answer for (WindowFrames). */
   shownPanels: () => ShownPanels;
   /** An undo, a redo or a shed on the shown agent's window: the panels built from it read again. */
@@ -1864,6 +1903,7 @@ function handleServerMessage(
       applyStreamEnded(msg.agentName, hooks, hooks.conversationAgent());
       return;
     case 'command-result': {
+      if (hooks.answersEarlierSession(msg.corrId)) return;
       hooks.appendMessage({
         id: nextMessageId(),
         participant: 'command',
@@ -1937,6 +1977,7 @@ function handleServerMessage(
       return;
     case 'error':
       console.warn('[server error]', msg.message);
+      if (hooks.answersEarlierSession(msg.corrId)) return;
       hooks.appendMessage({
         id: nextMessageId(),
         participant: 'system',
