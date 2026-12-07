@@ -272,9 +272,9 @@ describe('subagent allowed-tools inheritance', () => {
     try {
       expect((await h.subagent.handleToolCall({ id: 'configured', name: 'fork', input: { name: 'configured-worker', task: 'inspect', sync: true } } as ToolCall)).success).toBe(true);
       expect(h.captured[0]).toMatchObject({ systemPrompt: 'parent', maxTokens: 256 });
-      const resolver = h.subagent as unknown as { resolveMaxTokens: (value: number | undefined, parent?: string) => number };
-      expect(resolver.resolveMaxTokens(undefined, 'missing')).toBe(4096);
-      expect(resolver.resolveMaxTokens(917, 'missing')).toBe(917);
+      const resolver = h.subagent as unknown as { resolveMaxTokens: (value: number | undefined, model: string, parent?: string) => number };
+      expect(resolver.resolveMaxTokens(undefined, 'mock', 'missing')).toBe(4096);
+      expect(resolver.resolveMaxTokens(917, 'mock', 'missing')).toBe(917);
     } finally { await h.cleanup(); }
   });
 

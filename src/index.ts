@@ -968,7 +968,7 @@ async function main() {
     // Decided once, here, with the facts: a load-time refusal saw the tables
     // alone. Where the facts the refusal rests on are the kept file's and not
     // this start's read, say so, with the way out.
-    const model = resolveModel(recipe);
+    const model = fit.subagent ?? resolveModel(recipe);
     const kept = modelFacts(model);
     const onKept = kept !== undefined && !factsRead.includes(model);
     console.error(fit.refusal + (onKept

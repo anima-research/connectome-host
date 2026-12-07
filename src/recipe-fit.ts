@@ -201,7 +201,9 @@ function full(f: Fit): boolean {
 export type RecipeFit =
   | { checked: false; line: string }
   | { checked: true; fits: true }
-  | { checked: true; fits: false; refusal: string };
+  | { checked: true; fits: false; refusal: string;
+      /** The subagents' default model, where the refusal is about it and not the agent's model. */
+      subagent?: string };
 
 const n = (value: number) => value.toLocaleString('en-US');
 
@@ -283,32 +285,38 @@ function thinkingOf(recipe: Recipe): number | undefined {
   return recipe.agent.thinking?.enabled === true ? recipe.agent.thinking.budgetTokens : undefined;
 }
 
-/** A subagent launched with no maxTokens of its own takes
- *  modules.subagents.defaultMaxTokens, else the agent's maxTokens, and runs on
- *  modules.subagents.defaultModel: that number over the model's maximum
- *  output is refused by the API on every subagent reply, so the start refuses
- *  it, as it refuses the agent's own. Undefined where it fits, where the
- *  recipe names no default model, or where the host doesn't know its output;
- *  a model named in the spawn call itself is the call's to fit. */
-function subagentRefusal(recipe: Recipe, agentModel: string): string | undefined {
-  const subagents = recipe.modules?.subagents;
-  if (typeof subagents !== 'object' || subagents === null || typeof subagents.defaultModel !== 'string') return undefined;
-  const window = modelWindow(recipe, subagents.defaultModel);
-  if (!window) return undefined;
-  const own = typeof subagents.defaultMaxTokens === 'number';
-  const reply = own ? subagents.defaultMaxTokens as number : effectiveMaxTokens(recipe, agentModel);
-  if (!(reply > window.maxOutputTokens)) return undefined;
-  const setting = own
-    ? `modules.subagents.defaultMaxTokens (${n(reply)})`
-    : `agent.maxTokens (${n(reply)}${recipe.agent.maxTokens === undefined || recipe.agent.maxTokens === null ? ', its default' : ''}), ` +
-      'which a subagent launched with no maxTokens of its own takes,';
-  return `Recipe ${setting} is over ${subagents.defaultModel}'s maximum output of ${n(window.maxOutputTokens)} tokens ` +
-    `(modules.subagents.defaultModel), which Anthropic's API refuses on every subagent reply. ` +
-    `Set modules.subagents.defaultMaxTokens at or below ${n(window.maxOutputTokens)}.`;
+/** modules.subagents.defaultMaxTokens over the subagents' default model's
+ *  maximum output: the operator's own number, refused at start as
+ *  agent.maxTokens is. The default model is modules.subagents.defaultModel,
+ *  else the agent's, as subagentModuleConfig resolves it. Undefined where it
+ *  fits, where no defaultMaxTokens is set (a launch's inherited maxTokens is
+ *  held to its model's output per launch, in the subagent module), or where
+ *  the host doesn't know the model's output. */
+function subagentRefusal(recipe: Recipe, agentModel: string): { refusal: string; model: string } | undefined {
+  const raw = recipe.modules?.subagents;
+  const subagents = typeof raw === 'object' && raw !== null ? raw : {};
+  if (typeof subagents.defaultMaxTokens !== 'number') return undefined;
+  const own = typeof subagents.defaultModel === 'string' && subagents.defaultModel !== '';
+  const model = own ? subagents.defaultModel as string : agentModel;
+  const window = modelWindow(recipe, model);
+  if (!window || !(subagents.defaultMaxTokens > window.maxOutputTokens)) return undefined;
+  return {
+    model,
+    refusal: `Recipe modules.subagents.defaultMaxTokens (${n(subagents.defaultMaxTokens)}) is over ${model}'s maximum output of ` +
+      `${n(window.maxOutputTokens)} tokens (${own ? 'modules.subagents.defaultModel' : "the agent's model, which subagents run on with no modules.subagents.defaultModel"}), ` +
+      'which Anthropic\'s API refuses on every reply of a subagent launched with no maxTokens of its own. ' +
+      `Set modules.subagents.defaultMaxTokens at or below ${n(window.maxOutputTokens)}.`,
+  };
 }
 
 export function recipeFit(recipe: Recipe, model: string): RecipeFit {
-  const notChecked = (reason: string): RecipeFit => ({
+  // The subagents' default is checked on its own: it is reported where the
+  // agent's fit can't be checked, and appended where both misfit.
+  const subagent = subagentRefusal(recipe, model);
+  const subagentUnfit = (): RecipeFit | undefined => subagent === undefined
+    ? undefined
+    : { checked: true, fits: false, refusal: subagent.refusal, subagent: subagent.model };
+  const notChecked = (reason: string): RecipeFit => subagentUnfit() ?? ({
     checked: false,
     line: `[fit] Not checked: whether agent.contextBudgetTokens and agent.maxTokens fit ${String(model)}'s window. ` +
       reason +
@@ -337,10 +345,7 @@ export function recipeFit(recipe: Recipe, model: string): RecipeFit {
     ...numbers, window: window.maxContextTokens, maxOutput: window.maxOutputTokens, system: systemPromptTokens(recipe),
   };
   const problem = problemOf(f);
-  if (problem === undefined) {
-    const subagent = subagentRefusal(recipe, model);
-    return subagent === undefined ? { checked: true, fits: true } : { checked: true, fits: false, refusal: subagent };
-  }
+  if (problem === undefined) return subagentUnfit() ?? { checked: true, fits: true };
   const budget = budgetOf(f);
   const room = budget - f.reply;
   const tail = tailOf(f, budget);
@@ -380,6 +385,7 @@ export function recipeFit(recipe: Recipe, model: string): RecipeFit {
     fits: false,
     refusal: `${facts} ${floor}` + (ways.length
       ? sentence(ways) + (atAnEnd ? ` ${AT_AN_END}` : '')
-      : `No budget, no lower ${lowerList}, and no shorter system prompt fits it alone.`),
+      : `No budget, no lower ${lowerList}, and no shorter system prompt fits it alone.`) +
+      (subagent === undefined ? '' : ` ${subagent.refusal}`),
   };
 }

@@ -206,6 +206,8 @@ export function runningFit(recipe: Recipe, envModel: string | undefined): Recipe
   const fit = recipeFit(recipe, recipeModel(recipe, envModel));
   const own = recipeModel(recipe, undefined);
   if (!envModel || envModel === own || !fit.checked || fit.fits) return fit;
+  // A refusal about modules.subagents.defaultModel isn't MODEL's doing.
+  if (fit.subagent !== undefined && fit.subagent !== recipeModel(recipe, envModel)) return fit;
   const replaced = recipe.agent.model ? 'agent.model' : `its default, ${own}`;
   return {
     ...fit,

@@ -13,6 +13,7 @@ import type {
 import type { Agent, AgentFramework, AgentRecord } from '@animalabs/agent-framework';
 import { AgentStoppedError, KnowledgeStrategy, formatZonedDateTime, resolveTimeZone, storeOwnRow, storedInjectionMarkOf, taskForkSpec, workerSpec } from '@animalabs/agent-framework';
 import { compiledWithoutStoredInjections } from '../stored-injection.js';
+import { getDefaultModelLimits } from '../model-limits.js';
 import { isToolResultContent, isToolUseContent } from '@animalabs/membrane';
 import type { ContentBlock } from '@animalabs/membrane';
 import { emptyUsage, foldUsageSample, type UsageCounts, type UsageSample } from '../state/stream-usage.js';
@@ -409,6 +410,17 @@ export function undeliveredLaunchParts(
   return cut;
 }
 const FALLBACK_SUBAGENT_MODEL = 'claude-haiku-4-5-20251001';
+
+/** A reply size a launch didn't choose (the module's default, else the
+ *  caller's), held to `model`'s maximum output where the host knows it on
+ *  Anthropic's API: a larger value can never work there, so nothing is lost,
+ *  and a caller's 100k on Opus doesn't refuse every reply of a child on
+ *  Sonnet. A value the call gave is the call's. */
+export function heldToOutput(maxTokens: number, model: string, provider: string | undefined): number {
+  if (provider !== undefined && provider !== 'anthropic') return maxTokens;
+  const limit = getDefaultModelLimits(model)?.maxOutputTokens;
+  return limit !== undefined && maxTokens > limit ? limit : maxTokens;
+}
 const NO_PARENT_SYSTEM_PROMPT = 'You are a research assistant.';
 
 type ProseRouting = 'locus' | 'explicit' | 'hybrid' | 'disabled' | 'locked';
@@ -1270,7 +1282,7 @@ export class SubagentModule implements Module {
             systemPrompt: { type: 'string', description: 'System prompt for the subagent' },
             task: { type: 'string', description: 'The task for the subagent to perform' },
             model: { type: 'string', description: 'Model override (optional)' },
-            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens.' },
+            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens, held to the model\'s maximum output where the host knows it.' },
             tools: {
               type: 'array',
               items: { type: 'string' },
@@ -1296,7 +1308,7 @@ export class SubagentModule implements Module {
             task: { type: 'string', description: 'The intention this fork stream should pursue' },
             systemPrompt: { type: 'string', description: 'Override system prompt (optional, defaults to parent)' },
             model: { type: 'string', description: 'Model override (optional)' },
-            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens.' },
+            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens, held to the model\'s maximum output where the host knows it.' },
             sync: { type: 'boolean', description: 'If true, block until fork completes (default: false)' },
             timeoutMs: { type: 'number', description: `Milliseconds. A sync task still running then moves to the background and delivers its result as a message when it ends (default ${this.maxExecutionMs}). An async task is stopped once it has run that long, counted from when it starts after any wait for a concurrency slot, retries included; async tasks have no limit by default, so set one only for a hard deadline.` },
           },
@@ -2119,8 +2131,12 @@ export class SubagentModule implements Module {
     };
   }
 
-  private resolveMaxTokens(callMaxTokens: number | undefined, parentAgentName?: string): number {
+  private resolveMaxTokens(callMaxTokens: number | undefined, model: string, parentAgentName?: string): number {
     if (callMaxTokens !== undefined) return callMaxTokens;
+    return heldToOutput(this.inheritedMaxTokens(parentAgentName), model, this.config.provider);
+  }
+
+  private inheritedMaxTokens(parentAgentName?: string): number {
     if (this.config.defaultMaxTokens !== undefined) return this.config.defaultMaxTokens;
     const parentName = parentAgentName ?? this.config.parentAgentName;
     if (parentName) {
@@ -2254,7 +2270,7 @@ export class SubagentModule implements Module {
       model,
       systemPrompt: given,
       systemPromptSource,
-      maxTokens: this.resolveMaxTokens(input.maxTokens, callerAgentName),
+      maxTokens: this.resolveMaxTokens(input.maxTokens, model, callerAgentName),
       maxStreamTokens: SUBAGENT_STREAM_TOKENS,
       strategy: { ...SUBAGENT_STRATEGY, compressionModel: model },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
