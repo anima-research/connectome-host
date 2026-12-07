@@ -65,6 +65,7 @@ describe('an access whose home is none of the host\'s is named where it is writt
     expect(named[0]).toContain('server "typo"');
     expect(named[0]).toContain('its homes are id.example and id2.example');
     expect(named[0]).toContain('the server is dialled without it');
+    expect(named[0]).toContain(`or correct the entry's access in ${overlay} and start again`);
     // Without a fault (no identity module), the boot says nothing of it: the access is unused then.
     expect(overlayWarnings([], overlay).filter((l) => l.includes('names a home'))).toHaveLength(0);
   });

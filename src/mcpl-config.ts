@@ -786,7 +786,7 @@ export function overlayWarnings(
       lines.push(
         `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${accessFault}, ` +
         'so the identity module refuses its access at every dial and the server is dialled without it (with its token, or none); ' +
-        'deploy it again with mcpl_deploy and one of those homes after the @',
+        `deploy it again with mcpl_deploy and one of those homes after the @, or correct the entry's access in ${overlayPath} and start again`,
       );
     }
     for (const note of reading.notes) {
