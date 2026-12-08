@@ -253,9 +253,16 @@ export class LifecycleModule implements Module {
 
     const now = this.now();
     const last = this.state.lastCompleted(this.dataDir);
+    // A return recorded after now is a clock that moved back since, not a
+    // recent restart: the cooldown doesn't hold on it, and the arm says so.
+    let clockMoved: string | null = null;
     if (last && this.cooldownMs > 0) {
       const back = Date.parse(last.backAt);
-      if (Number.isFinite(back) && now.getTime() - back < this.cooldownMs) {
+      const since = now.getTime() - back;
+      if (Number.isFinite(back) && since < 0) {
+        clockMoved = `The last self-restart's return is recorded at ${this.when(last.backAt)}, after now, so the clock ` +
+          'has moved back since it; the cooldown between restarts was let go for this one. ';
+      } else if (Number.isFinite(back) && since < this.cooldownMs) {
         const next = new Date(back + this.cooldownMs);
         return {
           success: false,
@@ -286,6 +293,7 @@ export class LifecycleModule implements Module {
     return {
       success: true,
       data:
+        (clockMoved ?? '') +
         `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight: ` +
         `the host exits with code ${SELF_RESTART_EXIT_CODE} for whatever supervises it to start it again, and if nothing does, ` +
         'it stays down until someone starts it. With prompt caching on, a restart that picks up changed tools or a ' +

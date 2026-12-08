@@ -214,4 +214,21 @@ describe('LifecycleModule', () => {
     const result = await module.handleToolCall({ id: 'c', name: 'reboot', input: {} } as ToolCall);
     expect(result.success).toBe(false);
   });
+  test('a last return recorded after now (the clock stepped back) holds no cooldown, and the arm says so', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_LAST_FILE), JSON.stringify({
+      bootId: 'boot-a', by: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', exitedAt: '2026-10-20T11:59:30Z', backAt: '2026-10-20T12:00:00Z', cleanExit: true,
+    }));
+    const at = (iso: string) => setup({ dataDir, now: () => new Date(iso) }).module;
+    const before = await at('2026-10-20T10:05:00Z').handleToolCall(call({ reason: 'probe' }));
+    expect(before.success).toBe(true);
+    expect(String(before.data)).toStartWith("The last self-restart's return is recorded at 2026-10-20T12:00:00.000+00:00 [UTC], after now, so the clock has moved back since it; the cooldown between restarts was let go for this one. Restart armed at");
+    // Within the cooldown by a clock that didn't move, the refusal stands.
+    const within = await at('2026-10-20T12:09:00Z').handleToolCall(call({ reason: 'probe' }));
+    expect(within.success).toBe(false);
+    expect(within.error).toContain('The next one can be asked for from 2026-10-20T12:10:00.000+00:00 [UTC]');
+    const after = await at('2026-10-20T12:11:00Z').handleToolCall(call({ reason: 'probe' }));
+    expect(after.success).toBe(true);
+    expect(String(after.data)).toStartWith('Restart armed at');
+  });
 });
