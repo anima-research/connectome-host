@@ -724,6 +724,19 @@ export function overlayEntryReplaces(entry: unknown): entry is AgentOverlayEntry
   return read !== undefined && read.disabled !== true;
 }
 
+/** The operator's servers as the host dials them: the recipe's, with
+ *  `mcpl-servers.json`'s behind an entry that names one by id alone. The start
+ *  check and createFramework read this one list, so the two can't drift. */
+export function operatorServers(
+  recipe: { mcpServers?: unknown },
+  configPath: string = DEFAULT_CONFIG_PATH,
+): Array<{ id: string } & Record<string, unknown>> {
+  return mergeRecipeServers(
+    (recipe.mcpServers ?? {}) as Record<string, Record<string, unknown>>,
+    loadMcplServers(configPath) as unknown as Array<{ id: string } & Record<string, unknown>>,
+  );
+}
+
 /** Why the host can't start on its recipe's access grants, or undefined: the
  *  first server whose access `fault` refuses, named with the way out, unless
  *  the agent overlay tombstones or replaces it (nothing dials the recipe's
@@ -743,6 +756,8 @@ export function accessHomeRefusal(
   for (const server of operatorServers) {
     const access = typeof server.access === 'string' ? server.access : '';
     if (access === '') continue;
+    // agent-framework uses an access only on a dial; a stdio server never asks for it.
+    if (openedBy(server as { transport?: unknown; url?: unknown; command?: unknown }) === 'spawn') continue;
     const entry = Object.hasOwn(servers, server.id) ? servers[server.id] : undefined;
     if (overlayEntryTombstones(entry) || overlayEntryReplaces(entry)) continue;
     const accessFault = fault(access);
@@ -781,11 +796,12 @@ export function overlayWarnings(
     }
     const read = reading.entry as Record<string, unknown> | undefined;
     const access = read?.disabled === true ? undefined : read?.access;
-    const accessFault = fault !== undefined && typeof access === 'string' && access !== '' ? fault(access) : undefined;
+    const dialled = read !== undefined && openedBy(read as { transport?: unknown; url?: unknown; command?: unknown }) !== 'spawn';
+    const accessFault = fault !== undefined && dialled && typeof access === 'string' && access !== '' ? fault(access) : undefined;
     if (accessFault !== undefined) {
       lines.push(
         `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${accessFault}, ` +
-        'so the identity module refuses its access at every dial and the server is dialled without it (with its token, or none); ' +
+        'so the identity module refuses its access at every dial and the server is dialled without it (with its token, or none; one with credentialRequired fails); ' +
         `deploy it again with mcpl_deploy and one of those homes after the @, or correct the entry's access in ${overlayPath} and start again`,
       );
     }

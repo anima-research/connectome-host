@@ -79,7 +79,7 @@ import { askHidden } from './setup/terminal-secret.js';
 import { speakerOf } from './speaker.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { InstructionsModule } from './modules/instructions-module.js';
-import { loadMcplServers, applyAgentOverlay, mergeRecipeServers, composeMcplChildEnv, overlayWarnings, accessHomeRefusal, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
+import { applyAgentOverlay, operatorServers, composeMcplChildEnv, overlayWarnings, accessHomeRefusal, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
 import { toolClassConfig } from './tool-lifecycle-config.js';
 import { batchModeStartNotice, batchTeardownNotice, batchWebUiNotice, batchEchoLine, BATCH_MCPL_LOG_NOTE } from './batch-mode.js';
 import { createPipedTurns, switchFollowing, traceFollower } from './piped-turns.js';
@@ -454,10 +454,12 @@ async function createFramework(
 
   if (modules.identity !== undefined && modules.identity !== false) {
     const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
+    // The homes the start check read: worked out once (identityHomesOf).
+    const [home, ...homes] = identityHomesOf(modules.identity, process.env.IDENTITY_HOME)!;
     identityModule = new IdentityModule({
       keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-      home: idCfg.home ?? process.env.IDENTITY_HOME ?? 'id.animalabs.ai',
-      ...(idCfg.homes ? { homes: idCfg.homes } : {}),
+      home,
+      ...(homes.length > 0 ? { homes } : {}),
       ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
     });
     moduleInstances.push(identityModule);
@@ -496,13 +498,7 @@ async function createFramework(
     moduleInstances.push(instance);
   }
 
-  const recipeServers = recipe.mcpServers ?? {};
-  const fileServers = loadMcplServers(DEFAULT_CONFIG_PATH);
-
-  const allServers = mergeRecipeServers(
-    recipeServers as unknown as Record<string, Record<string, unknown>>,
-    fileServers as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
+  const allServers = operatorServers(recipe);
 
   // The recipe's access grants were checked at main()'s start (accessHomeRefusal);
   // the agent overlay's are warned of here, since the agent can deploy them again.
@@ -952,6 +948,21 @@ async function main() {
   const own = startOwnSettings(operator, config.dataDir);
   for (const line of own.log) console.log(line);
   const recipe = own.check.recipe;
+  // An access whose home this host has none of is refused here, as soon as
+  // the recipe is known: before the model-facts read, the session migration,
+  // extensions and the binding probe. A supervised restart then costs nothing
+  // but this line.
+  const identityHomes = identityHomesOf(recipe.modules?.identity, process.env.IDENTITY_HOME);
+  if (identityHomes !== undefined) {
+    const idCfg = (typeof recipe.modules?.identity === 'object' ? recipe.modules.identity : {}) as { audience?: string };
+    const refusal = accessHomeRefusal(
+      operatorServers(recipe),
+      DEFAULT_AGENT_OVERLAY_PATH,
+      (named) => accessHomeFault(named, identityHomes),
+      idCfg.audience,
+    );
+    if (refusal !== undefined) throw new StartRefusal(refusal);
+  }
   const provider = resolveProvider(recipe);
   let factsRead: string[] = [];
   if (provider === 'anthropic') {
@@ -1277,20 +1288,6 @@ async function main() {
   }
 
   if (noTui && !batch && recipe.modules?.setup === true) earlyTerminal = openReadlineTerminal(config.dataDir, shownPrompt);
-  // An access whose home this host has none of is refused here, before
-  // extensions load and the binding probe sends anything: the recipe says all
-  // it takes. A supervised restart then costs nothing but this line.
-  const identityHomes = identityHomesOf(recipe.modules?.identity, process.env.IDENTITY_HOME);
-  if (identityHomes !== undefined) {
-    const idCfg = (typeof recipe.modules?.identity === 'object' ? recipe.modules.identity : {}) as { audience?: string };
-    const refusal = accessHomeRefusal(
-      mergeRecipeServers((recipe.mcpServers ?? {}) as unknown as Record<string, Record<string, unknown>>, []),
-      DEFAULT_AGENT_OVERLAY_PATH,
-      (named) => accessHomeFault(named, identityHomes),
-      idCfg.audience,
-    );
-    if (refusal !== undefined) throw new StartRefusal(refusal);
-  }
   const extensions = await loadExtensions(recipe);
   // Before any agent config is built: what this account does with thinking
   // whose earlier conversation changed decides whether agents leave it out.

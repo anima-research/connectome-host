@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IdentityModule, identityHomesOf, accessHomeFault } from '../src/modules/identity-module.js';
-import { overlayWarnings, accessHomeRefusal } from '../src/mcpl-config.js';
+import { overlayWarnings, accessHomeRefusal, operatorServers } from '../src/mcpl-config.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'access-home-'));
 const homes = ['id.example', 'id2.example'];
@@ -33,7 +33,7 @@ describe('an access whose home is none of the host\'s is named where it is writt
 
   test('the start refuses the recipe\'s access by name, with the way out, unless the agent overlay unloads or replaces the server', () => {
     const overlay = join(dir(), 'mcpl-agent.json');
-    const servers = [{ id: 'typo', command: 'x', access: 'docs@id.exmaple' }, { id: 'fine', command: 'x', access: 'docs@id2.example' }, { id: 'plain', command: 'x' }];
+    const servers = [{ id: 'typo', url: 'wss://typo.example', access: 'docs@id.exmaple' }, { id: 'fine', url: 'wss://fine.example', access: 'docs@id2.example' }, { id: 'plain', url: 'wss://plain.example' }];
     const refusal = accessHomeRefusal(servers, overlay, fault);
     expect(refusal).toContain('[mcpl] server "typo": access "docs@id.exmaple" names a home this host isn\'t set up with');
     expect(refusal).toContain('the server would be dialled without it');
@@ -43,6 +43,8 @@ describe('an access whose home is none of the host\'s is named where it is writt
     expect(accessHomeRefusal(servers, overlay, fault)).toBeUndefined();
     writeFileSync(overlay, JSON.stringify({ mcplServers: { typo: { command: 'x', access: 'docs' } } }));
     expect(accessHomeRefusal(servers, overlay, fault)).toBeUndefined();
+    // A stdio server never uses its access: not refused, whatever it says.
+    expect(accessHomeRefusal([{ id: 'stdio', command: 'x', access: 'docs@id.exmaple' }], join(dir(), 'none.json'), fault)).toBeUndefined();
     // A malformed overlay entry loads nothing, so the recipe's server dials: refused.
     writeFileSync(overlay, JSON.stringify({ mcplServers: { typo: 5 } }));
     expect(accessHomeRefusal(servers, overlay, fault)).toContain('server "typo"');
@@ -51,20 +53,36 @@ describe('an access whose home is none of the host\'s is named where it is writt
     expect(accessHomeRefusal([], overlay, fault, 'docs@id2.example')).toBeUndefined();
   });
 
+  test('the start reads the servers as createFramework dials them: a recipe entry naming a file server by id alone loads, and its access is checked', () => {
+    const d = dir();
+    const file = join(d, 'mcpl-servers.json');
+    writeFileSync(file, JSON.stringify({ mcplServers: { fake: { url: 'wss://fake.example' } } }));
+    const overlay = join(d, 'mcpl-agent.json');
+    const idOnly = operatorServers({ mcpServers: { fake: { toolPrefix: 'f' } } }, file);
+    expect(idOnly.map((s) => s.id)).toEqual(['fake']);
+    expect(accessHomeRefusal(idOnly, overlay, fault)).toBeUndefined();
+    const withAccess = operatorServers({ mcpServers: { fake: { access: 'docs@id.exmaple' } } }, file);
+    expect(accessHomeRefusal(withAccess, overlay, fault)).toContain('server "fake": access "docs@id.exmaple"');
+    // The file's stdio definition behind an id-only entry is never dialled, so its access is not checked.
+    writeFileSync(file, JSON.stringify({ mcplServers: { fake: { command: 'x' } } }));
+    expect(accessHomeRefusal(operatorServers({ mcpServers: { fake: { access: 'docs@id.exmaple' } } }, file), overlay, fault)).toBeUndefined();
+  });
+
   test('the boot names an overlay entry whose access names another home, by the module\'s rule, and skips a tombstone', () => {
     const overlay = join(dir(), 'mcpl-agent.json');
     writeFileSync(overlay, JSON.stringify({ mcplServers: {
-      typo: { command: 'x', access: 'docs@id.exmaple' },
-      fine: { command: 'x', access: 'docs@id2.example' },
-      plain: { command: 'x', access: 'docs' },
+      typo: { url: 'wss://typo.example', access: 'docs@id.exmaple' },
+      fine: { url: 'wss://fine.example', access: 'docs@id2.example' },
+      plain: { url: 'wss://plain.example', access: 'docs' },
       gone: { disabled: true, access: 'docs@id.exmaple' },
+      stdio: { command: 'x', access: 'docs@id.exmaple' },
     } }));
     const lines = overlayWarnings([], overlay, fault);
     const named = lines.filter((l) => l.includes('names a home this host isn\'t set up with'));
     expect(named).toHaveLength(1);
     expect(named[0]).toContain('server "typo"');
     expect(named[0]).toContain('its homes are id.example and id2.example');
-    expect(named[0]).toContain('the server is dialled without it');
+    expect(named[0]).toContain('the server is dialled without it (with its token, or none; one with credentialRequired fails)');
     expect(named[0]).toContain(`or correct the entry's access in ${overlay} and start again`);
     // Without a fault (no identity module), the boot says nothing of it: the access is unused then.
     expect(overlayWarnings([], overlay).filter((l) => l.includes('names a home'))).toHaveLength(0);
