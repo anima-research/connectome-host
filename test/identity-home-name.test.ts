@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateRecipe } from '../src/recipe-schema.js';
-import { IdentityModule, homeNameFault, serviceNameFault } from '../src/modules/identity-module.js';
+import { IdentityModule, homeNameFault, serviceNameFault, identityHome } from '../src/modules/identity-module.js';
 import { overlayWarnings, readOverlayEntry } from '../src/mcpl-config.js';
 import { writeFileSync } from 'node:fs';
 
@@ -34,6 +34,13 @@ describe('an identity home is a host name, as it stands in https://<home>/', () 
     expect(() => validateRecipe(recipe({ home: 'id.example' }, { docs: { command: 'x', access: '@id.example' } }))).toThrow('access');
     expect(() => validateRecipe(recipe({ home: 'id.example', homes: ['id2.example:8443'], audience: 'svc@id2.example' },
       { docs: { command: 'x', access: 'docs@id.example' } }))).not.toThrow();
+  });
+
+  test('the default home is the recipe\'s, else IDENTITY_HOME where it names one, else id.animalabs.ai: an empty IDENTITY_HOME is the default', () => {
+    expect(identityHome({}, {})).toBe('id.animalabs.ai');
+    expect(identityHome({}, { IDENTITY_HOME: '' })).toBe('id.animalabs.ai');
+    expect(identityHome({}, { IDENTITY_HOME: 'env.example' })).toBe('env.example');
+    expect(identityHome({ home: 'recipe.example' }, { IDENTITY_HOME: 'env.example' })).toBe('recipe.example');
   });
 
   test('the module refuses a home from any source at construction, so IDENTITY_HOME is held to the rule too', () => {
@@ -80,7 +87,7 @@ describe('an identity home is a host name, as it stands in https://<home>/', () 
     const lines = overlayWarnings([], overlay);
     expect(lines.filter((l) => l.includes('names no service before its @'))).toHaveLength(1);
     expect(lines.find((l) => l.includes('names no service before its @'))).toContain('server "docs"');
-    expect(lines.find((l) => l.includes('names no service before its @'))).toContain('the server is dialled without it');
+    expect(lines.find((l) => l.includes('names no service before its @'))).toContain("so it can't supply a credential; deploy it again with mcpl_deploy");
     // A tombstone's access, hand-edited in, dials nothing and gets no line.
     writeFileSync(overlay, JSON.stringify({ mcplServers: { gone: { disabled: true, access: '@id.example' } } }));
     expect(overlayWarnings([], overlay).filter((l) => l.includes('names no service'))).toHaveLength(0);

@@ -888,12 +888,12 @@ unknown-key warning, like those at the other levels.
 - **Identity** (opt-in, `modules.identity`) — the agent's own key-based
   identity, used to obtain access to services without credentials entering
   its context. `home` names its home node (`id.animalabs.ai` unless set) and
-  `homes` lists further ones, each with a key and a registration of its
-  own. A home is a host name as it stands in `https://<home>/`: no scheme,
-  path or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and
-  a service's name are of `home` unless
-  they name another home, as `"<name>@<home>"`: what follows the last `@`
-  is the home, so a name can hold an `@` only to say that
+  `homes` lists further ones, each with a key and a registration of its own.
+  A home is a host name as it stands in `https://<home>/`: no scheme, path
+  or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and a
+  service's name are of `home` unless they name another home, as
+  `"<name>@<home>"`: what follows the last `@` is the home, so a name can
+  hold an `@` only to say that
 - **Conversations** (top-level `conversations` — **deprecated, not
   recommended**) — per-channel conversation forks spawned from a dormant trunk
   agent. Being retired

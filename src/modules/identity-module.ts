@@ -212,6 +212,13 @@ function recordedHomeAt(stem: string): string | undefined {
 const listOf = (names: string[]): string =>
   names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
+/** The default home a host runs with: the recipe's `home`, else `IDENTITY_HOME`
+ *  where it names one, else id.animalabs.ai. An empty `IDENTITY_HOME` is the
+ *  default, not the home `""`. */
+export function identityHome(cfg: { home?: string }, env: Record<string, string | undefined>): string {
+  return cfg.home ?? (env.IDENTITY_HOME || 'id.animalabs.ai');
+}
+
 export class IdentityModule implements Module {
   readonly name = 'identity';
   /** This host's homes by name, the default first. */

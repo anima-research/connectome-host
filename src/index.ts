@@ -71,7 +71,7 @@ import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule } from './modules/identity-module.js';
+import { IdentityModule, identityHome } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -454,12 +454,17 @@ async function createFramework(
 
   if (modules.identity !== undefined && modules.identity !== false) {
     const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
-    identityModule = new IdentityModule({
-      keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-      home: idCfg.home ?? (process.env.IDENTITY_HOME || 'id.animalabs.ai'),
-      ...(idCfg.homes ? { homes: idCfg.homes } : {}),
-      ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
-    });
+    try {
+      identityModule = new IdentityModule({
+        keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
+        home: identityHome(idCfg, process.env),
+        ...(idCfg.homes ? { homes: idCfg.homes } : {}),
+        ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
+      });
+    } catch (err) {
+      // A home from IDENTITY_HOME is refused as a recipe's is: by its message, with no trace.
+      throw new StartRefusal(err instanceof Error ? err.message : String(err));
+    }
     moduleInstances.push(identityModule);
   }
 

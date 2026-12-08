@@ -754,8 +754,7 @@ export function overlayWarnings(
     if (typeof access === 'string' && serviceNameFault(access) !== undefined) {
       lines.push(
         `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${serviceNameFault(access)}, ` +
-        'so the identity module refuses its access at every dial and the server is dialled without it; ' +
-        'deploy it again with mcpl_deploy and an access of "<name>" or "<name>@<home>"',
+        'so it can\'t supply a credential; deploy it again with mcpl_deploy and an access of "<name>" or "<name>@<home>"',
       );
     }
     for (const note of reading.notes) {
