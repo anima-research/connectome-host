@@ -278,6 +278,24 @@ describe('subagent allowed-tools inheritance', () => {
     } finally { await h.cleanup(); }
   });
 
+  test('a launch\'s reply size is held to its model\'s output, given or defaulted', async () => {
+    const h = await harness(restricted, 3, 0, 100_000);
+    try {
+      const launch = (input: Record<string, unknown>) => h.subagent.handleToolCall({ id: 'tc', name: 'spawn', callerAgentName: 'parent', input: { name: `held-${h.captured.length}`, systemPrompt: 'inert', task: 'inspect', sync: true, ...input } } as unknown as ToolCall);
+      // The module's default of 100,000, on a model whose output the host knows: held to it.
+      expect((await launch({ model: 'claude-sonnet-4-5' })).success).toBe(true);
+      expect(h.captured.at(-1)).toMatchObject({ model: 'claude-sonnet-4-5', maxTokens: 64_000 });
+      // A size the call gives is held the same way: over the output it never works; at it, it is kept.
+      expect((await launch({ model: 'claude-sonnet-4-5', maxTokens: 100_000 })).success).toBe(true);
+      expect(h.captured.at(-1)).toMatchObject({ model: 'claude-sonnet-4-5', maxTokens: 64_000 });
+      expect((await launch({ model: 'claude-sonnet-4-5', maxTokens: 40_000 })).success).toBe(true);
+      expect(h.captured.at(-1)).toMatchObject({ model: 'claude-sonnet-4-5', maxTokens: 40_000 });
+      // On a model the host doesn't know, the default passes as it is.
+      expect((await launch({})).success).toBe(true);
+      expect(h.captured.at(-1)).toMatchObject({ model: 'mock', maxTokens: 100_000 });
+    } finally { await h.cleanup(); }
+  });
+
   test('unrestricted caller preserves all and explicit narrowing', async () => {
     const h = await harness('all');
     try {

@@ -190,6 +190,22 @@ describe('subagents are Dendrite agents', () => {
     } finally { await h.cleanup(); }
   }, 30_000);
 
+  test('a resumed run\'s stored reply size over its model\'s output is held to it, as a launch\'s is', async () => {
+    let calls = 0;
+    // On provider 'anthropic', where the host knows the models' outputs; the mock adapter answers whatever the model is named.
+    const h = await harness({ responseGenerator: () => { calls++; if (calls === 1) throw new Error('the provider is unavailable'); return 'done'; } }, { provider: 'anthropic' });
+    try {
+      const first = await h.call('spawn', { name: 'held-1', systemPrompt: 'p', task: 'count', sync: true, model: 'claude-sonnet-4-5', maxTokens: 50_000 });
+      expect(first.success).toBe(false);
+      const stored = (h.recordOf('held-1')!.metadata as { launch: { model: string; maxTokens: number } }).launch;
+      expect(stored).toMatchObject({ model: 'claude-sonnet-4-5', maxTokens: 50_000 });
+      // A record an earlier release wrote holds the size as given, over the model's output: the resume builds its agent held to it.
+      const build = (h.subagent as unknown as { agentConfig: (launch: unknown, name: string) => { maxTokens: number } }).agentConfig.bind(h.subagent);
+      expect(build({ ...stored, maxTokens: 100_000 }, 'held-1').maxTokens).toBe(64_000);
+      expect(build({ ...stored, maxTokens: 40_000 }, 'held-1').maxTokens).toBe(40_000);
+    } finally { await h.cleanup(); }
+  });
+
   test('resume runs a failed subagent again from the context it left, under the same name, and delivers its result as a message', async () => {
     let calls = 0;
     const h = await harness({

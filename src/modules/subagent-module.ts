@@ -411,11 +411,11 @@ export function undeliveredLaunchParts(
 }
 const FALLBACK_SUBAGENT_MODEL = 'claude-haiku-4-5-20251001';
 
-/** A reply size a launch didn't choose (the module's default, else the
- *  caller's), held to `model`'s maximum output where the host knows it on
- *  Anthropic's API: a larger value can never work there, so nothing is lost,
- *  and a caller's 100k on Opus doesn't refuse every reply of a child on
- *  Sonnet. A value the call gave is the call's. */
+/** A reply size held to `model`'s maximum output where the host knows it on
+ *  Anthropic's API, wherever the size came from: the call, the module's
+ *  default, the caller, or a stored record. A larger value can never work
+ *  there, so nothing is lost, and a caller's 100k on Opus doesn't refuse
+ *  every reply of a child on Sonnet. */
 export function heldToOutput(maxTokens: number, model: string, provider: string | undefined): number {
   if (provider !== undefined && provider !== 'anthropic') return maxTokens;
   const limit = getDefaultModelLimits(model)?.maxOutputTokens;
@@ -1282,7 +1282,7 @@ export class SubagentModule implements Module {
             systemPrompt: { type: 'string', description: 'System prompt for the subagent' },
             task: { type: 'string', description: 'The task for the subagent to perform' },
             model: { type: 'string', description: 'Model override (optional)' },
-            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens, held to the model\'s maximum output where the host knows it.' },
+            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens. A value over the model\'s maximum output, given or defaulted, is held to it.' },
             tools: {
               type: 'array',
               items: { type: 'string' },
@@ -1308,7 +1308,7 @@ export class SubagentModule implements Module {
             task: { type: 'string', description: 'The intention this fork stream should pursue' },
             systemPrompt: { type: 'string', description: 'Override system prompt (optional, defaults to parent)' },
             model: { type: 'string', description: 'Model override (optional)' },
-            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens, held to the model\'s maximum output where the host knows it.' },
+            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens. A value over the model\'s maximum output, given or defaulted, is held to it.' },
             sync: { type: 'boolean', description: 'If true, block until fork completes (default: false)' },
             timeoutMs: { type: 'number', description: `Milliseconds. A sync task still running then moves to the background and delivers its result as a message when it ends (default ${this.maxExecutionMs}). An async task is stopped once it has run that long, counted from when it starts after any wait for a concurrency slot, retries included; async tasks have no limit by default, so set one only for a hard deadline.` },
           },
@@ -2132,8 +2132,7 @@ export class SubagentModule implements Module {
   }
 
   private resolveMaxTokens(callMaxTokens: number | undefined, model: string, parentAgentName?: string): number {
-    if (callMaxTokens !== undefined) return callMaxTokens;
-    return heldToOutput(this.inheritedMaxTokens(parentAgentName), model, this.config.provider);
+    return heldToOutput(callMaxTokens ?? this.inheritedMaxTokens(parentAgentName), model, this.config.provider);
   }
 
   private inheritedMaxTokens(parentAgentName?: string): number {
@@ -3135,7 +3134,8 @@ export class SubagentModule implements Module {
     return {
       model: launch.model,
       systemPrompt: systemPromptFor(launch.systemPrompt),
-      maxTokens: launch.maxTokens,
+      // A stored size over the model's output never worked, however it was chosen (a record an earlier release wrote included): held as a launch's is.
+      maxTokens: heldToOutput(launch.maxTokens, launch.model, this.config.provider),
       maxStreamTokens: launch.maxStreamTokens,
       // A stored launch never runs locked: a subagent has no lock of its own.
       ...(launch.proseRouting !== undefined ? { proseRouting: subagentProseRouting(launch.proseRouting) } : {}),

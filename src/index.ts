@@ -120,6 +120,7 @@ import {
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
 import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
+import { subagentHoldLine } from './recipe-fit.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
@@ -968,7 +969,7 @@ async function main() {
     // Decided once, here, with the facts: a load-time refusal saw the tables
     // alone. Where the facts the refusal rests on are the kept file's and not
     // this start's read, say so, with the way out.
-    const model = fit.subagent ?? resolveModel(recipe);
+    const model = resolveModel(recipe);
     const kept = modelFacts(model);
     const onKept = kept !== undefined && !factsRead.includes(model);
     console.error(fit.refusal + (onKept
@@ -977,6 +978,9 @@ async function main() {
     process.exit(1);
   }
   if (!fit.checked) console.log(fit.line);
+  // A subagents' default reply size the launch holds to the model's output: said once, not refused.
+  const hold = subagentHoldLine(recipe, resolveModel(recipe));
+  if (hold !== undefined) console.log(hold);
   // Once per process, before the runtimes own stderr, and into their logs:
   // a session switch builds the framework again, and the warning depends on
   // the recipe alone.
