@@ -1232,7 +1232,15 @@ locally running host.
 ## Slash commands
 
 The same commands work in the TUI, readline mode, the web UI and over the
-headless socket.
+headless socket, except `/release-provider-wait`: of the host's own
+surfaces, only its console (TUI, readline, piped) and a full Web UI client
+can give it, and a headless socket's client, a fleet parent and an observer
+are refused. agent-framework's own ways in stay open as agent-framework
+sets them: its API's `host.releaseProviderWait` (behind its `adminToken`
+when one is configured), and the `release-provider-wait` host command of any
+MCPL server the recipe gives `allowHostCommands: true` (as a Discord server
+with admins gets). Those call the framework's release directly, without the
+host's session-switch and release-switch refusals.
 
 | Command | Effect |
 |---------|--------|
@@ -1266,6 +1274,7 @@ headless socket.
 | `/auth [status\|refresh\|login\|recheck\|token <tok>]` | Subscription credential state and operator actions (see docs/subscription-transport.md) |
 | `/session [list\|new\|switch\|rename\|delete]` | Session management; `delete` requires `--confirm` |
 | `/fleet [list\|status\|view\|peek\|stop\|restart]` | Fleet children (see [`docs/fleet-protocol.md`](docs/fleet-protocol.md)) |
+| `/release-provider-wait [agent] [model\|*]` | Lift a provider's stated retry-after wait (agent-framework records one for any provider error that states a retry-after: a usage limit, or an ordinary 429/529) as an operator override, and list what was lifted. No agent: the host's agent; no model, or `*`: every model's (a lone `*` is every model of the host's agent). Host console and full Web UI client only (the Web UI's alert row has a Release button) |
 | `/update [check\|install\|restart [wait\|now\|resume\|<version>]\|back [(keep\|restore) [<version>]]]` | Whether a newer release is out and what it costs (`check`, or `/update` alone); on an install set up to update itself, install it, restart onto it, or go back. A version, as the Web UI sends it, makes Restart or Go back refuse unless that's still the release it would act on ("Updating an install" in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md)) |
 
 The commands that move the head (`/checkout`, `/restore`, `/branchto`) and
@@ -1305,11 +1314,14 @@ the window again.
 While a session switch is under way, these are refused, each saying
 nothing changed: `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`,
 `/nudge`, `/puppet`, `/session new`, `/session switch`, `/session rename`,
-`/session delete`, `/fleet stop` and `/fleet restart`, and `/checkpoint`, `/restore` and `/budget` given a name or
+`/session delete`, `/fleet stop` and `/fleet restart`, `/release-provider-wait`, and `/checkpoint`, `/restore` and `/budget` given a name or
 a value. The forms of those three that only list or show answer as they do
 without a switch. The same goes for the fleet view's stop and restart keys,
 and for the Web UI's rollback, suppress, fleet stop and restart, host
-quiesce and resume, and pin and settings changes. A pin or settings change
+quiesce and resume, provider-wait Release, and pin and settings changes.
+`/release-provider-wait` and the Web UI's Release are also refused while the
+host is quiesced for a release switch, since that switch's stop can cut a
+release off. A pin or settings change
 made for a fleet child is passed on to it. The child refuses it while
 its own session is switching, and while it is quiesced for a release
 switch. Once the switch has stopped the old

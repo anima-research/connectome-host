@@ -18,6 +18,14 @@ export class HealthReads {
     return true;
   }
 
+  /** The client's own grant is known again (full authority, or a forced
+   *  read): reads asked before now no longer speak for it, so a late
+   *  refusal of one doesn't stop the reads again. */
+  cleared(): void {
+    this.grantWord = this.asked + 1;
+    this.denied = false;
+  }
+
   answered(read: number): void {
     if (read < this.grantWord) return;
     this.grantWord = read;
