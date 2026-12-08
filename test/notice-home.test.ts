@@ -4,10 +4,12 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ModuleContext, ToolCall, ToolResult, TraceEvent, ToolDefinition } from '@animalabs/agent-framework';
 import { AgentFramework, type Module } from '@animalabs/agent-framework';
 import * as agentFrameworkExports from '@animalabs/agent-framework';
 import { Membrane, MockAdapter } from '@animalabs/membrane';
+import { AutobiographicalStrategy } from '@animalabs/context-manager';
 import { homeBindingKey, type NoticeHomeConfig } from '../src/notice-home-config.js';
 import { NoticesModule } from '../src/modules/notices-module.js';
 import { LoggingAnthropicAdapter, createOffPathRefusalCallback, inferenceCallerSource } from '../src/logging-adapter.js';
@@ -505,29 +507,103 @@ test.each([
 // Runs against the installed AF. A released AF without getInferenceCaller must
 // word every background refusal neutrally, the summarizer's included.
 describe('AF background refusals through the shared adapter into Home', () => {
-  async function refusalThrough(route: 'auxiliaryMembraneFor' | 'judgeMembraneFor' | 'membrane', category: string) {
+  // Stores each external message for worker without asking for a turn.
+  const quietInbox = { name: 'inbox', async start() {}, async stop() {}, getTools: () => [],
+    handleToolCall: async () => ({ success: false, isError: true, error: 'no tools' }),
+    onProcess: async (event: any) => event.type !== 'external-message' ? {}
+      : { addMessages: [{ participant: 'user', content: [{ type: 'text' as const, text: String(event.content) }] }] },
+  } as unknown as Module;
+  /**
+   * 'contextManager' is a real summarizer request: worker's own Context Manager
+   * closes chunks of stored messages and, on its tick, compresses one through
+   * the membrane AF opened it with. The other routes call a framework membrane
+   * directly, as other background work does.
+   *
+   * `stubMarker` stands in for AF's proposed getInferenceCaller until AF ships
+   * it: the membrane AF opens each Context Manager with is wrapped, and while a
+   * call the Context Manager made is out, the request the adapter's complete()
+   * receives is marked, as AF's proposal marks it. The stub export reads that
+   * mark from the request the adapter hands it.
+   */
+  async function refusalThrough(route: 'contextManager' | 'judgeMembraneFor' | 'membrane', category: string, stubMarker = false) {
     const h = await harness();
     const dir = await scratch();
     const { adapter, membrane } = refusingFramework(category);
-    const framework = await AgentFramework.create({ storePath: join(dir, 'store'), membrane,
-      agents: [{ name: 'worker', model: 'claude-opus-5-5', systemPrompt: 'synthetic only', maxTokens: 64, allowedTools: [] }], modules: [] });
+    const proto = AgentFramework.prototype as unknown as { auxiliaryMembraneFor(name: string): Membrane };
+    const opensWith = proto.auxiliaryMembraneFor;
+    const exportsBefore = inferenceCallerSource.exports;
+    if (stubMarker) {
+      const inContextManagerCall = new AsyncLocalStorage<true>();
+      const marked = new WeakSet<object>();
+      // AF 0.36 opens each resident's Context Manager with auxiliaryMembraneFor(name).
+      proto.auxiliaryMembraneFor = function (name) {
+        const inner = opensWith.call(this, name);
+        return new Proxy(inner, { get: (target, prop) => prop === 'complete'
+          ? (...args: Parameters<Membrane['complete']>) => inContextManagerCall.run(true, () => target.complete(...args))
+          : Reflect.get(target, prop) });
+      };
+      const send = adapter.complete.bind(adapter);
+      adapter.complete = async (request, options) => {
+        if (inContextManagerCall.getStore()) marked.add(request);
+        try { return await send(request, options); } finally { marked.delete(request); }
+      };
+      inferenceCallerSource.exports = { getInferenceCaller: (request: object) => marked.has(request) ? 'summarizer' : undefined };
+    }
+    let framework: AgentFramework | undefined;
     try {
-      adapter.onRefusal = createOffPathRefusalCallback(() => ({
+      framework = await AgentFramework.create({ storePath: join(dir, 'store'), membrane,
+        agents: [{ name: 'worker', model: 'claude-opus-5-5', systemPrompt: 'synthetic only', maxTokens: 64, allowedTools: [],
+          ...(route === 'contextManager' ? { strategy: new AutobiographicalStrategy({ compressionModel: 'claude-opus-5-5',
+            targetChunkTokens: 100, headWindowTokens: 0, recentWindowTokens: 0, l1HoldbackChunks: 0 }) } : {}) }],
+        modules: route === 'contextManager' ? [quietInbox] : [] });
+      // Only the membrane the Context Manager was opened with is wrapped, as in
+      // AF's proposal; a later auxiliaryMembraneFor() call gets AF's own.
+      proto.auxiliaryMembraneFor = opensWith;
+      const refusals: unknown[] = [];
+      const alert = createOffPathRefusalCallback(() => ({
         notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
       }));
-      const via = route === 'membrane' ? (framework as any).membrane : (framework as any)[route]('worker');
-      await via.complete({ messages: [{ participant: 'user', content: [{ type: 'text', text: 'hi' }] }],
-        config: { model: 'claude-opus-5-5', maxTokens: 16 } }).catch(() => {});
+      adapter.onRefusal = (info) => { refusals.push(info); alert(info); };
+      if (route === 'contextManager') {
+        await framework.start();
+        for (let i = 0; i < 12; i++) {
+          framework.pushEvent({ type: 'external-message', source: 'test', metadata: {},
+            content: `synthetic ${i}: ` + 'a considered sentence about the work at hand. '.repeat(3) } as any);
+          await framework.runUntilIdle();
+        }
+        const manager = framework.getAgent('worker')!.getContextManager();
+        expect(manager.getPendingWork()?.description).toMatch(/[1-9]\d* chunks? pending/);
+        expect(refusals).toHaveLength(0);
+        await manager.tick().catch(() => {});
+      } else {
+        const via = route === 'membrane' ? (framework as any).membrane : (framework as any)[route]('worker');
+        await via.complete({ messages: [{ participant: 'user', content: [{ type: 'text', text: 'hi' }] }],
+          config: { model: 'claude-opus-5-5', maxTokens: 16 } }).catch(() => {});
+      }
+      expect(refusals.length).toBeGreaterThan(0);
       await h.settle();
       return incidentPost(h).content.split('\n');
-    } finally { await framework.stop(); }
+    } finally {
+      proto.auxiliaryMembraneFor = opensWith;
+      inferenceCallerSource.exports = exportsBefore;
+      await framework?.stop();
+    }
   }
   test.skipIf(!hasInferenceCaller)('with the AF marker, a Context Manager summarizer refusal is named, with its category', async () => {
-    const lines = await refusalThrough('auxiliaryMembraneFor', 'reasoning_extraction');
+    const lines = await refusalThrough('contextManager', 'reasoning_extraction');
     expect(lines).toEqual(expect.arrayContaining(['Summarizer refused.', 'Provider category: `reasoning_extraction`']));
   });
   test.skipIf(hasInferenceCaller)('without the AF marker, a Context Manager refusal stays neutral', async () => {
-    const lines = await refusalThrough('auxiliaryMembraneFor', 'reasoning_extraction');
+    const lines = await refusalThrough('contextManager', 'reasoning_extraction');
+    expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
+    expect(lines.join('\n')).not.toContain('Summarizer');
+  });
+  test('with a stub of the AF marker, a Context Manager summarizer refusal is named', async () => {
+    const lines = await refusalThrough('contextManager', 'reasoning_extraction', true);
+    expect(lines).toEqual(expect.arrayContaining(['Summarizer refused.', 'Provider category: `reasoning_extraction`']));
+  });
+  for (const route of ['judgeMembraneFor', 'membrane'] as const) for (const stub of [false, true]) test(`${stub ? 'with a stub of the AF marker, ' : ''}an unmarked background (${route}) refusal keeps the generic wording`, async () => {
+    const lines = await refusalThrough(route, 'reasoning_extraction', stub);
     expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
     expect(lines.join('\n')).not.toContain('Summarizer');
   });
