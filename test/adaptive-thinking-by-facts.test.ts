@@ -53,6 +53,7 @@ describe('adaptive thinking goes by what the Models API said of the model, and b
     installModelFacts('claude-opus-5-5', { id: 'claude-opus-5-5', readAt: '2026-12-04', thinking: { adaptive: false, enabled: true } });
     const refusal = adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-opus-5-5');
     expect(refusal).toStartWith('[fit] Recipe agent.thinking.type is "adaptive", and Anthropic\'s Models API lists no adaptive thinking type for claude-opus-5-5 (read 2026-12-04)');
+    expect(refusal).toEndWith('so every call would be refused. Set agent.thinking.type to "enabled" with a budgetTokens, or leave agent.thinking out.');
     expect(adaptiveThinkingRefusal(recipe({ enabled: true, budgetTokens: 2048 }), 'claude-opus-5-5')).toBeUndefined();
     expect(adaptiveThinkingRefusal(recipe({ enabled: false, type: 'adaptive' }), 'claude-opus-5-5')).toBeUndefined();
     // The way out is one the facts allow: no "enabled" where the API lists none.
@@ -60,10 +61,17 @@ describe('adaptive thinking goes by what the Models API said of the model, and b
     const neither = adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-opus-5-5')!;
     expect(neither).toContain('lists no "enabled" thinking type for it either');
     expect(neither).not.toContain('Set agent.thinking.type to "enabled"');
+    // With the API saying nothing of "enabled", the way out names neither.
+    installModelFacts('claude-opus-5-5', { id: 'claude-opus-5-5', readAt: '2026-12-04', thinking: { adaptive: false } });
+    const unsaid = adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-opus-5-5')!;
+    expect(unsaid).toEndWith('Leave agent.thinking out, or name a model the API lists adaptive thinking for.');
+    expect(unsaid).not.toContain('"enabled"');
     // Membrane builds nothing from the block on Fable and Mythos, so there is nothing to refuse.
     installModelFacts('claude-fable-5-2', { id: 'claude-fable-5-2', readAt: '2026-12-04', thinking: { adaptive: false } });
     expect(membraneBuildsNoThinkingFrom('claude-fable-5-2')).toBe(true);
     expect(adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-fable-5-2')).toBeUndefined();
+    // As membrane's test, the case of the id doesn't matter.
+    expect(adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-Fable-5-2')).toBeUndefined();
     clearModelFacts();
     // The list alone never refuses a recipe's config: it goes as written.
     expect(adaptiveThinkingRefusal(recipe({ enabled: true, type: 'adaptive' }), 'claude-sonnet-4-5')).toBeUndefined();

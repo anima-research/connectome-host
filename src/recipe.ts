@@ -228,7 +228,7 @@ export function adaptiveThinkingRefusal(recipe: Recipe, model: string): string |
  *  binding control or a display setting. So the block can't be refused on their
  *  account, whatever the facts say of them. */
 export function membraneBuildsNoThinkingFrom(model: string): boolean {
-  return /\b(fable|mythos)\b/.test(model);
+  return /\b(fable|mythos)\b/i.test(model);
 }
 
 export function runningFit(recipe: Recipe, envModel: string | undefined): RecipeFit {
