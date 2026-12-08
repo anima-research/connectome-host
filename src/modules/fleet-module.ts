@@ -76,6 +76,8 @@ export interface FleetModuleConfig {
   autoStart?: AutoStartChild[];
   allowedRecipes?: string[];
   childrenFile?: string;
+  /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window is measured on it. */
+  monotonic?: () => number;
 }
 
 export interface AutoStartChild {
@@ -149,6 +151,7 @@ interface FleetChild {
   autoRestart: boolean;
   bootId?: string;
   killRequested: boolean;
+  /** Monotonic stamps (performance.now()) of the auto-restarts inside the flap window. */
   restartAttempts: number[];
   restartTimer?: ReturnType<typeof setTimeout>;
   killAcks?: number;
@@ -230,7 +233,7 @@ export class FleetModule implements Module {
 
   private ctx: ModuleContext | null = null;
   private children = new Map<string, FleetChild>();
-  private config: Required<Omit<FleetModuleConfig, 'autoStart' | 'allowedRecipes' | 'childrenFile'>>;
+  private config: Required<Omit<FleetModuleConfig, 'autoStart' | 'allowedRecipes' | 'childrenFile' | 'monotonic'>>;
   private readonly childrenFile: string | null;
   private autoStartChildren: AutoStartChild[];
   private stopping = false;
@@ -241,6 +244,7 @@ export class FleetModule implements Module {
   private launchingAutoStart = new Map<string, { recorded: Promise<void>; end: () => void }>();
   private detachMode = false;
   private readonly restartFlapWindowMs = 60_000;
+  private readonly monotonic: () => number;
   private readonly reopenWindowMs = 30_000;
   private readonly connectAnswerMs = CONNECT_ANSWER_MS;
   private readonly restartFlapCap = 3;
@@ -250,6 +254,7 @@ export class FleetModule implements Module {
   private exitHandler: (() => void) | null = null;
 
   constructor(config: FleetModuleConfig = {}) {
+    this.monotonic = config.monotonic ?? (() => performance.now());
     this.config = {
       defaultSubscription: config.defaultSubscription ?? ['*'],
       bufferSize: config.bufferSize ?? 500,
@@ -748,7 +753,10 @@ export class FleetModule implements Module {
 
   private tryAutoRestart(child: FleetChild): void {
     if (this.stopping || child.killRequested || this.children.get(child.name) !== child) return;
-    const now = Date.now();
+    // Attempts are stamped on the monotonic clock: a wall-clock step back
+    // would otherwise keep every earlier attempt "within the window" for as
+    // long as the step, and stop a child that didn't flap.
+    const now = this.monotonic();
     child.restartAttempts = child.restartAttempts.filter((t) => now - t < this.restartFlapWindowMs);
     if (child.restartAttempts.length >= this.restartFlapCap) {
       child.autoRestartStopped =

@@ -68,6 +68,8 @@ export interface UpdateSetup {
   fetchManifest?: typeof fetch;
   installOps?: InstallOps;
   now?: () => Date;
+  /** A clock a wall-clock step can't move, in ms; performance.now() unless set. */
+  monotonic?: () => number;
   log?: (line: string) => void;
   waits?: { restartMs: number; longerMs: number; armedRetryMs?: number };
 }
@@ -167,6 +169,8 @@ export class HostUpdate {
   private timer: ReturnType<typeof setInterval> | null = null;
   private serviceLine = false;
   private armed: ArmedSwitch | null = null;
+  /** The monotonic reading when the armed switch was last tried: a floor under the wall clock's elapsed time. */
+  private lastTryMono: number | null = null;
   private armedDropped: UpdateStatus['armedDropped'] = null;
   private trying = false;
 
@@ -388,7 +392,11 @@ export class HostUpdate {
   armedDue(): boolean {
     if (this.armed === null || this.trying) return false;
     if (this.armed.lastTry === null) return true;
-    return this.now().getTime() - Date.parse(this.armed.lastTry.at) >= (this.need().waits?.armedRetryMs ?? ARMED_RETRY_MS);
+    // Elapsed since the last try is never less than the monotonic clock says:
+    // a wall clock stepped back would otherwise hold the next try for the step.
+    const wall = this.now().getTime() - Date.parse(this.armed.lastTry.at);
+    const mono = this.lastTryMono === null ? Number.NEGATIVE_INFINITY : this.monotonic() - this.lastTryMono;
+    return Math.max(wall, mono) >= (this.need().waits?.armedRetryMs ?? ARMED_RETRY_MS);
   }
 
   async runArmed(stillQuiet: () => boolean): Promise<UpdateAnswer> {
@@ -435,6 +443,7 @@ export class HostUpdate {
 
   private arm(request: Pick<ArmedSwitch, 'to'>, by: string | null, ways: UpdateWays): UpdateAnswer {
     this.armed = { ...request, since: this.now().toISOString(), by, lastTry: null };
+    this.lastTryMono = null;
     this.armedDropped = null;
     return done(`${armedName(this.armed)} is armed. It begins at the host's first quiet moment. ${QUIET_MOMENT} ` +
       `${ASKS_NOBODY} ${UNASKED_CHILD_TURN} ${ARMED_RETRY} The host then stops, and its service starts it again on ` +
@@ -485,6 +494,7 @@ export class HostUpdate {
   private stayArmed(waited: string, hosts: HostQuiet[]): UpdateAnswer {
     const armed = this.armed!;
     armed.lastTry = { at: this.now().toISOString(), waited, hosts };
+    this.lastTryMono = this.monotonic();
     return refused(`${armedName(armed)} stays armed for another quiet moment: ${waited}`, ...heldLines(hosts));
   }
 
@@ -578,6 +588,10 @@ export class HostUpdate {
 
   private now(): Date {
     return this.need().now?.() ?? new Date();
+  }
+
+  private monotonic(): number {
+    return this.need().monotonic?.() ?? performance.now();
   }
 
   private bun(): string {

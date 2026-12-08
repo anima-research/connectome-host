@@ -147,7 +147,7 @@ function residentHost(options: {
   root: string | null; dataDir?: string; supervisedLine?: boolean; holders?: string[]; scripts?: number;
   mode?: 'service' | 'terminal'; versions?: string[]; costs?: Costs; installOps?: InstallOps;
   grants?: { selfRestart?: boolean; selfUpdate?: boolean }; state?: SelfRestartState; fleet?: SwitchFleet;
-  clock?: { now: number }; retryMs?: number; stopping?: () => boolean; noStop?: boolean; registryDown?: boolean;
+  clock?: { now: number }; monotonic?: () => number; retryMs?: number; stopping?: () => boolean; noStop?: boolean; registryDown?: boolean;
   log?: (line: string) => void; installCommand?: string; bunFloor?: string;
 }) {
   const stops: string[] = [];
@@ -169,6 +169,7 @@ function residentHost(options: {
       : registry(options.versions ?? ['0.14.1', '0.15.0'], options.costs, options.bunFloor),
     ...(options.installOps ? { installOps: options.installOps } : {}),
     now: () => new Date(options.clock?.now ?? Date.parse('2026-10-26T20:00:00.000Z')),
+    ...(options.monotonic ? { monotonic: options.monotonic } : {}),
     log: options.log ?? (() => {}),
     waits: { restartMs: 50, longerMs: 70, ...(options.retryMs !== undefined ? { armedRetryMs: options.retryMs } : {}) },
   });
@@ -807,6 +808,21 @@ test('after a try finds a host busy, the next is due only once the retry interva
   clock.now += 999;
   expect(host.update.armedDue()).toBe(false);
   clock.now += 1;
+  expect(host.update.armedDue()).toBe(true);
+});
+
+test('a wall clock stepped back after a busy try holds the next for no longer than the interval, by the monotonic clock', async () => {
+  const { root } = installRunning0141(['0.15.0']);
+  const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
+  let mono = 500_000;
+  const host = residentHost({ root, holders: ['other-agent'], clock, retryMs: 1000, monotonic: () => mono });
+  await host.armed();
+  await host.update.runArmed(alwaysQuiet);
+  expect(host.update.armedDue()).toBe(false);
+  // NTP steps the wall clock back two hours; 999 ms of monotonic time have passed.
+  clock.now -= 2 * 60 * 60_000; mono += 999;
+  expect(host.update.armedDue()).toBe(false);
+  mono += 1;
   expect(host.update.armedDue()).toBe(true);
 });
 

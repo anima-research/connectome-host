@@ -657,16 +657,37 @@ describe('FleetModule lifecycle', () => {
   });
 
   test('expired history starts a new first attempt', async () => {
-    const { fleet, input } = fixture();
+    let mono = 100_000;
+    const { fleet, input } = fixture({}, { monotonic: () => mono });
     const clock = controlRestarts(fleet);
     expect((await internal(fleet).handleLaunch({ ...input, autoRestart: true }, { viaAutoStart: true })).success).toBe(true);
     const child = fleet.getChildren().get('leaf')!;
-    child.restartAttempts.push(Date.now() - 61_000, Date.now() - 60_001, Date.now() - 60_000);
+    child.restartAttempts.push(mono - 61_000, mono - 60_001, mono - 60_000);
     await crash(fleet, child);
     expect(clock.pending).toHaveLength(1);
     expect(clock.pending[0]!.delay).toBeGreaterThanOrEqual(1_000);
     expect(clock.pending[0]!.delay).toBeLessThan(1_250);
     expect(child.restartAttempts).toHaveLength(1);
+  });
+
+  test('the flap window is measured on the monotonic clock: a wall clock stepped back keeps no expired attempt in it', async () => {
+    let mono = 100_000;
+    const { fleet, input } = fixture({}, { monotonic: () => mono });
+    const clock = controlRestarts(fleet);
+    expect((await internal(fleet).handleLaunch({ ...input, autoRestart: true }, { viaAutoStart: true })).success).toBe(true);
+    const child = fleet.getChildren().get('leaf')!;
+    // Two crashes in the hour before: 50 and 30 minutes of uptime ago.
+    child.restartAttempts.push(mono - 50 * 60_000, mono - 30 * 60_000);
+    // The wall clock then steps back two hours; the monotonic clock doesn't move.
+    const realNow = Date.now;
+    Date.now = () => realNow() - 2 * 60 * 60_000;
+    try {
+      await crash(fleet, child);
+    } finally { Date.now = realNow; }
+    // A third crash: the two expired attempts are pruned, so this is a first attempt, not a stop at the cap.
+    expect(child.autoRestartStopped).toBeUndefined();
+    expect(clock.pending).toHaveLength(1);
+    expect(child.restartAttempts).toEqual([mono]);
   });
 
   test('kill after the retry callback starts cancels across recipe-loading await', async () => {
