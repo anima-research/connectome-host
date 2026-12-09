@@ -332,6 +332,7 @@ export function App() {
     const request = status === null ? null : pageRequest(way, status);
     if (isObserver() || request === null) return;
     setMainView('chat');
+    setMobilePane('main');
     wire.send(request);
   };
   const runUpdateWay = (way: UpdateWay): void => {
@@ -520,6 +521,8 @@ export function App() {
   const [sidebarTab, setSidebarTab] = createSignal<SidebarTab>('tree');
   const [mainView, setMainView] = createSignal<'chat' | 'context' | 'dry'>('chat');
   // Phones: the w-96 sidebar crushed the main pane, so below md we show one at a time.
+  // The stream, usage and branches panels cover the screen there instead (max-md:fixed
+  // on their roots), and anything that puts its result in the main pane switches to it.
   const [mobilePane, setMobilePane] = createSignal<'main' | 'side'>('main');
   const [dryContext, setDryContext] = createSignal<DryContextData | null>(null);
 
@@ -1303,7 +1306,7 @@ export function App() {
   };
 
   return (
-    <div class="flex flex-col h-screen">
+    <div class="flex flex-col h-dvh">
       <Header
         welcome={welcome()}
         usage={usage()}
@@ -1392,8 +1395,8 @@ export function App() {
       />
 
       <div class="md:hidden flex border-b border-neutral-800 bg-neutral-900 text-xs font-mono">
-        <button type="button" class={`flex-1 py-2 ${mobilePane() === 'main' ? 'text-neutral-100 border-b-2 border-cyan-600' : 'text-neutral-500'}`} onClick={() => setMobilePane('main')}>Chat / Context</button>
-        <button type="button" class={`flex-1 py-2 ${mobilePane() === 'side' ? 'text-neutral-100 border-b-2 border-cyan-600' : 'text-neutral-500'}`} onClick={() => setMobilePane('side')}>Panels</button>
+        <button type="button" aria-pressed={mobilePane() === 'main'} class={`flex-1 py-2 ${mobilePane() === 'main' ? 'text-neutral-100 border-b-2 border-cyan-600' : 'text-neutral-500'}`} onClick={() => setMobilePane('main')}>Chat / Context</button>
+        <button type="button" aria-pressed={mobilePane() === 'side'} class={`flex-1 py-2 ${mobilePane() === 'side' ? 'text-neutral-100 border-b-2 border-cyan-600' : 'text-neutral-500'}`} onClick={() => setMobilePane('side')}>Panels</button>
       </div>
       <div class="flex flex-1 min-h-0">
         <main class={`flex-1 flex-col min-w-0 md:flex ${mobilePane() === 'main' ? 'flex' : 'hidden'}`}>
@@ -1498,7 +1501,7 @@ export function App() {
             />
             <div class="flex gap-2">
               <textarea
-                class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-sm"
+                class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-base md:text-sm"
                 rows="2"
                 placeholder="Type a message, /help, or @childname"
                 value={draft()}
@@ -1637,7 +1640,7 @@ export function App() {
                   onReset={(keys, persist) =>
                     wire.send({ type: 'settings-reset', scope: panelScope(), ...stampFor(panelScope(), settingsState()?.sessionId), ...(keys ? { keys } : {}), persist })}
                   onCancelTransition={() => wire.send({ type: 'settings-cancel-transition', scope: panelScope(), ...stampFor(panelScope(), settingsState()?.sessionId) })}
-                  onDryContext={(ctx) => { setDryContext(ctx as DryContextData); setMainView('dry'); }}
+                  onDryContext={(ctx) => { setDryContext(ctx as DryContextData); setMainView('dry'); setMobilePane('main'); }}
                 />
               )}
             </Show>
@@ -1918,13 +1921,13 @@ function Header(props: {
   };
 
   return (
-    <div class="border-b border-neutral-800 bg-neutral-950 px-4 py-2 flex items-center gap-3 text-sm">
-      <div class={`w-2 h-2 rounded-full ${statusColor()}`} title={props.status} />
-      <div class="font-semibold text-neutral-200">
+    <div class="border-b border-neutral-800 bg-neutral-950 px-4 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <div class={`w-2 h-2 shrink-0 rounded-full ${statusColor()}`} title={props.status} />
+      <div class="font-semibold text-neutral-200 min-w-0 max-w-[calc(100%-1.25rem)] truncate">
         {props.welcome?.recipe.name ?? 'connectome-host'}
       </div>
       <Show when={props.welcome?.session.name}>
-        <div class="text-neutral-500">
+        <div class="text-neutral-500 min-w-0 truncate">
           · {props.welcome!.session.name}
         </div>
       </Show>
@@ -2487,11 +2490,11 @@ function SidebarTabs(props: {
     { id: 'health', label: 'Health', title: 'Runtime settings, failures, quarantine' },
   ];
   return (
-    <div class="flex border-b border-neutral-800 bg-neutral-900/40 text-[11px]">
+    <div class="flex overflow-x-auto [scrollbar-width:none] border-b border-neutral-800 bg-neutral-900/40 text-[11px]">
       <For each={tabs}>{(t) => (
         <button
           type="button"
-          class={`flex-1 px-2 py-1.5 font-mono ${
+          class={`flex-1 px-1 xl:px-2 py-1.5 font-mono ${
             props.current === t.id
               ? 'text-neutral-100 bg-neutral-900 border-b border-cyan-700'
               : 'text-neutral-500 hover:text-neutral-300 hover:bg-neutral-900/60'
