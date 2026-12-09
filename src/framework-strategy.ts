@@ -14,6 +14,7 @@ import { memoryDefaults } from './memory-defaults.js';
 import { defaultRecentWindowTokens, headWindowTokens } from './recipe-fit.js';
 import { FrontdeskStrategy } from './strategies/frontdesk-strategy.js';
 import { isBuiltinStrategyType, type ExtensionRegistry } from './extensions.js';
+import { applyDreamPlacement, dreamsSettings, keepNonDreams, keepsDreamRowsOut } from './dreams/strategy.js';
 import { PASSTHROUGH_KEYS, validateBuiltinStrategy } from './recipe-strategy.js';
 
 /**
@@ -85,6 +86,7 @@ export function buildFrameworkStrategy(
   if (strategyConfig) validateBuiltinStrategy(strategyConfig as unknown as Record<string, unknown>);
   const strategyType = strategyConfig?.type ?? 'autobiographical';
 
+  const dreams = dreamsSettings(recipe.modules?.dreams);
   if (!isBuiltinStrategyType(strategyType)) {
     const factory = extensions?.strategies.get(strategyType);
     if (!factory) {
@@ -94,11 +96,11 @@ export function buildFrameworkStrategy(
         `Registered custom types: ${known.length ? known.join(', ') : '(none)'}.`,
       );
     }
-    return factory({
+    return applyDreamPlacement(factory({
       config: (strategyConfig ?? {}) as RecipeStrategy & Record<string, unknown>,
       model,
       timeZone,
-    });
+    }), dreams);
   }
   // Validation uses the host's CM, but construction uses AF's re-export.
   // A different copy can accept unknown options while silently ignoring them.
@@ -160,11 +162,17 @@ export function buildFrameworkStrategy(
   // change to that wording reaches every resident's sense of its memory, so it
   // is decided with them, per recipe, not as a host default.
 
-  return strategyType === 'passthrough'
+  // With dreams on, a memory keeps a dream a dream (context-manager's
+  // dreamRecallRule), unless the recipe's strategy says otherwise.
+  if (dreams && autobiographicalOpts.dreamRecallRule === undefined) {
+    autobiographicalOpts.dreamRecallRule = true;
+  }
+
+  return applyDreamPlacement(strategyType === 'passthrough'
     ? new PassthroughStrategy()
     : strategyType === 'frontdesk'
       ? new FrontdeskStrategy(autobiographicalOpts)
-      : new AutobiographicalStrategy(autobiographicalOpts);
+      : new AutobiographicalStrategy(autobiographicalOpts), dreams);
 }
 
 /**
@@ -195,7 +203,9 @@ export function buildConversationsConfig(
 
 /**
  * Map a recipe's `subconscious` block to the framework's SubconsciousConfig
- * (agent-framework#77, #232). The persistent reader passes through verbatim;
+ * (agent-framework#77, #232). The persistent reader passes through verbatim,
+ * with the dreams filter added when `modules.dreams` keeps dreams in a block
+ * (agent-framework's PersistentReaderConfig.viewFilter; a release without it ignores it);
  * the framework owns its defaults. Reader forks get the one field a recipe
  * cannot state: `strategyFactory`, a FRESH instance of the recipe's strategy
  * per fork (the `conversations` pattern), so a fork reuses the resident's
@@ -210,7 +220,15 @@ export function buildSubconsciousConfig(
 ): SubconsciousConfig | undefined {
   const sub = recipe.subconscious;
   if (!sub) return undefined;
-  if (sub.reader !== 'forks') return sub;
+  if (sub.reader !== 'forks') {
+    // The persistent reader's strategy is agent-framework's (a windowed
+    // passthrough): with dreams in a block of their own, the host's filter
+    // goes to it as PersistentReaderConfig.viewFilter, which the framework
+    // sets as that strategy's own viewFilter, as applyDreamPlacement does
+    // for the strategies built here (the forks' below included).
+    const filter = keepsDreamRowsOut(dreamsSettings(recipe.modules?.dreams)) ? keepNonDreams : undefined;
+    return filter ? { ...sub, viewFilter: filter } : sub;
+  }
   return { ...sub, strategyFactory: () => buildFrameworkStrategy(recipe, model, timeZone, extensions) };
 }
 

@@ -9,6 +9,7 @@ import { StreamPanel } from './Stream';
 import { formatStreamEvent, withStreamLines, type StreamLine } from '@conhost/web/stream-lines';
 import { UsagePanel } from './Usage';
 import { LessonsPanel, type LessonRow } from './Lessons';
+import { DreamsFuturePanel } from './DreamsFuture';
 import { McplPanel, type McplServerRow, type McplLiveRow, type ToolClassRow } from './Mcpl';
 import { SettingsPanel, type SettingsState } from './Settings';
 import { DryContext, type DryContextData } from './DryContext';
@@ -619,7 +620,7 @@ export function App() {
     wire.send({ type: 'request-operator-log', limit: 200 });
   };
 
-  type SidebarTab = 'tree' | 'lessons' | 'mcp' | 'files' | 'context' | 'settings' | 'pins' | 'health';
+  type SidebarTab = 'tree' | 'lessons' | 'dreams' | 'mcp' | 'files' | 'context' | 'settings' | 'pins' | 'health';
   const [sidebarTab, setSidebarTab] = createSignal<SidebarTab>('tree');
   const [mainView, setMainView] = createSignal<'chat' | 'context' | 'dry'>('chat');
   const [dryContext, setDryContext] = createSignal<DryContextData | null>(null);
@@ -1784,6 +1785,9 @@ export function App() {
                 onOpenFile={requestFile}
               />
             </Show>
+            <Show when={sidebarTab() === 'dreams' ? panelKey() : null} keyed>
+              {(_shown) => <DreamsFuturePanel scope={panelScope()} />}
+            </Show>
             <Show when={sidebarTab() === 'context'}>
               <ContextPanel scope={panelScope()} refreshKey={windowEpoch()} />
             </Show>
@@ -2586,7 +2590,7 @@ function CommandSuggestions(props: { draft: string; onPick: (cmd: string) => voi
   );
 }
 
-type SidebarTabId = 'tree' | 'lessons' | 'mcp' | 'files' | 'context' | 'settings' | 'pins' | 'health';
+type SidebarTabId = 'tree' | 'lessons' | 'dreams' | 'mcp' | 'files' | 'context' | 'settings' | 'pins' | 'health';
 
 function SidebarTabs(props: {
   current: SidebarTabId;
@@ -2595,6 +2599,7 @@ function SidebarTabs(props: {
   const tabs: Array<{ id: SidebarTabId; label: string; title: string }> = [
     { id: 'tree', label: 'Tree', title: 'Agent + fleet tree' },
     { id: 'lessons', label: 'Lessons', title: 'Lesson library' },
+    { id: 'dreams', label: 'Dreams', title: 'Dreams, forecasts and to-dos' },
     { id: 'mcp', label: 'MCP', title: 'MCPL servers' },
     { id: 'files', label: 'Files', title: 'Workspace mounts + files' },
     { id: 'context', label: 'Context', title: 'Compiled context makeup' },

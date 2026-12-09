@@ -19,6 +19,7 @@ import {
 } from '../tool-lifecycle-config.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from '../recipe-fit.js';
 import { hostUpdate } from '../update/update.js';
+import { injectionLedgerOf, injectionSegments } from './module-injections.js';
 
 export interface PanelAppRef {
   framework: AgentFramework;
@@ -1087,6 +1088,9 @@ function keepsRenderStats(cm: unknown): boolean {
  * run, which leaves the render stats as they were, so `stats` is null
  * until a live compile has run since the strategy loaded its branch, and
  * for good where the strategy keeps none, which `statsKept` tells apart.
+ * `moduleInjections`, beside stats, are the modules' system injections the
+ * latest turn carried (module-injections.ts), each a segment of the makeup
+ * the stats leave out, priced in the stats' units.
  */
 export async function buildContextMakeup(app: PanelAppRef, agentName: string): Promise<Record<string, unknown>> {
   const agent = requireAgent(app, agentName);
@@ -1094,6 +1098,15 @@ export async function buildContextMakeup(app: PanelAppRef, agentName: string): P
   const cm = (agent as unknown as { getContextManager: () => { getRenderStats: () => unknown } }).getContextManager();
   const stats = cm.getRenderStats();
   const statsKept = keepsRenderStats(cm);
+  // The modules' system injections (the dreams block, the future block, …),
+  // which the system prompt carries and the compile's stats don't count:
+  // as the latest turn's gathers gave them, priced at the compile's
+  // calibration. Only beside stats: without a live compile there is no
+  // makeup to add them to.
+  const ledger = injectionLedgerOf(app.framework);
+  const multiplier = (stats as { calibration?: { multiplier?: number } } | null)?.calibration?.multiplier ?? 1;
+  const moduleInjections = stats && ledger ? injectionSegments(ledger.injectionsFor(agentName), multiplier) : [];
+  const segments = { stats, statsKept, moduleInjections };
 
   const xml = app.recipe.agent.formatter === 'anthropic-xml';
   const primaryAgentModel = () => requireAgent(app, resolveAgent(app)).model;
@@ -1120,13 +1133,13 @@ export async function buildContextMakeup(app: PanelAppRef, agentName: string): P
     ?? anthropicCountModel((agent as { model?: string }).model);
   let countSource = 'count_tokens';
   if (!countModel) {
-    return { agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource: 'count_tokens_unsupported_model' };
+    return { agent: agentName, ...segments, exactTotalTokens, lastBilledInputTokens, countModel, countSource: 'count_tokens_unsupported_model' };
   }
   const route = countRoute(app);
   const target = route.base + '/v1/messages/count_tokens';
   const address = urlOf(target);
   if (route.auth === null && address?.hostname.replace(/\.$/, '') === 'api.anthropic.com') {
-    return { agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource: 'count_tokens_no_credential' };
+    return { agent: agentName, ...segments, exactTotalTokens, lastBilledInputTokens, countModel, countSource: 'count_tokens_no_credential' };
   }
   const countHost = address?.host;
   try {
@@ -1154,7 +1167,7 @@ export async function buildContextMakeup(app: PanelAppRef, agentName: string): P
   }
 
   return {
-    agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource,
+    agent: agentName, ...segments, exactTotalTokens, lastBilledInputTokens, countModel, countSource,
     ...(countHost !== undefined ? { countHost } : {}),
   };
 }
@@ -1510,7 +1523,11 @@ export async function buildDebugContext(
 ): Promise<Record<string, unknown>> {
   requireAgent(app, agentName);
   const injections = params.injections === true;
-  const request = await app.framework.previewActivation(agentName, { injections });
+  // A preview's gathers aren't the turn's: the makeup's module segments keep
+  // the latest turn's (module-injections.ts).
+  const ledger = injectionLedgerOf(app.framework);
+  const preview = () => app.framework.previewActivation(agentName, { injections });
+  const request = injections && ledger ? await ledger.whilePreviewing(preview) : await preview();
   // The presentation captured with this request, or null for an agent without one.
   return { agent: agentName, injections, transparent: !injections, request,
     toolPresentation: app.framework.getRequestToolPresentation(request) };

@@ -440,6 +440,26 @@ describe('RetrievalModule observability', () => {
     expect(context?.messageIds).toEqual(Array.from({ length: 10 }, (_, i) => `m${i + 1}`));
   });
 
+  test('leaves out dreams: after a seeding the newest rows are dreams, and the query is the events before them', async () => {
+    const h = harness(['[]'], [lesson('l1', 'memory detail')]);
+    const mod = new RetrievalModule({ membrane: h.membrane });
+    const row = (id: string, text: string, metadata?: Record<string, unknown>) =>
+      ({ id, participant: 'user', content: [{ type: 'text', text }], ...(metadata ? { metadata } : {}) });
+    const events = Array.from({ length: 10 }, (_, i) => row(`m${i + 1}`, `event ${i + 1}.`));
+    const dreams = Array.from({ length: 15 }, (_, i) => row(`d${i + 1}`, `<dream source="seed">secret budget dream ${i + 1}</dream>`, { kind: 'dream', dream: { source: 'seed', sensitivity: 'budget' } }));
+    (mod as unknown as { ctx: unknown }).ctx = {
+      getModule: (name: string) => name === 'lessons' ? { getLessons: () => [lesson('l1', 'memory detail')] } : null,
+      queryMessages: () => ({ messages: [...events, ...dreams], totalCount: 25 }),
+    };
+
+    await mod.gatherContext(TEST_AGENT);
+    expect(h.calls).toHaveLength(1);
+    const sent = JSON.stringify(h.calls[0].messages);
+    expect(sent).not.toContain('secret budget dream');
+    for (let i = 1; i <= 10; i++) expect(sent).toContain(`event ${i}.`);
+    expect(mod.getRetrievalTraces({ includeInputs: true })[0].context?.messageIds).toEqual(events.map((e) => e.id));
+  });
+
   test('a held arrival leaves the window, so the cached retrieval stands', async () => {
     const h = harness(['["memory"]'], [lesson('l1', 'memory detail')]);
     const mod = new RetrievalModule({ membrane: h.membrane });

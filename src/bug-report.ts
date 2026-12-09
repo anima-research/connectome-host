@@ -86,10 +86,10 @@ const MODEL_FAMILY: Record<string, (first: string) => boolean> = {
 const BUILT_IN_MODULES = [
   'subagents', 'lessons', 'retrieval', 'wake', 'workspace', 'instructions', 'activity', 'notices',
   'mcplAdmin', 'history', 'identity', 'fleet', 'webui', 'ttsRelay', 'subscriptionGc', 'channelMode',
-  'selfRestart', 'setup', 'fetch', 'selfUpdate',
+  'selfRestart', 'setup', 'fetch', 'selfUpdate', 'dreams', 'future',
 ];
 const LIVE_MODULE_NAMES = new Set([
-  'about', 'activity', 'api', 'channel-mode', 'discord', 'fetch', 'fleet', 'health', 'history', 'identity', 'instructions',
+  'about', 'activity', 'api', 'channel-mode', 'discord', 'dreams', 'fetch', 'fleet', 'future', 'health', 'history', 'identity', 'instructions',
   'lessons', 'lifecycle', 'mcpl-admin', 'notices', 'observers', 'openai-codex', 'retrieval', 'settings', 'setup',
   'subagent', 'subscription-gc', 'time', 'tts-relay', 'tui', 'webui', 'workspace',
 ]);
@@ -129,8 +129,8 @@ const ERROR_CLASSES = new Set([
 export const HOST_LOG_TAGS = new Set([
   'agent-settings', 'anthropic-credentials', 'autobiographical', 'batch', 'budget-preflight',
   'cache-keepalive', 'channel', 'cm-cache', 'coalescing', 'compression-quarantine', 'context-maintenance',
-  'credential', 'credential-monitor', 'deprecated', 'diagnostics', 'discord', 'discord-awareness', 'echo',
-  'estimator-calibration', 'fit', 'fleet', 'framework', 'gate', 'gate-telemetry', 'heartbeat', 'host', 'host-command',
+  'credential', 'credential-monitor', 'deprecated', 'diagnostics', 'discord', 'discord-awareness', 'dreams', 'echo',
+  'estimator-calibration', 'fit', 'fleet', 'framework', 'future', 'gate', 'gate-telemetry', 'heartbeat', 'host', 'host-command',
   'host-mode', 'host-notice', 'identity', 'image', 'inference-dropped', 'inference-failed',
   'inference-hard-down', 'inference-refusal', 'inference-rewind', 'inference-stale', 'inference-timeout', 'interrupt',
   'kv-continuity-relaxation', 'kv-diag', 'kv-escalation', 'kv-overlap', 'kv-timing', 'kv-unified',

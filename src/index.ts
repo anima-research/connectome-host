@@ -81,6 +81,12 @@ import { askHidden } from './setup/terminal-secret.js';
 import { speakerOf } from './speaker.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { InstructionsModule } from './modules/instructions-module.js';
+import { DreamsModule } from './modules/dreams-module.js';
+import { historyPastHead } from './dreams/history.js';
+import { summaryMemories } from './dreams/memories.js';
+import { DreamAwareHistoryModule } from './modules/dream-aware-history.js';
+import { FutureModule, summaryMark } from './modules/future-module.js';
+import { InjectionLedger, attachInjectionLedger } from './web/module-injections.js';
 import { loadMcplServers, applyAgentOverlay, mergeRecipeServers, composeMcplChildEnv, overlayWarnings, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
 import { toolClassConfig } from './tool-lifecycle-config.js';
 import { batchModeStartNotice, batchTeardownNotice, batchWebUiNotice, batchEchoLine, BATCH_MCPL_LOG_NOTE } from './batch-mode.js';
@@ -311,6 +317,41 @@ async function createFramework(
     moduleInstances.push(lessonsModule);
   }
 
+  // The future block is rebuilt after each generated dream and, once stale,
+  // with compression (future-module.ts): both wired here, late-bound.
+  let futureModule: FutureModule | null = null;
+  let frameworkForFuture: AgentFramework | null = null;
+
+  if (modules.dreams) {
+    // Generated dreams (dreams--dream, the recipe's trigger) are a separate
+    // call on the host's membrane, as retrieval's are, on the agent's model
+    // unless dreaming.model names another.
+    const own = typeof modules.dreams === 'object' ? modules.dreams : {};
+    moduleInstances.push(new DreamsModule({
+      ...own,
+      ...(own.seedFile ? { seedFile: resolve(config.dataDir, own.seedFile) } : {}),
+      complete: (request, options) => membrane.complete(request, options),
+      model,
+      primaryAgent: agentName,
+      timeZone,
+      onDream: () => futureModule?.rebuildAfterDream(),
+      // A seed is placed once the primary's history is past its head
+      // window (src/dreams/history.ts), as its strategy last rendered it.
+      historyPastHead: () => historyPastHead(frameworkForFuture, agentName),
+      // A dream of mode "memory" is dreamt around one of the primary's
+      // compressed memories (its strategy's summaries; src/dreams/memories.ts).
+      memories: () => summaryMemories(frameworkForFuture, agentName),
+    }));
+  }
+
+  if (modules.future) {
+    futureModule = new FutureModule({
+      ...(typeof modules.future === 'object' ? modules.future : {}),
+      compressionMark: () => summaryMark(frameworkForFuture, agentName),
+    });
+    moduleInstances.push(futureModule);
+  }
+
   let fleetModule: FleetModule | null = null;
   if (modules.fleet === true || (modules.fleet && typeof modules.fleet === 'object')) {
     const fleetCfg = modules.fleet === true ? {} : modules.fleet;
@@ -350,7 +391,10 @@ async function createFramework(
   if (modules.history) {
     const sessionId = basename(storePath);
     const historyOpts = historyModuleOptions(modules.history, agentName, sessionId);
-    historyModule = new HistoryModule(historyOpts);
+    // With dreams on, the history tools mark dreams and take a `dreams` filter.
+    historyModule = modules.dreams
+      ? new DreamAwareHistoryModule(historyOpts, { placement: typeof modules.dreams === 'object' ? modules.dreams.placement : undefined })
+      : new HistoryModule(historyOpts);
     assertSemanticSearchRegistered(historyModule, historyOpts.semantic !== undefined);
     moduleInstances.push(historyModule);
   }
@@ -513,6 +557,11 @@ async function createFramework(
     moduleInstances.push(instance);
   }
 
+  // What each module's gatherContext gives each agent at a turn, for the
+  // Context page's makeup (module-injections.ts).
+  const injectionLedger = new InjectionLedger();
+  for (const instance of moduleInstances) injectionLedger.wrap(instance as never);
+
   const recipeServers = recipe.mcpServers ?? {};
   const fileServers = loadMcplServers(DEFAULT_CONFIG_PATH);
 
@@ -586,6 +635,9 @@ agents: [agentConfig],
   });
 
   try {
+    frameworkForFuture = framework;
+    attachInjectionLedger(framework, injectionLedger);
+
     // An agent-framework without the heartbeat ignores modules.heartbeat: the
     // agent then has no heartbeat or reminders at all, which is said here.
     if (heartbeatOptions && !framework.getAllTools().some((tool) => tool.name.startsWith('heartbeat--'))) {

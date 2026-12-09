@@ -1,20 +1,14 @@
 import { createEffect, createSignal, on, onCleanup, onMount, For, Show } from 'solid-js';
 import { contextPageView, countedBy } from './composition-text';
 import { LatestRead, READ_TIMEOUT_MS, readFigure } from './latest-read';
+import { makeupRows, type MakeupStats as Stats, type ModuleInjectionSegment } from './makeup-rows';
 
-interface Seg { messages: number; tokens: number }
-interface Stats {
-  head: Seg;
-  tail: Seg;
-  middleRaw: Seg;
-  summaries: { l1: { count: number; tokens: number }; l2: { count: number; tokens: number }; l3: { count: number; tokens: number } };
-  pending: { chunks: number; merges: number };
-  total: Seg;
-}
 interface Makeup {
   agent: string;
   stats: Stats | null;
   statsKept?: boolean;
+  /** The modules' system injections the latest turn carried (absent from an older host). */
+  moduleInjections?: ModuleInjectionSegment[];
   exactTotalTokens: number | null;
   countModel: string;
   countSource: string;
@@ -67,22 +61,9 @@ interface Coverage {
   };
 }
 
-type Row = { key: string; label: string; messages: number; tokens: number; color: string };
-
 const fmt = (n: number) => n.toLocaleString();
 const levelColors = ['#52525b', '#06b6d4', '#10b981', '#f59e0b', '#f43f5e', '#a78bfa', '#60a5fa'];
 const levelColor = (level: number) => levelColors[Math.min(level, levelColors.length - 1)];
-
-function rowsOf(s: Stats): Row[] {
-  return [
-    { key: 'head', label: 'Head (oldest, verbatim)', messages: s.head.messages, tokens: s.head.tokens, color: '#64748b' },
-    { key: 'l1', label: 'Summaries · L1', messages: s.summaries.l1.count, tokens: s.summaries.l1.tokens, color: '#06b6d4' },
-    { key: 'l2', label: 'Summaries · L2', messages: s.summaries.l2.count, tokens: s.summaries.l2.tokens, color: '#3b82f6' },
-    { key: 'l3', label: 'Summaries · L3', messages: s.summaries.l3.count, tokens: s.summaries.l3.tokens, color: '#6366f1' },
-    { key: 'middleRaw', label: 'Middle (raw, verbatim)', messages: s.middleRaw.messages, tokens: s.middleRaw.tokens, color: '#f59e0b' },
-    { key: 'tail', label: 'Recent tail (verbatim)', messages: s.tail.messages, tokens: s.tail.tokens, color: '#10b981' },
-  ].filter((r) => r.tokens > 0 || r.messages > 0);
-}
 
 export function ContextPanel(props: {
   scope?: string;
@@ -189,11 +170,13 @@ export function ContextPanel(props: {
     const composition = view()?.composition;
     return composition && 'line' in composition ? composition.line : undefined;
   };
-  const estTotal = () => compositionStats()?.total.tokens ?? 0;
-  const rows = () => {
+  const makeup = () => {
     const s = compositionStats();
-    return s ? rowsOf(s) : [];
+    return s ? makeupRows(s, data()?.moduleInjections ?? []) : null;
   };
+  const estTotal = () => makeup()?.totalTokens ?? 0;
+  const rows = () => makeup()?.rows ?? [];
+  const hasInjections = () => rows().some((r) => r.messages === null);
 
   return (
     <div class="p-2 text-[11px] font-mono text-neutral-300 space-y-3">
@@ -352,6 +335,9 @@ export function ContextPanel(props: {
       <Show when={compositionStats()}>
         <div class="text-neutral-500">
           last live compile: {fmt(compositionStats()!.total.messages)} msgs · est {fmt(estTotal())} tokens
+          <Show when={hasInjections()}>
+            {' '}(of which {fmt(estTotal() - compositionStats()!.total.tokens)} module injections)
+          </Show>
         </div>
 
         <div class="flex h-4 w-full overflow-hidden rounded border border-neutral-800">
@@ -359,7 +345,7 @@ export function ContextPanel(props: {
             {(r) => (
               <div
                 style={{ width: `${(r.tokens / Math.max(1, estTotal())) * 100}%`, background: r.color }}
-                title={`${r.label}: ${fmt(r.tokens)} tok`}
+                title={`${r.label}: ${fmt(r.tokens)} tok${r.title ? ` · ${r.title}` : ''}`}
               />
             )}
           </For>
@@ -377,14 +363,14 @@ export function ContextPanel(props: {
           <tbody>
             <For each={rows()}>
               {(r) => (
-                <tr class="border-t border-neutral-900">
+                <tr class="border-t border-neutral-900" title={r.title}>
                   <td class="py-1">
                     <span class="inline-block w-2 h-2 mr-2 rounded-sm align-middle" style={{ background: r.color }} />
                     {r.label}
                   </td>
-                  <td class="text-right text-neutral-400">{fmt(r.messages)}</td>
+                  <td class="text-right text-neutral-400">{r.messages === null ? '—' : fmt(r.messages)}</td>
                   <td class="text-right text-neutral-200">{fmt(r.tokens)}</td>
-                  <td class="text-right text-neutral-500">{((r.tokens / Math.max(1, estTotal())) * 100).toFixed(1)}%</td>
+                  <td class="text-right text-neutral-500">{r.percent.toFixed(1)}%</td>
                 </tr>
               )}
             </For>
@@ -396,6 +382,9 @@ export function ContextPanel(props: {
             pending compression: {compositionStats()!.pending.chunks} chunk(s), {compositionStats()!.pending.merges} merge(s)
           </div>
           <div>per-segment tokens are strategy estimates</div>
+          <Show when={hasInjections()}>
+            <div>module injections: as the latest turn gathered them (in the system prompt, outside the strategy's stats), estimated the same way</div>
+          </Show>
         </div>
       </Show>
     </div>

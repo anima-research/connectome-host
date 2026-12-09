@@ -41,7 +41,7 @@ const heldToTheirPackages: [
   Holds<RecipeReplyJudge, ReplyJudgeOptions>,
   Holds<RecipeHeartbeat, ObjectArm<HeartbeatOptions>>,
   Holds<RecipeCodeExecution, CodeExecutionConfig>,
-  Holds<RecipePersistentReader, PersistentReaderConfig, never, 'foreignRounds' | 'physicalWindowTokens' | 'thinkingBinding'>,
+  Holds<RecipePersistentReader, PersistentReaderConfig, never, 'foreignRounds' | 'physicalWindowTokens' | 'thinkingBinding' | 'viewFilter'>,
   Holds<RecipeForkReader, ForkReaderConfig, never, 'framing' | 'strategyFactory' | 'physicalWindowTokens' | 'thinkingBinding'>,
   Holds<RecipeSpeech, NonNullable<FrameworkConfig['speech']>>,
   Holds<RecipeTuneOut, NonNullable<FrameworkConfig['tuneOut']>, 'enabled'>,
