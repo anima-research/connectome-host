@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { JsStore } from '@animalabs/chronicle';
 import { PRIVATE_DIR_MODE } from './update/data-swap.js';
 import { StartRefusal } from './update/host.js';
+import { tornStoreReason } from './store-integrity.js';
 
 export interface SessionMeta {
   id: string;
@@ -38,7 +39,10 @@ export type StoreLook =
   | { kind: 'legacy' };
 
 export function noStoreRefusal(dir: string, look: StoreLook): string | null {
-  if (!isThere(dir) || existsSync(join(dir, 'MANIFEST'))) return null;
+  if (!isThere(dir)) return null;
+  const torn = tornStoreReason(dir);
+  if (torn !== null) return noStoreWords(dir, look, torn);
+  if (existsSync(join(dir, 'MANIFEST'))) return null;
   let store: JsStore;
   try {
     store = JsStore.open({ path: dir });
@@ -96,12 +100,32 @@ export class SessionManager {
       return { version: 1, activeSessionId: '', sessions: {} };
     }
     const raw = readFileSync(this.indexPath, 'utf-8');
-    return JSON.parse(raw) as SessionIndex;
+    try {
+      return JSON.parse(raw) as SessionIndex;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to parse session index ${this.indexPath}: ${detail}`, { cause: error });
+    }
   }
 
   save(index: SessionIndex): void {
     mkdirSync(this.dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-    writeFileSync(this.indexPath, JSON.stringify(index, null, 2) + '\n');
+    const tmpPath = join(
+      this.dataDir,
+      `.sessions.json.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+    );
+    const payload = JSON.stringify(index, null, 2) + '\n';
+    try {
+      writeFileSync(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+      renameSync(tmpPath, this.indexPath);
+    } catch (error) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // best-effort cleanup
+      }
+      throw error;
+    }
   }
 
   private generateId(): string {

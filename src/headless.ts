@@ -29,6 +29,7 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, type WriteStream } from 'node:fs';
 import { sessionMarker } from './session-marker.js';
+import { guardLogStream } from './log-stream-guard.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
@@ -76,7 +77,7 @@ let activeLog: WriteStream | null = null;
  *  headless.log is open wait for this first. */
 export function endHeadlessLog(): Promise<void> {
   const stream = activeLog;
-  if (!stream) return Promise.resolve();
+  if (!stream || stream.destroyed || stream.errored) return Promise.resolve();
   return new Promise((done) => {
     const limit = setTimeout(() => {
       // This reaches the process's own stderr: under Bun console.error
@@ -106,21 +107,22 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // Match the real process.stdout.write overload signature so libraries
   // passing (chunk, cb) or (chunk, encoding, cb) for backpressure /
   // flush confirmation don't have their callbacks silently swallowed.
-  const logStream: WriteStream = createWriteStream(logPath, { flags: 'a' });
-  activeLog = logStream;
-  logStream.write(`\n${sessionMarker(new Date())}\n`);
-  type StdWrite = typeof process.stdout.write;
-  // Once endHeadlessLog has ended the stream, such a line goes to the
-  // process's own stderr instead, whichever stream it was written to:
-  // writing it to the ended stream would make the stream error, drop the
-  // lines still pending and, with nothing listening, end the process.
   const toStderr = process.stderr.write.bind(process.stderr) as (...args: unknown[]) => boolean;
+  const logStream: WriteStream = createWriteStream(logPath, { flags: 'a' });
+  const logGuard = guardLogStream(logStream, 'headless.log', (line) => { toStderr(line); });
+  activeLog = logStream;
+  if (logGuard.isWritable()) logStream.write(`\n${sessionMarker(new Date())}\n`);
+  type StdWrite = typeof process.stdout.write;
+  // Once endHeadlessLog has ended the stream or the log stream errored (e.g.
+  // ENOSPC), such a line goes to the process's own stderr instead, whichever
+  // stream it was written to: writing it to an ended or errored stream would
+  // emit unhandled stream errors or drop pending lines.
   const writeLog = (
     chunk: string | Uint8Array,
     encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
     cb?: (err?: Error | null) => void,
   ): boolean => {
-    if (logStream.writableEnded) return toStderr(chunk, encodingOrCb, cb);
+    if (!logGuard.isWritable()) return toStderr(chunk, encodingOrCb, cb);
     return typeof encodingOrCb === 'function'
       ? logStream.write(chunk, encodingOrCb)
       : logStream.write(chunk, encodingOrCb as BufferEncoding, cb);
