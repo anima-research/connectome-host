@@ -4,15 +4,13 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ModuleContext, ToolCall, ToolResult, TraceEvent, ToolDefinition } from '@animalabs/agent-framework';
 import { AgentFramework, type Module } from '@animalabs/agent-framework';
-import * as agentFrameworkExports from '@animalabs/agent-framework';
 import { Membrane, MockAdapter } from '@animalabs/membrane';
 import { AutobiographicalStrategy } from '@animalabs/context-manager';
 import { homeBindingKey, type NoticeHomeConfig } from '../src/notice-home-config.js';
 import { NoticesModule } from '../src/modules/notices-module.js';
-import { LoggingAnthropicAdapter, createOffPathRefusalCallback, inferenceCallerSource } from '../src/logging-adapter.js';
+import { LoggingAnthropicAdapter, createOffPathRefusalCallback } from '../src/logging-adapter.js';
 import { switchSessionSteps } from '../src/session-switch.js';
 import { stopForSessionSwitch } from '../src/session-switch-stop.js';
 import { validateRecipe } from '../src/recipe.js';
@@ -38,7 +36,9 @@ afterEach(async () => {
 });
 async function scratch() { const d = await mkdtemp(join(tmpdir(), 'host-notice-home-')); dirs.push(d); return d; }
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
-const keyFor = (kind: string, subject = 'worker') => digest(JSON.stringify([kind, subject]));
+const keyFor = (kind: string, subject: unknown = 'worker') => digest(JSON.stringify([kind, subject]));
+/** The process-wide off-path refusal's sentinel subject, keyed apart from every agent name. */
+const HOST_OFFPATH = ['host-offpath'];
 const delivered = (calls: ToolCall[], record: { id: string }) => calls.some(c => c.id === `notice-home-${record.id}`);
 const observed = (j: any, timestamp: number) => j.records.find((r: any) => r.phase !== 'status' && r.source.timestamp === timestamp);
 
@@ -461,9 +461,7 @@ function refusingFramework(category: string) {
   return { adapter, membrane: new Membrane(adapter) };
 }
 
-const hasInferenceCaller = typeof (agentFrameworkExports as Record<string, unknown>).getInferenceCaller === 'function';
-
-test('an AF without getInferenceCaller leaves an off-path refusal unattributed', async () => {
+test('the adapter names no caller for an off-path refusal', async () => {
   const { adapter, membrane } = refusingFramework('cyber');
   const fired: unknown[] = [];
   adapter.onRefusal = (info) => fired.push(info);
@@ -473,39 +471,8 @@ test('an AF without getInferenceCaller leaves an off-path refusal unattributed',
   expect(fired[0]).not.toHaveProperty('caller');
 });
 
-// AF's proposed getInferenceCaller(request) reads a marker on the request copy
-// a Context Manager's own complete() passes to the adapter; with no argument it
-// returns undefined. A stub of that export, swapped in for these tests only.
-const SUMMARIZER_MARK = Symbol('stub summarizer marker');
-const stubAf = { getInferenceCaller: (request?: Record<symbol, unknown>) =>
-  request?.[SUMMARIZER_MARK] === true ? 'summarizer' : undefined };
-
-test.each([
-  [true, 'Summarizer refused.'],
-  [false, 'Background model request refused.'],
-] as const)('with a getInferenceCaller(request) export, a marked request (%p) reads %p', async (marked, heading) => {
-  const h = await harness();
-  const { adapter } = refusingFramework('reasoning_extraction');
-  adapter.onRefusal = createOffPathRefusalCallback(() => ({
-    notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
-  }));
-  const request: Record<string | symbol, unknown> = { model: 'claude-opus-5-5', maxTokens: 16,
-    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] };
-  if (marked) request[SUMMARIZER_MARK] = true;
-  const before = inferenceCallerSource.exports;
-  inferenceCallerSource.exports = stubAf;
-  try {
-    expect(stubAf.getInferenceCaller()).toBeUndefined();
-    await adapter.complete(request as never).catch(() => {});
-  } finally { inferenceCallerSource.exports = before; }
-  await h.settle();
-  const lines = incidentPost(h).content.split('\n');
-  expect(lines).toEqual(expect.arrayContaining([heading, 'Provider category: `reasoning_extraction`']));
-  if (!marked) expect(lines.join('\n')).not.toContain('Summarizer');
-});
-
-// Runs against the installed AF. A released AF without getInferenceCaller must
-// word every background refusal neutrally, the summarizer's included.
+// Runs against the installed AF. The adapter cannot tell who made a call, so
+// every background refusal is worded neutrally, the summarizer's included.
 describe('AF background refusals through the shared adapter into Home', () => {
   // Stores each external message for worker without asking for a turn.
   const quietInbox = { name: 'inbox', async start() {}, async stop() {}, getTools: () => [],
@@ -518,37 +485,11 @@ describe('AF background refusals through the shared adapter into Home', () => {
    * closes chunks of stored messages and, on its tick, compresses one through
    * the membrane AF opened it with. The other routes call a framework membrane
    * directly, as other background work does.
-   *
-   * `stubMarker` stands in for AF's proposed getInferenceCaller until AF ships
-   * it: the membrane AF opens each Context Manager with is wrapped, and while a
-   * call the Context Manager made is out, the request the adapter's complete()
-   * receives is marked, as AF's proposal marks it. The stub export reads that
-   * mark from the request the adapter hands it.
    */
-  async function refusalThrough(route: 'contextManager' | 'judgeMembraneFor' | 'membrane', category: string, stubMarker = false) {
+  async function refusalThrough(route: 'contextManager' | 'judgeMembraneFor' | 'membrane', category: string) {
     const h = await harness();
     const dir = await scratch();
     const { adapter, membrane } = refusingFramework(category);
-    const proto = AgentFramework.prototype as unknown as { auxiliaryMembraneFor(name: string): Membrane };
-    const opensWith = proto.auxiliaryMembraneFor;
-    const exportsBefore = inferenceCallerSource.exports;
-    if (stubMarker) {
-      const inContextManagerCall = new AsyncLocalStorage<true>();
-      const marked = new WeakSet<object>();
-      // AF 0.36 opens each resident's Context Manager with auxiliaryMembraneFor(name).
-      proto.auxiliaryMembraneFor = function (name) {
-        const inner = opensWith.call(this, name);
-        return new Proxy(inner, { get: (target, prop) => prop === 'complete'
-          ? (...args: Parameters<Membrane['complete']>) => inContextManagerCall.run(true, () => target.complete(...args))
-          : Reflect.get(target, prop) });
-      };
-      const send = adapter.complete.bind(adapter);
-      adapter.complete = async (request, options) => {
-        if (inContextManagerCall.getStore()) marked.add(request);
-        try { return await send(request, options); } finally { marked.delete(request); }
-      };
-      inferenceCallerSource.exports = { getInferenceCaller: (request: object) => marked.has(request) ? 'summarizer' : undefined };
-    }
     let framework: AgentFramework | undefined;
     try {
       framework = await AgentFramework.create({ storePath: join(dir, 'store'), membrane,
@@ -556,9 +497,6 @@ describe('AF background refusals through the shared adapter into Home', () => {
           ...(route === 'contextManager' ? { strategy: new AutobiographicalStrategy({ compressionModel: 'claude-opus-5-5',
             targetChunkTokens: 100, headWindowTokens: 0, recentWindowTokens: 0, l1HoldbackChunks: 0 }) } : {}) }],
         modules: route === 'contextManager' ? [quietInbox] : [] });
-      // Only the membrane the Context Manager was opened with is wrapped, as in
-      // AF's proposal; a later auxiliaryMembraneFor() call gets AF's own.
-      proto.auxiliaryMembraneFor = opensWith;
       const refusals: unknown[] = [];
       const alert = createOffPathRefusalCallback(() => ({
         notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
@@ -584,53 +522,34 @@ describe('AF background refusals through the shared adapter into Home', () => {
       await h.settle();
       return incidentPost(h).content.split('\n');
     } finally {
-      proto.auxiliaryMembraneFor = opensWith;
-      inferenceCallerSource.exports = exportsBefore;
       await framework?.stop();
     }
   }
-  test.skipIf(!hasInferenceCaller)('with the AF marker, a Context Manager summarizer refusal is named, with its category', async () => {
-    const lines = await refusalThrough('contextManager', 'reasoning_extraction');
-    expect(lines).toEqual(expect.arrayContaining(['Summarizer refused.', 'Provider category: `reasoning_extraction`']));
-  });
-  test.skipIf(hasInferenceCaller)('without the AF marker, a Context Manager refusal stays neutral', async () => {
-    const lines = await refusalThrough('contextManager', 'reasoning_extraction');
-    expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
-    expect(lines.join('\n')).not.toContain('Summarizer');
-  });
-  test('with a stub of the AF marker, a Context Manager summarizer refusal is named', async () => {
-    const lines = await refusalThrough('contextManager', 'reasoning_extraction', true);
-    expect(lines).toEqual(expect.arrayContaining(['Summarizer refused.', 'Provider category: `reasoning_extraction`']));
-  });
-  for (const route of ['judgeMembraneFor', 'membrane'] as const) for (const stub of [false, true]) test(`${stub ? 'with a stub of the AF marker, ' : ''}an unmarked background (${route}) refusal keeps the generic wording`, async () => {
-    const lines = await refusalThrough(route, 'reasoning_extraction', stub);
-    expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
-    expect(lines.join('\n')).not.toContain('Summarizer');
-  });
-  for (const route of ['judgeMembraneFor', 'membrane'] as const) test(`an unmarked background (${route}) refusal keeps the generic wording`, async () => {
+  for (const route of ['contextManager', 'judgeMembraneFor', 'membrane'] as const) test(`a background (${route}) refusal keeps the generic wording`, async () => {
     const lines = await refusalThrough(route, 'reasoning_extraction');
     expect(lines).toEqual(expect.arrayContaining(['Background model request refused.', 'Provider category: `reasoning_extraction`']));
     expect(lines.join('\n')).not.toContain('Summarizer');
   });
+  // Every main turn refuses, with this provider category (none if undefined).
+  class RefusingAdapter extends MockAdapter {
+    constructor(private category: string | undefined) { super(); }
+    private refusal(request: any) {
+      return { content: [], stopReason: 'refusal', usage: { inputTokens: 10, outputTokens: 0 }, model: request.model,
+        rawRequest: request, raw: { stop_reason: 'refusal', ...(this.category === undefined ? {} : { stop_details: { category: this.category } }) } };
+    }
+    override async complete(request: any) { return this.refusal(request) as any; }
+    override async stream(request: any) { return this.refusal(request) as any; }
+  }
+  // Turns each external message into a user message and a main turn.
+  const inbox = { name: 'inbox', async start() {}, async stop() {}, getTools: () => [],
+    handleToolCall: async () => ({ success: false, isError: true, error: 'no tools' }),
+    onProcess: async (event: any) => event.type !== 'external-message' ? {}
+      : { addMessages: [{ participant: 'user', content: [{ type: 'text' as const, text: String(event.content) }] }], requestInference: true },
+  } as unknown as Module;
   // Real main turns on the installed AF. AF 0.36.0 substitutes 'unknown' for a
   // missing category before it alerts, so Home cannot tell the two apart and
   // must not claim more than it knows for either.
-  test("a main-turn refusal with no category or a literal 'unknown' says the value may mean none was supplied", async () => {
-    class RefusingAdapter extends MockAdapter {
-      constructor(private category: string | undefined) { super(); }
-      private refusal(request: any) {
-        return { content: [], stopReason: 'refusal', usage: { inputTokens: 10, outputTokens: 0 }, model: request.model,
-          rawRequest: request, raw: { stop_reason: 'refusal', ...(this.category === undefined ? {} : { stop_details: { category: this.category } }) } };
-      }
-      override async complete(request: any) { return this.refusal(request) as any; }
-      override async stream(request: any) { return this.refusal(request) as any; }
-    }
-    // Turns each external message into a user message and a main turn.
-    const inbox = { name: 'inbox', async start() {}, async stop() {}, getTools: () => [],
-      handleToolCall: async () => ({ success: false, isError: true, error: 'no tools' }),
-      onProcess: async (event: any) => event.type !== 'external-message' ? {}
-        : { addMessages: [{ participant: 'user', content: [{ type: 'text' as const, text: String(event.content) }] }], requestInference: true },
-    } as unknown as Module;
+  test("a main-turn refusal with no category or a literal 'unknown' says older AF releases also send it for none", async () => {
     const rendered: string[][] = [];
     for (const category of [undefined, 'unknown']) {
       const h = await harness();
@@ -659,9 +578,49 @@ describe('AF background refusals through the shared adapter into Home', () => {
       } finally { await framework.stop(); }
     }
     for (const lines of rendered) {
-      expect(lines).toContain('Provider category: `unknown` (may also mean none was supplied)');
+      expect(lines).toContain('Provider category: `unknown` (older Agent Framework releases also send this when none was supplied)');
       expect(lines).not.toContain('Provider category: `unknown`');
     }
+  }, 20_000);
+  // R6-1: AF runs completeTurn (inference:completed) before it checks the
+  // refusal stop reason, so a refused main turn still reports completion.
+  // Neither that completion nor the turn end may close an open off-path refusal.
+  test('R6-1: a refused main turn (completed, then the refusal alert) leaves an open off-path refusal open', async () => {
+    const h = await harness();
+    const notify = createOffPathRefusalCallback(() => ({
+      notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
+    }));
+    notify({ kind: 'complete', category: 'cyber', model: 'm', messages: 3, inputTokens: 1000 });
+    await h.settle();
+    const [offPath] = (await journal(h.dir)).active;
+    expect(offPath).toMatchObject({ kind: 'refusal-offpath', key: keyFor('refusal-offpath', HOST_OFFPATH) });
+    const dir = await scratch();
+    const framework = await AgentFramework.create({ storePath: join(dir, 'store'),
+      membrane: new Membrane(new RefusingAdapter('cyber')),
+      agents: [{ name: 'worker', model: 'mock', systemPrompt: 'synthetic only', maxTokens: 64, allowedTools: [] }], modules: [inbox] });
+    const order: string[] = [];
+    framework.onTrace((event: any) => {
+      const turn = event.type === 'inference:completed' || event.type === 'inference:turn_ended';
+      if (!turn && !(event.type === 'ops:alert' && event.kind === 'refusal')) return;
+      order.push(turn ? event.type : 'ops:alert refusal');
+      h.emit({ type: event.type, kind: event.kind, message: event.message, agentName: event.agentName, data: event.data, timestamp: h.tick() });
+    });
+    try {
+      await framework.start();
+      // Each turn refuses; AF alerts once its refusal streak reaches two.
+      for (let i = 0; i < 4 && !order.includes('ops:alert refusal'); i++) {
+        framework.pushEvent({ type: 'external-message', source: 'test', content: `synthetic ${i}`, metadata: {} } as any);
+        await framework.runUntilIdle();
+      }
+    } finally { await framework.stop(); }
+    // The refused turns did report completion, before the refusal alert.
+    expect(order.indexOf('inference:completed')).toBeGreaterThan(-1);
+    expect(order.indexOf('inference:completed')).toBeLessThan(order.indexOf('ops:alert refusal'));
+    await h.settle();
+    const j = await journal(h.dir);
+    expect(j.active.map((a: any) => [a.kind, a.subject])).toEqual([['refusal-offpath', 'host'], ['refusal', 'worker']]);
+    expect(j.active[0].id).toBe(offPath.id);
+    expect(j.records.some((r: any) => r.phase === 'recovery-observed')).toBe(false);
   }, 20_000);
 });
 
@@ -673,7 +632,7 @@ test.each([
   ['refusal-offpath', 'Background model request refused.', { category: 'x'.repeat(65) }, 'Provider category was invalid or too long.'],
   ['refusal', null, { category: 'reasoning_extraction' }, 'Provider category: `reasoning_extraction`'],
   ['refusal', null, {}, 'No provider category supplied.'],
-  ['refusal', null, { category: 'unknown' }, 'Provider category: `unknown` (may also mean none was supplied)'],
+  ['refusal', null, { category: 'unknown' }, 'Provider category: `unknown` (older Agent Framework releases also send this when none was supplied)'],
   ['refusal-offpath', 'Background model request refused.', { category: 'unknown' }, 'Provider category: `unknown`'],
   ['refusal', null, { category: 'example.com' }, 'Provider category: `example.com`'],
   ['refusal', null, { caller: 'summarizer' }, 'No provider category supplied.'],
@@ -1264,7 +1223,7 @@ test('fix1 F3/F4: exact AF refusal streak order never clears; successful endTurn
   expect(j.records.find((r: any) => r.kind === 'refusal' && r.phase === 'recovery-observed').source.type).toBe('inference:turn_ended');
 });
 
-test('review6 1: a later successful turn closes the subject\'s auxiliary refusal and maintenance incidents', async () => {
+test('review6 1: a later successful turn closes the subject\'s maintenance incident, not the host off-path refusal (R6-1)', async () => {
   const h = await harness();
   h.alert('context-maintenance-failed', 'strategy init failed', 120, { data: { scope: 'agent', pending: 'compression' } });
   // The shared adapter's off-path alert names `host`, not the agent (offPathRefusalAlert).
@@ -1278,27 +1237,79 @@ test('review6 1: a later successful turn closes the subject\'s auxiliary refusal
   expect(j.records.filter((r: any) => r.phase === 'recovery-observed')
     .map((r: any) => [r.kind, r.incidentId, r.source.type, r.outcome.state])).toEqual([
     ['context-maintenance-failed', observed(before, 120).incidentId, 'inference:completed', 'sent'],
-    ['refusal-offpath', observed(before, 121).incidentId, 'inference:completed', 'sent'],
   ]);
-  expect(j.active.map((a: any) => [a.kind, a.subject])).toEqual([['context-maintenance-failed', 'framework']]);
+  expect(j.active.map((a: any) => [a.kind, a.subject])).toEqual([['refusal-offpath', 'host'], ['context-maintenance-failed', 'framework']]);
   expect(j.records.at(-1)).toMatchObject({ phase: 'status',
-    tracking: { activeIncidents: [{ id: observed(before, 122).incidentId }] }, outcome: { state: 'sent' } });
+    tracking: { activeIncidents: [{ id: observed(before, 121).incidentId }, { id: observed(before, 122).incidentId }] },
+    outcome: { state: 'sent' } });
 });
 
-test('an off-path refusal raised through the shared adapter (subject host) is closed by an agent\'s later turn', async () => {
+test('R6-1: no turn closes the off-path refusal raised through the shared adapter; repeats count on one incident', async () => {
   const h = await harness();
   const notify = createOffPathRefusalCallback(() => ({
     notifyOpsAlert: (kind, agentName, message, data) => h.alert(kind, message, h.tick(), { agentName, data }),
   }));
-  notify({ kind: 'complete', category: 'cyber', model: 'm', messages: 3, inputTokens: 1000 });
   await h.settle();
-  const opened = (await journal(h.dir)).active;
-  expect(opened.map((a: any) => [a.kind, a.key])).toEqual([['refusal-offpath', keyFor('refusal-offpath', 'host')]]);
-  h.trace('inference:completed'); await h.settle(); // agentName 'worker'
+  const startup = h.calls.length;
+  // A summarizer that keeps refusing, with turns in between, by any agent.
+  for (const agentName of ['worker', 'child', 'host']) {
+    notify({ kind: 'complete', category: 'cyber', model: 'm', messages: 3, inputTokens: 1000 });
+    h.emit({ type: 'inference:completed', agentName, timestamp: h.tick() });
+    h.emit({ type: 'inference:turn_ended', agentName, timestamp: h.tick() });
+    await h.settle();
+  }
+  const j = await journal(h.dir);
+  expect(j.active.map((a: any) => [a.kind, a.key, a.subject])).toEqual([['refusal-offpath', keyFor('refusal-offpath', HOST_OFFPATH), 'host']]);
+  const incidents = j.records.filter((r: any) => r.kind === 'refusal-offpath');
+  expect(incidents.map((r: any) => [r.phase, r.incidentId, r.count])).toEqual([['incident', j.active[0].id, 3]]);
+  expect(j.records.some((r: any) => r.phase === 'recovery-observed')).toBe(false);
+  // One incident post and one status, then nothing: no recovery post, no reopening.
+  const posts = h.calls.slice(startup).map(c => (c.input as any).content as string);
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toContain('incident: refusal-offpath; subject=host');
+  expect(posts[1]).toContain(`${j.active[0].id} refusal-offpath subject=host`);
+});
+
+test('R6-1: an explicit refusal-offpath-clear for host still closes the off-path refusal', async () => {
+  const h = await harness();
+  h.alert('refusal-offpath', 'background refused', 130, { agentName: 'host' }); await h.settle();
+  h.alert('refusal-offpath-clear', 'background ok', 131, { agentName: 'host' }); await h.settle();
   const j = await journal(h.dir);
   expect(j.active).toEqual([]);
-  expect(j.records.filter((r: any) => r.phase === 'recovery-observed').map((r: any) => [r.kind, r.incidentId, r.outcome.state]))
-    .toEqual([['refusal-offpath', opened[0].id, 'sent']]);
+  expect(observed(j, 131)).toMatchObject({ phase: 'recovery-observed', kind: 'refusal-offpath', incidentId: observed(j, 130).incidentId });
+});
+
+test('R6-2: neither a turn nor the end of an agent named host matches the process-wide off-path refusal', async () => {
+  // The configured agent is named host too, so its own subject shows verbatim.
+  const h = await harness({ agentName: 'host' });
+  h.alert('refusal-offpath', 'background refused', 140, { agentName: 'host' });
+  h.alert('hard-down', 'host agent outage', 141, { agentName: 'host' });
+  await h.settle();
+  let j = await journal(h.dir);
+  const offPath = observed(j, 140);
+  expect(offPath).toMatchObject({ kind: 'refusal-offpath', subject: 'host', incidentKey: keyFor('refusal-offpath', HOST_OFFPATH) });
+  expect(observed(j, 141).incidentKey).toBe(keyFor('hard-down', 'host'));
+  h.emit({ type: 'inference:turn_ended', agentName: 'host', timestamp: 143 }); await h.settle();
+  h.alert('hard-down', 'host child outage', 144, { agentName: 'host' }); await h.settle();
+  h.emit({ type: 'dendrite:agent-ended', agentName: 'host', kind: 'subagent', reason: 'stopped', timestamp: 145 }); await h.settle();
+  j = await journal(h.dir);
+  expect(j.records.filter((r: any) => r.phase === 'recovery-observed' || r.phase === 'subject-ended')
+    .map((r: any) => [r.phase, r.kind, r.source.timestamp])).toEqual([
+    ['recovery-observed', 'hard-down', 143], ['subject-ended', 'hard-down', 145]]);
+  expect(j.active.map((a: any) => [a.id, a.kind])).toEqual([[offPath.incidentId, 'refusal-offpath']]);
+});
+
+test('R6-2: the host off-path refusal shows subject=host even when no agent is named host', async () => {
+  const h = await harness();
+  h.alert('refusal-offpath', 'background refused', 150, { agentName: 'host' });
+  h.alert('hard-down', 'a child named host', 151, { agentName: 'host' });
+  await h.settle();
+  const j = await journal(h.dir);
+  expect(observed(j, 150).subject).toBe('host');
+  expect(observed(j, 151).subject).toBe(`unlisted-${keyFor('hard-down', 'host').slice(0, 12)}`);
+  const posts = h.calls.map(c => (c.input as any).content as string).join('\n');
+  expect(posts).toContain('incident: refusal-offpath; subject=host');
+  expect(posts).not.toContain(`unlisted-${keyFor('refusal-offpath', HOST_OFFPATH).slice(0, 12)}`);
 });
 
 test('review5 2: ordinary inference completion closes the matching subject\'s hard-down (and, per review6 1, its context-maintenance-failed), not other subjects\' or refusal incidents', async () => {
@@ -1583,7 +1594,8 @@ test('fix2 N2: fresh identical observation after server recovery sends once; no 
   expect(clear).toMatchObject({ incidentId: original.incidentId, phase: 'recovery-observed',
     source: { type: 'inference:turn_ended' }, outcome: { state: 'sent' } });
   expect(h.calls.filter(c => c.id === `notice-home-${clear.id}`)).toHaveLength(1);
-  expect(j.active).toEqual([]); // The same turn also closes the auxiliary refusal.
+  // No turn closes the host off-path refusal (R6-1).
+  expect(j.active.map((a: any) => [a.kind, a.id])).toEqual([['refusal-offpath', uncertain.incidentId]]);
   expect(j.records.find((r: any) => r.id === original.id)).toEqual(original);
   expect(j.records.find((r: any) => r.id === uncertain.id).outcome).toEqual(uncertain.outcome);
   expect(h.calls.some(c => c.id === `notice-home-${original.id}`)).toBe(false);

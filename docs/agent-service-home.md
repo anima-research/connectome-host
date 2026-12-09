@@ -144,15 +144,22 @@ policy before a pilot. No live qualification/activation is part of this slice.
   to the next successor.
   `inference:completed` and `inference:turn_ended` both close a matching
   subject's `hard-down` and `context-maintenance-failed` incidents, including
-  for a child agent; AF emits no source clear for them. The shared adapter
-  cannot tell which agent made an off-path call, so its `refusal-offpath`
-  alert names `host`, and either trace from any agent closes that incident.
-  (Legacy notices do not end the process-wide `host` off-path refusal on a
-  turn. They end it once every configured status channel has acknowledged its
-  post, so a post whose receipt is lost can go out twice, and with no status
-  channels configured it ends at once without a post. An off-path refusal
-  keyed to a named agent is cleared by that agent's turn, like its other
-  kinds.)
+  for a child agent; AF emits no source clear for them. No turn closes a
+  `refusal-offpath` incident. The shared adapter cannot tell which agent made
+  an off-path call, so its alert names `host`, and the home keys that
+  process-wide refusal apart from every agent subject (it displays as
+  `subject=host`). A turn is no evidence that a background call now
+  succeeds, and AF emits `inference:completed` for a refused main turn too.
+  A repeated off-path refusal counts on the same incident (no new post);
+  the incident leaves tracking only through an explicit
+  `refusal-offpath-clear` for `host`, eviction, restart or session switch,
+  and no recovery is posted for it otherwise. (Legacy notices treat the
+  process-wide `host` off-path refusal as a report, not an outage: they end
+  it once every configured status channel has acknowledged its post, so a
+  post whose receipt is lost can go out twice, and with no status channels
+  configured it ends at once without a post. Legacy notices clear an
+  off-path refusal keyed to a named agent on that agent's turn, like its
+  other kinds.)
   In AF 0.35.1 `inference:completed` precedes refusal reporting and has no stop
   reason, so it does not clear refusal or context-refusal;
   `inference:turn_ended` can close those as well. When an agent ends
@@ -160,9 +167,10 @@ policy before a pilot. No live qualification/activation is part of this slice.
   failure accounting and emits no clear, so the home closes that agent's
   tracked incidents itself, recording one `subject-ended` per incident (not
   a recovery claim) and checking for a status update if any close. Same-named
-  `mcpl-down` incidents stay open. All framework-wide incidents also stay
-  tracked when an agent ends; neither turns nor agent ends match their keys,
-  even for an agent named `framework`. The home keys these apart from all
+  `mcpl-down` incidents stay open. All framework-wide incidents and the
+  process-wide `host` off-path refusal also stay tracked when an agent ends;
+  neither turns nor agent ends match their keys, even for an agent named
+  `framework` or `host`. The home keys these apart from all
   agent subjects: `context-maintenance-failed` with
   `scope: 'pass'`, and `recovery-sync`, `deferred-import`, and `provider-wait`
   under `framework` (for `provider-wait`, only the unreadable wait store
@@ -173,7 +181,8 @@ policy before a pilot. No live qualification/activation is part of this slice.
   closes `mcpl-down`. AF 0.35.1 emits a source clear only for
   `context-refusal`; the host also emits clears for credential alerts,
   `instructions-unavailable`, and `compression-quarantine`.
-  There is no built-in closer for `provider-wait`, `recovery-sync`,
+  There is no built-in closer for the `host` `refusal-offpath`,
+  `provider-wait`, `recovery-sync`,
   `deferred-import`, `store-held-long`, `store-held-lost`,
   `stream-cancel-failed`, `thinking-binding-loss`, `presentation-legacy`,
   `discord-awareness-unresolved`, or `context-reinit-failed`. Unknown kinds
@@ -192,8 +201,10 @@ verbatim. Known IDs are not necessarily operator-chosen: an agent-deployed
 server ID persisted in the runtime MCP overlay can appear as a subject label
 after restart. Framework-wide incidents and incidents for an ordinary subject
 named `framework` (including a child agent) both display as
-`subject=framework`, but their incident keys are distinct. A missing subject
-displays as `none`;
+`subject=framework`, but their incident keys are distinct. Likewise the
+process-wide off-path refusal always displays as `subject=host`, keyed apart
+from an agent or child named `host`, which displays as any other agent name
+does. A missing subject displays as `none`;
 other names display as `unlisted-` and the first 12 hex digits of the incident
 key (the journal's `incidentKey`), so the post can be matched to the journal.
 Each incident post shows
@@ -203,16 +214,20 @@ Structured alert data is not copied, with one exception: for a `refusal` or
 `refusal-offpath` incident the post text (not the journal record or the
 attachment) adds a refusal line or two derived from the alert data. An
 off-path refusal reads "Summarizer refused." only when the alert carries
-`caller: 'summarizer'`, otherwise "Background model request refused.". Then,
+`caller: 'summarizer'`, otherwise "Background model request refused.". The
+host's shared adapter never sets `caller` (it cannot tell who made the call,
+and Agent Framework has no caller contract yet), so today every off-path
+refusal it raises reads "Background model request refused.". Then,
 after a blank line (its own paragraph, so a backtick earlier in the post, such
 as in a subject, cannot pair with the span), "Provider category:" shows the
 category in a code span (so Zulip cannot autolink it or form a mention) when
 it is at most 64 characters of
 `[A-Za-z0-9._-]`; a longer or other value reads "Provider category was invalid
 or too long.", and a missing or empty one "No provider category supplied.".
-AF 0.36.0 replaces a missing main-turn category with `unknown` before it
-alerts, so a `refusal` incident whose category is `unknown` adds "(may also
-mean none was supplied)". Diagnostics remain in the existing local
+Older Agent Framework releases (0.36.0 and earlier) replace a missing
+main-turn category with `unknown` before they alert, so a `refusal` incident
+whose category is `unknown` adds "(older Agent Framework releases also send
+this when none was supplied)". Diagnostics remain in the existing local
 producer logs; this mode does not forward diagnostic text. The binding
 fingerprint does not store literal routing values, but the bound server ID
 can also appear as a subject label. The journal stores validated receipt IDs
@@ -431,6 +446,13 @@ No other connector implementation is claimed.
   `recovery-observed` post. It stays until a matching `inference:turn_ended`
   or explicit clear, eviction from the 64 tracked incidents (counted as
   forgotten), or a host restart or session switch.
+* **The process-wide off-path refusal has no automatic close.** After a
+  `refusal-offpath` incident for `host`, the operator sees its ID stay under
+  `Tracked incidents` in later status posts even once background calls
+  succeed again, with no `recovery-observed` post; repeats raise its count
+  without a new post. It stays until an explicit `refusal-offpath-clear` for
+  `host` (nothing in the host emits one today), eviction from the 64 tracked
+  incidents, or a host restart or session switch.
 
 Future owner-authenticated preemptive controls must be a separate authority
 path, not interpreted from this data. Context rewind would not undo external

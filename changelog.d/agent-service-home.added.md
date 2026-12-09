@@ -5,13 +5,16 @@
   uncertainty. New observations queue during delivery, including possible
   connector echoes; overload drops only newly arriving work while at capacity.
   Inference completion can close a matching hard-down or context-maintenance
-  failure, and any agent's completion closes the `host` off-path refusal. An
-  ended agent's tracked incidents close with a `subject-ended` record each,
+  failure. No turn closes the process-wide off-path refusal: it is keyed
+  apart from every agent subject and shown as `subject=host`, repeats count
+  on one incident, and it stays tracked, with no recovery post, until an
+  explicit clear, eviction, restart or session switch. An ended agent's tracked incidents close with a `subject-ended` record each,
   not a recovery. Alerts arriving after the
   agent ends can stay tracked, and an ending child can close a same-named
   unknown-kind server incident; `mcpl-down` incidents stay open.
   Framework-wide incidents are keyed apart from every agent and
-  survive agent turns and ends, even for an agent named `framework`.
+  survive agent turns and ends, even for an agent named `framework`; so does
+  the `host` off-path refusal, even for an agent named `host`.
   Status reports tracked incidents, including after delayed incident delivery
   or an uncertain status, not routine turns.
   The host gives accepted work a bounded drain before framework teardown, while
@@ -32,7 +35,12 @@
   and counts, never diagnostic free text, plus subject labels; the one
   exception is a refusal post's text, which passes the provider's refusal
   category through verbatim when it is at most 64 characters of
-  `[A-Za-z0-9._-]` (not in the journal or attachment). The configured
+  `[A-Za-z0-9._-]` (not in the journal or attachment). That category shows
+  in a code span, so no autolink or mention can form; any other value reads
+  "invalid or too long", and a missing one "No provider category supplied.".
+  A main-turn `refusal` whose category is `unknown` adds "(older Agent
+  Framework releases also send this when none was supplied)". Off-path
+  refusals read "Background model request refused.". The configured
   host agent name and known MCP server IDs can appear verbatim, including
   agent-deployed server IDs loaded from the runtime MCP overlay after a
   restart. Framework-wide incidents and a child named `framework` both

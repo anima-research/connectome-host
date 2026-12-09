@@ -34,18 +34,22 @@ const ALERT_KINDS = [
 type AlertKind = typeof ALERT_KINDS[number];
 // AF 0.35.1 emits completed before reporting refusal and without a stop reason.
 // It signals a successful turn, which closes these kinds (AF emits no source
-// clear for them), but not that a main refusal has ended.
-const COMPLETED_CLOSES = ['hard-down', 'refusal-offpath', 'context-maintenance-failed'] as const;
-/** The shared adapter cannot tell which agent made an off-path call, so its
- * alert names `host` (offPathRefusalAlert). Any agent's turn closes it. */
-const OFF_PATH_SUBJECT = 'host';
+// clear for them), but not that a main refusal has ended. No turn closes
+// `refusal-offpath`: a turn says nothing about a background call, and AF emits
+// completed for a refused turn too.
+const COMPLETED_CLOSES = ['hard-down', 'context-maintenance-failed'] as const;
 const TURN_END_CLOSES = [...COMPLETED_CLOSES, 'context-refusal', 'refusal'] as const;
 const HOME_TRACES = ['ops:alert', 'inference:completed', 'inference:turn_ended', 'mcpl:server-reconnected', 'module:added',
   'dendrite:agent-ended'] as const;
 /** AF uses `framework` for framework-wide alerts, but agents can use that name
  * too. Keep these alerts keyed apart from every string subject. */
 const FRAMEWORK_SUBJECT = Object.freeze(['framework-pass'] as const); // Keep the existing pass-scope key.
-type Subject = string | null | typeof FRAMEWORK_SUBJECT;
+/** The shared adapter cannot tell which agent made an off-path call, so its
+ * alert names `host` (offPathRefusalAlert). That process-wide refusal is keyed
+ * apart from every string subject: neither turns nor agent ends match it, even
+ * for an agent named `host`, and repeats count on one incident. */
+const HOST_SUBJECT = Object.freeze(['host-offpath'] as const);
+type Subject = string | null | typeof FRAMEWORK_SUBJECT | typeof HOST_SUBJECT;
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.some(v => v === value);
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 const incidentKey = (kind: string | null, subject: Subject) => digest(JSON.stringify([kind, subject]));
@@ -76,13 +80,14 @@ function refusalNotice(kind: AlertKind, data: Record<string, unknown> | null): R
   const category = data?.category;
   // The token is shown in a code span so Zulip cannot autolink it or read it as
   // a mention or markup; the character check also keeps backticks out.
-  // AF (0.36.0) substitutes 'unknown' for a main-turn refusal with no category
-  // before it alerts, so for kind 'refusal' that value cannot be told apart
-  // from a supplied 'unknown'. The off-path alert passes an absence through.
+  // Older AF releases (0.36.0 and earlier) substitute 'unknown' for a
+  // main-turn refusal with no category before they alert, so for kind
+  // 'refusal' that value cannot be told apart from a supplied 'unknown'. The
+  // off-path alert passes an absence through.
   const categoryLine = category == null || category === '' ? 'No provider category supplied.'
     : typeof category === 'string' && category.length <= 64 && !/[^A-Za-z0-9._-]/.test(category)
-      ? `Provider category: \`${category}\`` +
-        (kind === 'refusal' && category === 'unknown' ? ' (may also mean none was supplied)' : '')
+      ? `Provider category: \`${category}\`` + (kind === 'refusal' && category === 'unknown'
+        ? ' (older Agent Framework releases also send this when none was supplied)' : '')
       : 'Provider category was invalid or too long.';
   // Only an explicit caller marker in the off-path alert can name the summarizer.
   const heading = kind !== 'refusal-offpath' ? null
@@ -228,7 +233,8 @@ export class NoticeHome {
       (base === 'context-maintenance-failed' && data?.scope === 'pass') ||
       (rawSubject === 'framework' && (base === 'recovery-sync' || base === 'deferred-import' ||
         (base === 'provider-wait' && data?.model === '*' && data.until === null))));
-    const subject: Subject = frameworkWide ? FRAMEWORK_SUBJECT : rawSubject;
+    const subject: Subject = frameworkWide ? FRAMEWORK_SUBJECT
+      : type === 'ops:alert' && base === 'refusal-offpath' && rawSubject === 'host' ? HOST_SUBJECT : rawSubject;
     const component = type === 'mcpl:server-reconnected' && typeof event.serverId === 'string' ? event.serverId
       : type === 'module:added' && typeof event.moduleName === 'string' && event.moduleName.startsWith('mcpl:') ? event.moduleName.slice(5) : null;
     if (type !== 'ops:alert' && !turnCloses && !component && !ended) return;
@@ -238,7 +244,7 @@ export class NoticeHome {
     const successorKey = type === 'ops:alert' && successor !== null ? incidentKey(successor, subject) : null;
     const who = alertKey !== null ? { subject: this.subjectLabel(subject, alertKey), subjectKey: subjectKey(subject) } : null;
     const endedKey = ended ? subjectKey(subject) : null;
-    const recoveries = turnCloses ? turnCloses.map(k => incidentKey(k, k === 'refusal-offpath' ? OFF_PATH_SUBJECT : subject))
+    const recoveries = turnCloses ? turnCloses.map(k => incidentKey(k, subject))
       : component ? [incidentKey('mcpl-down', component)] : [];
     this.enqueue(async () => {
       if (!time(at)) throw new Error('invalid host clock');
@@ -273,12 +279,13 @@ export class NoticeHome {
    * fixed prefix and part of the incident key. */
   private subjectLabel(subject: Subject, key: string): string {
     if (subject === FRAMEWORK_SUBJECT) return 'framework';
+    if (subject === HOST_SUBJECT) return 'host';
     if (subject === null) return 'none';
     return this.operatorSubjects.has(subject as string) ? subject as string : `unlisted-${key.slice(0, 12)}`;
   }
 
   /** An ended agent never completes another turn, so its incidents close here
-   * (one `subject-ended` post each). Framework-wide and `mcpl-down` incidents stay. */
+   * (one `subject-ended` post each). Framework-wide, `host` off-path and `mcpl-down` incidents stay. */
   private async endSubject(key: string, source: SourceRef, sourceId: string, at: number): Promise<boolean> {
     const ending = this.journal.active.filter(a => a.subjectKey === key && a.kind !== 'mcpl-down');
     if (!ending.length) return false;
