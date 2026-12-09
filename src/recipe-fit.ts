@@ -302,7 +302,7 @@ export function subagentHoldLine(recipe: Recipe, agentModel: string): string | u
   return `[fit] Recipe modules.subagents.defaultMaxTokens (${n(subagents.defaultMaxTokens)}) is over ${model}'s maximum output of ` +
     `${n(window.maxOutputTokens)} tokens (${own ? 'modules.subagents.defaultModel' : "the agent's model, which subagents run on with no modules.subagents.defaultModel"}): ` +
     `a subagent launched on it with no maxTokens of its own gets ${n(window.maxOutputTokens)}. ` +
-    `Set modules.subagents.defaultMaxTokens at or below ${n(window.maxOutputTokens)} to say so in the recipe.`;
+    `Set modules.subagents.defaultMaxTokens at or below ${n(window.maxOutputTokens)} to say so in the recipe, unless it is set that high for calls that name a model with a larger output.`;
 }
 
 export function recipeFit(recipe: Recipe, model: string): RecipeFit {

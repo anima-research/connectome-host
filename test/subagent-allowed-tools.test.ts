@@ -283,7 +283,10 @@ describe('subagent allowed-tools inheritance', () => {
     try {
       const launch = (input: Record<string, unknown>) => h.subagent.handleToolCall({ id: 'tc', name: 'spawn', callerAgentName: 'parent', input: { name: `held-${h.captured.length}`, systemPrompt: 'inert', task: 'inspect', sync: true, ...input } } as unknown as ToolCall);
       // The module's default of 100,000, on a model whose output the host knows: held to it.
-      expect((await launch({ model: 'claude-sonnet-4-5' })).success).toBe(true);
+      const held = await launch({ model: 'claude-sonnet-4-5' });
+      expect(held.success).toBe(true);
+      // The launch-time hold decides what the caller is told and what the record stores, not only what is built.
+      expect(JSON.stringify(held.data)).toContain('Output limit: 64,000 tokens');
       expect(h.captured.at(-1)).toMatchObject({ model: 'claude-sonnet-4-5', maxTokens: 64_000 });
       // A size the call gives is held the same way: over the output it never works; at it, it is kept.
       expect((await launch({ model: 'claude-sonnet-4-5', maxTokens: 100_000 })).success).toBe(true);

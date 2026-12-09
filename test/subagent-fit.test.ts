@@ -11,7 +11,7 @@ describe("a modules.subagents.defaultMaxTokens over the subagents' default model
   test('the line names the setting, both numbers and what a launch gets; at or below the output there is none', () => {
     expect(line({ maxTokens: 100_000 }, { defaultModel: 'claude-haiku-4-5', defaultMaxTokens: 70_000 })).toBe(
       "[fit] Recipe modules.subagents.defaultMaxTokens (70,000) is over claude-haiku-4-5's maximum output of 64,000 tokens (modules.subagents.defaultModel): " +
-      'a subagent launched on it with no maxTokens of its own gets 64,000. Set modules.subagents.defaultMaxTokens at or below 64,000 to say so in the recipe.');
+      'a subagent launched on it with no maxTokens of its own gets 64,000. Set modules.subagents.defaultMaxTokens at or below 64,000 to say so in the recipe, unless it is set that high for calls that name a model with a larger output.');
     expect(line({ maxTokens: 100_000 }, { defaultModel: 'claude-haiku-4-5', defaultMaxTokens: 64_000 })).toBeUndefined();
     // The recipe still fits: the host runs.
     expect(recipeFit(recipe({ maxTokens: 100_000 }, { defaultModel: 'claude-haiku-4-5', defaultMaxTokens: 70_000 }), 'claude-opus-5-5')).toEqual({ checked: true, fits: true });
