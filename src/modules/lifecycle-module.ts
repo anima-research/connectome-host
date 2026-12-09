@@ -120,8 +120,6 @@ export class LifecycleModule implements Module {
   private readonly state: SelfRestartState;
   private readonly now: () => Date;
   private readonly monotonic: () => number;
-  /** The monotonic reading at this host's start: a floor on the time since the last return. */
-  private startedMono: number;
   private readonly hostVersion: string | undefined;
   private readonly selfRestart: boolean;
   private readonly selfUpdate: boolean;
@@ -137,7 +135,8 @@ export class LifecycleModule implements Module {
     this.state = config.state ?? processSelfRestart;
     this.now = config.now ?? (() => new Date());
     this.monotonic = config.monotonic ?? (() => performance.now());
-    this.startedMono = this.monotonic();
+    // The process's start, read once: a session switch builds a new module on the same state.
+    this.state.startedMono ??= this.monotonic();
     this.hostVersion = 'hostVersion' in config ? config.hostVersion : readHostVersion();
     this.selfRestart = config.selfRestart ?? true;
     this.selfUpdate = config.selfUpdate ?? false;
@@ -148,7 +147,6 @@ export class LifecycleModule implements Module {
   }
 
   async start(ctx: ModuleContext): Promise<void> {
-    this.startedMono = this.monotonic();
     const record = this.state.takeCompleted(this.dataDir, this.now());
     // agent-framework puts a module's write in the primary's window, which
     // ordinary residents share.
@@ -261,18 +259,21 @@ export class LifecycleModule implements Module {
 
     const now = this.now();
     const last = this.state.lastCompleted(this.dataDir);
-    // The time since the last return is never less than this host's uptime:
-    // the return happened at or before this process started. So a clock
+    // The time since the last return is never less than this process's awake
+    // time: the return happened at or before this process started. So a clock
     // stepped back after the return (a first NTP sync, a restored snapshot)
     // can neither drop the cooldown nor hold it past one cooldown from start.
-    let recordedAhead: string | null = null;
+    let fromStartNote: string | null = null;
     if (last && this.cooldownMs > 0) {
       const back = Date.parse(last.backAt);
       if (Number.isFinite(back)) {
         const wall = now.getTime() - back;
-        const since = Math.max(wall, this.monotonic() - this.startedMono);
-        const came = wall < 0
-          ? `the last self-restart's return is recorded at ${this.when(last.backAt)}, after now, so the cooldown counts from this host's start`
+        const up = this.monotonic() - (this.state.startedMono ?? this.monotonic());
+        const since = Math.max(wall, up);
+        // Worded by which term decides, not by the sign of the wall difference.
+        const fromStart = up > wall;
+        const came = fromStart
+          ? `the last self-restart's return is recorded at ${this.when(last.backAt)}${wall < 0 ? ', after now' : ''}, so the cooldown counts from this host's start`
           : `the host's last self-restart came back at ${this.when(last.backAt)}`;
         if (since < this.cooldownMs) {
           const next = new Date(now.getTime() + (this.cooldownMs - since));
@@ -284,8 +285,8 @@ export class LifecycleModule implements Module {
               `at least ${this.cooldownMs / 60_000} minutes apart. The next one can be asked for from ${this.when(next.toISOString())}.`,
           };
         }
-        if (wall < 0) {
-          recordedAhead = `The last self-restart's return is recorded at ${this.when(last.backAt)}, after now, so the cooldown ` +
+        if (fromStart) {
+          fromStartNote = `The last self-restart's return is recorded at ${this.when(last.backAt)}${wall < 0 ? ', after now' : ''}, so the cooldown ` +
             'between restarts was counted from this host\'s start, and has passed. ';
         }
       }
@@ -310,7 +311,7 @@ export class LifecycleModule implements Module {
     return {
       success: true,
       data:
-        (recordedAhead ?? '') +
+        (fromStartNote ?? '') +
         `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight: ` +
         `the host exits with code ${SELF_RESTART_EXIT_CODE} for whatever supervises it to start it again, and if nothing does, ` +
         'it stays down until someone starts it. With prompt caching on, a restart that picks up changed tools or a ' +
