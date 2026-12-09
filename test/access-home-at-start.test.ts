@@ -18,7 +18,7 @@ describe('an access whose home is none of the host\'s is named where it is writt
     expect(identityHomesOf({ home: 'id.example', homes: ['id2.example', 'id.example'] }, 'env.example')).toEqual(homes);
     expect(fault('docs')).toBeUndefined();
     expect(fault('docs@id2.example')).toBeUndefined();
-    expect(fault('docs@id.exmaple')).toBe('names a home this host isn\'t set up with: its homes are id.example and id2.example (modules.identity.home and homes in the recipe)');
+    expect(fault('docs@id.exmaple')).toBe('names a home this host isn\'t set up with: its homes are id.example and id2.example (modules.identity.home and homes in the recipe; with no home there, IDENTITY_HOME, else id.animalabs.ai)');
     expect(fault('svc@')).toContain('names a home this host isn\'t set up with');
     const mod = new IdentityModule({ keyPath: join(dir(), 'k.pem'), home: 'id.example', homes: ['id2.example'] });
     expect(mod.homeNames()).toEqual(homes);
@@ -56,13 +56,17 @@ describe('an access whose home is none of the host\'s is named where it is writt
   test('the start reads the servers as createFramework dials them: a recipe entry naming a file server by id alone loads, and its access is checked', () => {
     const d = dir();
     const file = join(d, 'mcpl-servers.json');
-    writeFileSync(file, JSON.stringify({ mcplServers: { fake: { url: 'wss://fake.example' } } }));
+    // The registry gives the command; a recipe entry that adopts WebSocket transport gives url, transport and the access: that is a dialled id-only server.
+    writeFileSync(file, JSON.stringify({ mcplServers: { fake: { command: 'fake-server' } } }));
     const overlay = join(d, 'mcpl-agent.json');
     const idOnly = operatorServers({ mcpServers: { fake: { toolPrefix: 'f' } } }, file);
     expect(idOnly.map((s) => s.id)).toEqual(['fake']);
     expect(accessHomeRefusal(idOnly, overlay, fault)).toBeUndefined();
-    const withAccess = operatorServers({ mcpServers: { fake: { access: 'docs@id.exmaple' } } }, file);
+    const withAccess = operatorServers({ mcpServers: { fake: { url: 'wss://fake.example', transport: 'websocket', access: 'docs@id.exmaple' } } }, file);
     expect(accessHomeRefusal(withAccess, overlay, fault)).toContain('server "fake": access "docs@id.exmaple"');
+    // One agent-framework refuses as written (command and url, no transport) is not dialled: no access refusal, its own line instead.
+    const refusedAsWritten = operatorServers({ mcpServers: { fake: { url: 'wss://fake.example', access: 'docs@id.exmaple' } } }, file);
+    expect(accessHomeRefusal(refusedAsWritten, overlay, fault)).toBeUndefined();
     // The file's stdio definition behind an id-only entry is never dialled, so its access is not checked.
     writeFileSync(file, JSON.stringify({ mcplServers: { fake: { command: 'x' } } }));
     expect(accessHomeRefusal(operatorServers({ mcpServers: { fake: { access: 'docs@id.exmaple' } } }, file), overlay, fault)).toBeUndefined();

@@ -203,7 +203,7 @@ export function identityHomesOf(identity: unknown, envHome: string | undefined):
 export function accessHomeFault(named: string, homes: readonly string[]): string | undefined {
   const at = named.lastIndexOf('@');
   if (at < 0 || homes.includes(named.slice(at + 1))) return undefined;
-  return `names a home this host isn't set up with: its homes are ${listOf([...homes])} (modules.identity.home and homes in the recipe)`;
+  return `names a home this host isn't set up with: its homes are ${listOf([...homes])} (modules.identity.home and homes in the recipe; with no home there, IDENTITY_HOME, else id.animalabs.ai)`;
 }
 
 export class IdentityModule implements Module {

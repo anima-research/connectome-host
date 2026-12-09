@@ -756,8 +756,9 @@ export function accessHomeRefusal(
   for (const server of operatorServers) {
     const access = typeof server.access === 'string' ? server.access : '';
     if (access === '') continue;
-    // agent-framework uses an access only on a dial; a stdio server never asks for it.
-    if (openedBy(server as { transport?: unknown; url?: unknown; command?: unknown }) === 'spawn') continue;
+    // agent-framework uses an access only on a dial: a stdio server never asks for
+    // it, and one it refuses as written gets its own line and no dial.
+    if (openedBy(server as { transport?: unknown; url?: unknown; command?: unknown }) !== 'dial') continue;
     const entry = Object.hasOwn(servers, server.id) ? servers[server.id] : undefined;
     if (overlayEntryTombstones(entry) || overlayEntryReplaces(entry)) continue;
     const accessFault = fault(access);
@@ -796,7 +797,7 @@ export function overlayWarnings(
     }
     const read = reading.entry as Record<string, unknown> | undefined;
     const access = read?.disabled === true ? undefined : read?.access;
-    const dialled = read !== undefined && openedBy(read as { transport?: unknown; url?: unknown; command?: unknown }) !== 'spawn';
+    const dialled = read !== undefined && openedBy(read as { transport?: unknown; url?: unknown; command?: unknown }) === 'dial';
     const accessFault = fault !== undefined && dialled && typeof access === 'string' && access !== '' ? fault(access) : undefined;
     if (accessFault !== undefined) {
       lines.push(

@@ -473,6 +473,9 @@ describe('mcpl_deploy', () => {
     mod.setIdentity({ accessFor: async () => 'grant-token' });
     expect((await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: '  eidoverse  ' })).success).toBe(true);
     expect(readAgentOverlay(overlayPath).world).toEqual({ url: 'ws://localhost:3101', transport: 'websocket', access: 'eidoverse' });
+    // A stdio server never uses its access, so a wrong home there is saved, not refused.
+    expect((await call(mod, 'mcpl_deploy', { id: 'local', command: 'node', access: 'docs@id.exmaple' })).success).toBe(true);
+    expect(readAgentOverlay(overlayPath).local).toMatchObject({ command: 'node', access: 'docs@id.exmaple' });
   });
 
   test('refuses a credential over ws:// to another machine, in a field or in the url, saving nothing, and takes wss:// or this machine', async () => {

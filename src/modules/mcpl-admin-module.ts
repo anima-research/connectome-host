@@ -580,7 +580,8 @@ export class McplAdminModule implements Module {
         );
       } else {
         const named = typeof input.access === 'string' ? input.access.trim() : undefined;
-        const fault = named !== undefined ? this.identity?.accessFaultForAgent?.(named) : undefined;
+        // A stdio server never uses its access, so its home isn't checked; a dialled one's is.
+        const fault = named !== undefined && !givenText(input.command) ? this.identity?.accessFaultForAgent?.(named) : undefined;
         if (fault !== undefined) {
           problems.push(`\`access\` "${named}" ${fault}`);
         } else {
