@@ -687,13 +687,14 @@ describe('CredentialMonitor — account refusals', () => {
 
   test('accountRefusal reads the three texts, the workspace wording and the date, and nothing else', () => {
     expect(accountRefusal(LIMIT)).toEqual({ reason: 'usage-limit', until: Date.UTC(2026, 11, 9) });
-    expect(accountRefusal('You have reached your specified API usage limits for this workspace. You will regain access on 2026-12-10 at 13:30 UTC.'))
+    expect(accountRefusal('You have reached your specified workspace API usage limits. You will regain access on 2026-12-10 at 13:30 UTC.'))
       .toEqual({ reason: 'usage-limit', until: Date.UTC(2026, 11, 10, 13, 30) });
     expect(accountRefusal('You have reached your specified API usage limits.')).toEqual({ reason: 'usage-limit' });
     expect(accountRefusal('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'))
       .toEqual({ reason: 'low-balance' });
     expect(accountRefusal('This organization has been disabled.')).toEqual({ reason: 'org-disabled' });
     expect(accountRefusal('invalid x-api-key')).toBeUndefined();
+    expect(accountRefusal('This credential is only authorized for use with Claude Code and cannot be used for other API requests.')).toBeUndefined();
     expect(accountRefusal('authentication rejected')).toBeUndefined();
   });
 

@@ -118,9 +118,11 @@ const ACCOUNT_HINTS: Readonly<Record<AccountRefusalReason, string>> = Object.fre
 
 // The provider refusing the account, not the credential. Membrane types these `auth`, on purpose, so that no
 // caller retries them (its ACCOUNT_REFUSAL_PATTERN), and gives only the text, so the text is matched here: the
-// usage limit of an organization or a workspace, a credit balance too low, an organization disabled.
+// usage limit of an organization or a workspace, a credit balance too low, an organization disabled. The fourth
+// text membrane types this way, a Claude subscription's token "only authorized for use with Claude Code", is the
+// credential itself refused, and stays with auth-rejected: another credential does help there.
 export function accountRefusal(text: string): AccountRefusal | undefined {
-  if (/reached your specified API usage limits/i.test(text)) {
+  if (/reached your specified (?:workspace )?API usage limits/i.test(text)) {
     const m = /regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{1,2}):(\d{2})(?::(\d{2}))?)?/i.exec(text);
     if (!m) return { reason: 'usage-limit' };
     const until = Date.parse(`${m[1]}T${(m[2] ?? '0').padStart(2, '0')}:${m[3] ?? '00'}:${m[4] ?? '00'}Z`);
