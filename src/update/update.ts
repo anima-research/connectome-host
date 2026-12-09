@@ -391,12 +391,11 @@ export class HostUpdate {
 
   armedDue(): boolean {
     if (this.armed === null || this.trying) return false;
-    if (this.armed.lastTry === null) return true;
-    // Elapsed since the last try is never less than the monotonic clock says:
-    // a wall clock stepped back would otherwise hold the next try for the step.
-    const wall = this.now().getTime() - Date.parse(this.armed.lastTry.at);
-    const mono = this.lastTryMono === null ? Number.NEGATIVE_INFINITY : this.monotonic() - this.lastTryMono;
-    return Math.max(wall, mono) >= (this.need().waits?.armedRetryMs ?? ARMED_RETRY_MS);
+    if (this.lastTryMono === null) return true;
+    // Elapsed since the last try is read on the monotonic clock: a wall clock stepped back would
+    // hold the next try for the step, and one stepped forward would bring it sooner than the
+    // interval. lastTry.at stays the wall-clock stamp shown in status.
+    return this.monotonic() - this.lastTryMono >= (this.need().waits?.armedRetryMs ?? ARMED_RETRY_MS);
   }
 
   async runArmed(stillQuiet: () => boolean): Promise<UpdateAnswer> {

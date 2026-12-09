@@ -166,7 +166,7 @@ interface FleetChild {
   rounds?: Map<string, string>;
   saidExiting?: boolean;
   reopening?: Promise<void>;
-  reopenedAt?: number;
+  reopenedAt?: number; // on the monotonic clock, as is closingAgainUntil: a wall-clock step moves neither
   reopenFailure?: string;
   closingAgainUntil?: number;
 }
@@ -1924,13 +1924,15 @@ export class FleetModule implements Module {
   }
 
   private closingAgain(c: FleetChild): boolean {
-    return c.closingAgainUntil !== undefined && Date.now() < c.closingAgainUntil;
+    return c.closingAgainUntil !== undefined && this.monotonic() < c.closingAgainUntil;
   }
 
   private afterClose(c: FleetChild): void {
     if (!this.mayReopen(c)) return;
     c.reopenFailure = undefined;
-    const now = Date.now();
+    // The window is measured on the monotonic clock, like the flap window: on the wall clock, a step back by D
+    // would judge every close in the next D as "closed again within 30 s" of a connect long before it.
+    const now = this.monotonic();
     if (c.reopenedAt !== undefined && now - c.reopenedAt < this.reopenWindowMs) {
       c.closingAgainUntil = now + this.reopenWindowMs;
       console.error(`[fleet] child "${c.name}" closed this host's connection again within ` +
@@ -1953,7 +1955,7 @@ export class FleetModule implements Module {
         checked.socket.destroy();
         return;
       }
-      c.reopenedAt = Date.now();
+      c.reopenedAt = this.monotonic();
       c.closingAgainUntil = undefined;
       c.reopenFailure = undefined;
       c.lastCompletedSpeech = undefined;
@@ -2039,7 +2041,7 @@ export class FleetModule implements Module {
         ? `is ready, but its connection to this host closed again within ${this.reopenWindowMs / 1000} s of this ` +
           'host connecting to it again, so another client may hold it, and this host stopped connecting to it by ' +
           `itself. This host tries to connect to it once at the first ${retried} after ` +
-          `${formatZonedDateTime(c.closingAgainUntil!, this.config.timeZone)}, and until then they answer this way, ` +
+          `${formatZonedDateTime(Date.now() + (c.closingAgainUntil! - this.monotonic()), this.config.timeZone)}, and until then they answer this way, ` +
           'unless this host is already connecting to it for an update, when they wait for that connect. ' +
           `fleet--restart for '${name}' stops it and starts it again`
       : c.status === 'ready' && c.reopenFailure !== undefined

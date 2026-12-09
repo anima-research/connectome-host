@@ -845,8 +845,10 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       const quiet = !turnWork && hadAtLeastOneInference && allIdle && quietButScripts();
       const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight();
       // One reading of the clock, after what it times: idleSince is never earlier than turnWorkDoneSince, so an
-      // idle due at this poll finds its turn-work-done due too, and comes after it.
-      const now = Date.now();
+      // idle due at this poll finds its turn-work-done due too, and comes after it. The monotonic clock: these
+      // stamps are only compared with each other, and a wall-clock step back would otherwise hold the
+      // confirmations, and the armed update's next try behind them, for the length of the step.
+      const now = performance.now();
       if (turnWork) {
         turnWorkDoneSince = 0;
         turnWorkDoneEmitted = false;

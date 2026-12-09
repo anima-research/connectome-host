@@ -671,22 +671,27 @@ describe('FleetModule lifecycle', () => {
   });
 
   test('the flap window is measured on the monotonic clock: a wall clock stepped back keeps no expired attempt in it', async () => {
-    let mono = 100_000;
+    // The injected clock starts at the wall clock's value, so the seeded stamps mean the same in both domains:
+    // pruning them against either clock before the step would drop them, and only the monotonic one after it.
+    const mono = Date.now();
     const { fleet, input } = fixture({}, { monotonic: () => mono });
     const clock = controlRestarts(fleet);
     expect((await internal(fleet).handleLaunch({ ...input, autoRestart: true }, { viaAutoStart: true })).success).toBe(true);
     const child = fleet.getChildren().get('leaf')!;
-    // Two crashes in the hour before: 50 and 30 minutes of uptime ago.
-    child.restartAttempts.push(mono - 50 * 60_000, mono - 30 * 60_000);
+    // Three crashes in the hour before: 50, 40 and 30 minutes of uptime ago.
+    child.restartAttempts.push(mono - 50 * 60_000, mono - 40 * 60_000, mono - 30 * 60_000);
     // The wall clock then steps back two hours; the monotonic clock doesn't move.
     const realNow = Date.now;
     Date.now = () => realNow() - 2 * 60 * 60_000;
     try {
       await crash(fleet, child);
     } finally { Date.now = realNow; }
-    // A third crash: the two expired attempts are pruned, so this is a first attempt, not a stop at the cap.
+    // A fourth crash: the three expired attempts are pruned, so this is a first attempt with the first delay,
+    // not a stop at the cap (on the wall clock, the step kept all three in the window, and the child stayed down).
     expect(child.autoRestartStopped).toBeUndefined();
     expect(clock.pending).toHaveLength(1);
+    expect(clock.pending[0]!.delay).toBeGreaterThanOrEqual(1_000);
+    expect(clock.pending[0]!.delay).toBeLessThan(1_250);
     expect(child.restartAttempts).toEqual([mono]);
   });
 

@@ -800,18 +800,19 @@ test('a try due while an install is under way waits for a later quiet moment, an
 test('after a try finds a host busy, the next is due only once the retry interval has passed', async () => {
   const { root } = installRunning0141(['0.15.0']);
   const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
-  const host = residentHost({ root, holders: ['other-agent'], clock, retryMs: 1000 });
+  let mono = 500_000;
+  const host = residentHost({ root, holders: ['other-agent'], clock, retryMs: 1000, monotonic: () => mono });
   await host.armed();
   expect(host.update.armedDue()).toBe(true);
   await host.update.runArmed(alwaysQuiet);
   expect(host.update.armedDue()).toBe(false);
-  clock.now += 999;
+  mono += 999;
   expect(host.update.armedDue()).toBe(false);
-  clock.now += 1;
+  mono += 1;
   expect(host.update.armedDue()).toBe(true);
 });
 
-test('a wall clock stepped back after a busy try holds the next for no longer than the interval, by the monotonic clock', async () => {
+test('a wall clock stepped after a busy try moves the next neither way: the interval runs on the monotonic clock', async () => {
   const { root } = installRunning0141(['0.15.0']);
   const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
   let mono = 500_000;
@@ -819,8 +820,11 @@ test('a wall clock stepped back after a busy try holds the next for no longer th
   await host.armed();
   await host.update.runArmed(alwaysQuiet);
   expect(host.update.armedDue()).toBe(false);
-  // NTP steps the wall clock back two hours; 999 ms of monotonic time have passed.
-  clock.now -= 2 * 60 * 60_000; mono += 999;
+  // NTP steps the wall clock forward two hours; no monotonic time has passed, so no try is due sooner.
+  clock.now += 2 * 60 * 60_000;
+  expect(host.update.armedDue()).toBe(false);
+  // Then back four hours; 999 ms of monotonic time have passed.
+  clock.now -= 4 * 60 * 60_000; mono += 999;
   expect(host.update.armedDue()).toBe(false);
   mono += 1;
   expect(host.update.armedDue()).toBe(true);
@@ -829,12 +833,13 @@ test('a wall clock stepped back after a busy try holds the next for no longer th
 test('with no interval set, the next try after a busy one is due a minute later, not sooner', async () => {
   const { root } = installRunning0141(['0.15.0']);
   const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
-  const host = residentHost({ root, holders: ['other-agent'], clock });
+  let mono = 500_000;
+  const host = residentHost({ root, holders: ['other-agent'], clock, monotonic: () => mono });
   await host.armed();
   await host.update.runArmed(alwaysQuiet);
-  clock.now += 59_999;
+  mono += 59_999;
   expect(host.update.armedDue()).toBe(false);
-  clock.now += 1;
+  mono += 1;
   expect(host.update.armedDue()).toBe(true);
 });
 
