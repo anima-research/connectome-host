@@ -52,6 +52,7 @@ the wire they already watch. Kinds and what feeds them:
 | `quota-unreadable` | quota meter: three consecutive failed reads and never a good one (inference-only tokens answer 429 on the usage path) | the first good read |
 | `auth-expiring` | credential file `expiresAt` within 30 min | a rotation, or supersession by a 401 |
 | `auth-expired` / `auth-rejected` | a typed authentication error or HTTP 401/403 seen by the logging adapters, including local Codex existing-login refusals; `expired` when the file's expiry has passed | the next successful call, or a passing probe after an action |
+| `account-refused` | a typed authentication error whose text is the provider refusing the account, not the credential: the organization's or workspace's API usage limit reached (`until` is the "regain access on" time the text names), a credit balance too low, or the organization disabled; no refresh is offered, since another key of the same account is refused the same way | the next successful call, or a passing probe after a re-check |
 | `auth-login-required` | the Codex app-server's device-code prompt (URL + code ride in the alert) | the login completes |
 | `credential-unsaved` | a write of the Anthropic credential to its file that failed (after a refresh or a pasted token); raised beside the state, which it leaves as it was, and named by `unsaved` in the state while it stands | the next write that succeeds, including the one `recheck` makes while it stands |
 
@@ -112,7 +113,7 @@ stream, and decides where and how loudly each alert kind is told.
 ```
 
 - `reply` kinds (by default: `hard-down`, `quota-spent`, `auth-expired`,
-  `auth-rejected`, `auth-login-required`, `provider-hold`) mean the agent
+  `auth-rejected`, `account-refused`, `auth-login-required`, `provider-hold`) mean the agent
   cannot answer. A person who writes to it in a channel matching `reply.in`
   gets one canned host-attributed line per episode ("cannot respond right
   now: its subscription quota is spent. Expected back after …"), the channel

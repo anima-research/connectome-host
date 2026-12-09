@@ -2387,7 +2387,7 @@ export async function runTui(app: AppContext): Promise<void> {
     if (agent === rootAgentName && failure) {
       if (failure.show !== 'ended') showFailure(agent, '', failure, RED);
       else {
-        const ended = turnEndedLine(failure, failedTurnHint(failure.errorType));
+        const ended = turnEndedLine(failure, failedTurnHint(failure.errorType, failure.errorText));
         if (ended) addEvent(ended, RED);
       }
     }

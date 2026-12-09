@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CredentialMonitor, isAuthFailure, type CredentialSource } from '../src/credential-state.js';
+import { CredentialMonitor, accountRefusal, isAuthFailure, type CredentialSource } from '../src/credential-state.js';
 import { QuotaMeter, type QuotaSource, type QuotaWindow } from '../src/quota-meter.js';
 import { runPanelOp } from '../src/web/panel-data.js';
 
@@ -678,5 +678,83 @@ describe('panel ops', () => {
     expect(JSON.stringify(ok)).not.toContain('sk-ant-new');
     const health = await runPanelOp(app, 'health');
     expect((health as { data: { credential?: { kind: string; agent: string } } }).data.credential).toMatchObject({ kind: 'ok', agent: 'commander' });
+  });
+});
+
+describe('CredentialMonitor — account refusals', () => {
+  const typed = (text: string) => Object.assign(new Error(text), { type: 'auth', retryable: false });
+  const LIMIT = 'You have reached your specified API usage limits. You will regain access on 2026-12-09 at 00:00 UTC.';
+
+  test('accountRefusal reads the three texts, the workspace wording and the date, and nothing else', () => {
+    expect(accountRefusal(LIMIT)).toEqual({ reason: 'usage-limit', until: Date.UTC(2026, 11, 9) });
+    expect(accountRefusal('You have reached your specified API usage limits for this workspace. You will regain access on 2026-12-10 at 13:30 UTC.'))
+      .toEqual({ reason: 'usage-limit', until: Date.UTC(2026, 11, 10, 13, 30) });
+    expect(accountRefusal('You have reached your specified API usage limits.')).toEqual({ reason: 'usage-limit' });
+    expect(accountRefusal('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'))
+      .toEqual({ reason: 'low-balance' });
+    expect(accountRefusal('This organization has been disabled.')).toEqual({ reason: 'org-disabled' });
+    expect(accountRefusal('invalid x-api-key')).toBeUndefined();
+    expect(accountRefusal('authentication rejected')).toBeUndefined();
+  });
+
+  test('a usage limit is the account refused, with the time the provider names and no rotation, not the credential rejected', () => {
+    const { monitor, alerts } = harness({ source: { canRefresh: () => true, refresh: async () => {}, setToken: async () => {} } });
+    try {
+      monitor.observeError(typed(LIMIT));
+      const s = monitor.snapshot();
+      expect(s.kind).toBe('account-refused');
+      expect(s.message).toBe(`anthropic refuses the account: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z — not the credential (${LIMIT})`);
+      expect(s.until).toBe(Date.UTC(2026, 11, 9));
+      // No refresh offered: another credential of the same account is refused the same way.
+      expect(s.actions.map((a) => a.id)).toEqual(['recheck', 'set-token']);
+      expect(s.actions[0]!.hint).toContain('raise it');
+      expect(alerts.map((a) => a.kind)).toEqual(['account-refused']);
+      expect(alerts[0]!.message).not.toContain('rejected the credential');
+      expect(alerts[0]!.data.until).toBe(Date.UTC(2026, 11, 9));
+      monitor.observeSuccess();
+      expect(monitor.snapshot().kind).toBe('ok');
+      expect(alerts.map((a) => a.kind)).toEqual(['account-refused', 'account-refused-clear']);
+    } finally { monitor.dispose(); }
+  });
+
+  test('a low balance and a disabled organization say so, with a hint that fits each', () => {
+    const low = harness();
+    const off = harness();
+    try {
+      low.monitor.observeError(typed('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'));
+      expect(low.monitor.snapshot().kind).toBe('account-refused');
+      expect(low.monitor.snapshot().message).toStartWith('anthropic refuses the account: its credit balance is too low — not the credential (');
+      expect(low.monitor.snapshot().until).toBeUndefined();
+      expect(low.monitor.snapshot().actions).toEqual([{ id: 'recheck', label: 'Re-check', hint: expect.stringContaining('Top up') }]);
+      off.monitor.observeError(typed('This organization has been disabled.'));
+      expect(off.monitor.snapshot().message).toBe('anthropic refuses the account: the organization is disabled — not the credential (This organization has been disabled.)');
+      expect(off.monitor.snapshot().actions[0]!.hint).toContain('organization');
+    } finally { low.monitor.dispose(); off.monitor.dispose(); }
+  });
+
+  test('a credential the provider rejects is still auth-rejected, with rotation offered', () => {
+    const { monitor } = harness({ source: { canRefresh: () => true, refresh: async () => {} } });
+    try {
+      monitor.observeError(Object.assign(new Error('invalid x-api-key'), { type: 'auth', retryable: false, httpStatus: 401 }));
+      expect(monitor.snapshot().kind).toBe('auth-rejected');
+      expect(monitor.snapshot().message).toBe('anthropic rejected the credential (invalid x-api-key)');
+      expect(monitor.snapshot().actions.map((a) => a.id)).toEqual(['refresh', 'recheck']);
+    } finally { monitor.dispose(); }
+  });
+
+  test('a re-check the account still refuses stays account-refused and says so, and one it passes clears it', async () => {
+    let answer: Error | null = typed(LIMIT);
+    const { monitor, alerts } = harness({ source: { probe: async () => { if (answer) throw answer; } } });
+    try {
+      monitor.observeError(typed(LIMIT));
+      const still = await monitor.runAction('recheck');
+      expect(still.kind).toBe('account-refused');
+      expect(still.message).toContain('refuses the account, still, after');
+      expect(still.lastAction).toMatchObject({ id: 'recheck', ok: false, message: expect.stringContaining('still refuses the account, not the credential') });
+      answer = null;
+      await monitor.runAction('recheck');
+      expect(monitor.snapshot().kind).toBe('ok');
+      expect(alerts.at(-1)!.kind).toBe('account-refused-clear');
+    } finally { monitor.dispose(); }
   });
 });

@@ -43,7 +43,7 @@ export const PIPED_TURN_CAP_MS = 120_000;
 export function createPipedTurns(
   primaryAgentName: string,
   out: PipedOutput,
-  hint: (errorType: string | undefined) => string | undefined = () => undefined,
+  hint: (errorType: string | undefined, errorText?: string) => string | undefined = () => undefined,
   showsItself: (tool: string) => boolean = () => false,
 ): PipedTurns {
   const streams = new Map<string, 'open' | 'failed'>();
@@ -95,7 +95,7 @@ export function createPipedTurns(
         out.write('\n');
       }
     }
-    const ended = primary && step?.show === 'ended' ? turnEndedLine(step, hint(step.errorType)) : undefined;
+    const ended = primary && step?.show === 'ended' ? turnEndedLine(step, hint(step.errorType, step.errorText)) : undefined;
     if (ended) out.error(ended);
     if (!TURN_SETTLED_TRACES.has(event.type)) {
       streams.set(agent, 'failed');

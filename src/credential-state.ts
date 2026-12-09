@@ -4,6 +4,7 @@ export type CredentialStateKind =
   | 'ok'
   | 'quota-spent'
   | 'quota-unreadable'
+  | 'account-refused'
   | 'auth-expiring'
   | 'auth-expired'
   | 'auth-rejected'
@@ -101,6 +102,35 @@ export function isAuthFailure(error: unknown): boolean {
   return status === 401 || status === 403;
 }
 
+export type AccountRefusalReason = 'usage-limit' | 'low-balance' | 'org-disabled';
+
+export interface AccountRefusal {
+  reason: AccountRefusalReason;
+  // Epoch ms the provider says access returns, where its text names a time (read as UTC).
+  until?: number;
+}
+
+const ACCOUNT_HINTS: Readonly<Record<AccountRefusalReason, string>> = Object.freeze({
+  'usage-limit': "Wait for the limit to reset, or raise it in the provider's console, then re-check; another key of the same account is refused the same way.",
+  'low-balance': "Top up the account's balance in the provider's console, then re-check; another key of the same account is refused the same way.",
+  'org-disabled': 'Ask the provider about the organization, and re-check once it says the organization is enabled; another key of the same account is refused the same way.',
+});
+
+// The provider refusing the account, not the credential. Membrane types these `auth`, on purpose, so that no
+// caller retries them (its ACCOUNT_REFUSAL_PATTERN), and gives only the text, so the text is matched here: the
+// usage limit of an organization or a workspace, a credit balance too low, an organization disabled.
+export function accountRefusal(text: string): AccountRefusal | undefined {
+  if (/reached your specified API usage limits/i.test(text)) {
+    const m = /regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{1,2}):(\d{2})(?::(\d{2}))?)?/i.exec(text);
+    if (!m) return { reason: 'usage-limit' };
+    const until = Date.parse(`${m[1]}T${(m[2] ?? '0').padStart(2, '0')}:${m[3] ?? '00'}:${m[4] ?? '00'}Z`);
+    return Number.isNaN(until) ? { reason: 'usage-limit' } : { reason: 'usage-limit', until };
+  }
+  if (/credit balance is too low/i.test(text)) return { reason: 'low-balance' };
+  if (/organization has been disabled/i.test(text)) return { reason: 'org-disabled' };
+  return undefined;
+}
+
 export class CredentialMonitor {
   private readonly source: CredentialSource;
   private readonly meter: QuotaMeter | null;
@@ -168,7 +198,28 @@ export class CredentialMonitor {
   }
 
   private authHasPrecedence(): boolean {
-    return this.state.kind.startsWith('auth-') && this.state.kind !== 'auth-expiring';
+    return (this.state.kind.startsWith('auth-') && this.state.kind !== 'auth-expiring') || this.state.kind === 'account-refused';
+  }
+
+  // The provider's answer blocks every call until a success or a probe says otherwise.
+  private blocked(): boolean {
+    return this.state.kind.startsWith('auth-') || this.state.kind === 'account-refused';
+  }
+
+  private accountRefused(refusal: AccountRefusal, detail: string, after?: string): PendingState {
+    const reason = refusal.reason === 'usage-limit'
+      ? 'its API usage limit is reached' + (refusal.until !== undefined ? `; access returns ${new Date(refusal.until).toISOString()}` : '')
+      : refusal.reason === 'low-balance' ? 'its credit balance is too low' : 'the organization is disabled';
+    return {
+      kind: 'account-refused',
+      message: `${this.source.provider} refuses the account${after ? `, still, after ${after}` : ''}: ${reason} — not the credential (${trim(detail)})`,
+      rotatable: false,
+      ...(refusal.until !== undefined ? { until: refusal.until } : {}),
+      actions: [
+        { id: 'recheck', label: 'Re-check', hint: ACCOUNT_HINTS[refusal.reason] },
+        ...(this.source.setToken ? [{ id: 'set-token' as const, label: 'Use another account', hint: 'Pastes a token of a different account for this process.' }] : []),
+      ],
+    };
   }
 
   private applyMeterVerdict(): void {
@@ -194,9 +245,14 @@ export class CredentialMonitor {
     if (this.disposed) return;
     if (!isAuthFailure(error)) return;
     if (this.state.kind === 'auth-login-required') return;
+    const detail = isRecord(error) && typeof error.message === 'string' ? error.message : 'authentication rejected';
+    const refusal = accountRefusal(detail);
+    if (refusal) {
+      this.transition(this.accountRefused(refusal, detail));
+      return;
+    }
     const expiresAt = this.expiry();
     const expired = expiresAt !== undefined && expiresAt <= this.now();
-    const detail = isRecord(error) && typeof error.message === 'string' ? error.message : 'authentication rejected';
     const status = isRecord(error) ? error.httpStatus ?? error.status : undefined;
     const disabledLogin = status !== 401 && status !== 403 && detail === this.source.loginDisabledReason;
     this.transition({
@@ -434,16 +490,21 @@ export class CredentialMonitor {
       if (id === 'recheck') {
         return [true, `${what}; nothing to verify for ${this.source.provider} (no probe) — state unchanged`];
       }
-      if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
+      if (this.blocked()) this.settleAfterAuth();
       return [true, `${what}; not verified (no probe for ${this.source.provider}) — the next call will tell`];
     }
     try {
       await this.source.probe();
-      if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
+      if (this.blocked()) this.settleAfterAuth();
       return [true, `${what}; credential verified`];
     } catch (err) {
       if (isAuthFailure(err)) {
         const reason = err instanceof Error ? err.message : String(err);
+        const refusal = accountRefusal(reason);
+        if (refusal) {
+          this.transition(this.accountRefused(refusal, reason, what));
+          return [false, `${what}, but the provider still refuses the account, not the credential`];
+        }
         this.transition({
           kind: 'auth-rejected',
           message: `${this.source.provider} still rejects the credential after ${what} (${trim(reason)})`,
