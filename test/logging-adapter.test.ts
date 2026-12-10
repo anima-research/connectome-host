@@ -145,8 +145,8 @@ describe('LoggingAnthropicAdapter.withEffort', () => {
       ['claude-sonnet-5', [5, 0]], ['claude-haiku-5-5', [5, 5]], ['claude-opus-5-5', [5, 5]], ['claude-opus-4-10', [4, 10]],
       ['Claude-Opus-5-5', [5, 5]], ['anthropic/claude-opus-4.7', [4, 7]], ['us.anthropic.claude-haiku-4-5-20251001-v1:0', [4, 5]],
       ['claude-opus-5-5[1m]', [5, 5]],
-      // A family the rule has never heard of: how Fable and Mythos arrived.
-      ['claude-fable-5-1', undefined], ['claude-mythos-preview', undefined], ['claude-newfamily-6', undefined],
+      // Fable and Mythos place as generation 5, Mythos Preview as [5, 0]; a family the rule has never heard of doesn't (R2-3).
+      ['claude-fable-5-1', [5, 1]], ['claude-mythos-5-2', [5, 2]], ['claude-mythos-preview', [5, 0]], ['claude-newfamily-6', undefined],
       ['gpt-5.6-sol', undefined], ['', undefined],
     ];
     for (const [model, version] of cases) expect([model, claudeVersion(model)]).toEqual([model, version]);
@@ -154,7 +154,7 @@ describe('LoggingAnthropicAdapter.withEffort', () => {
 
   test('a Claude id the rule cannot place gets the effort (stream() recovers from a refusal); a non-Claude id does not', () => {
     // New family names, mixed case, a dotted version, a two-digit minor: all sent (R1-1).
-    for (const model of ['claude-newfamily-6', 'claude-fable-5-1', 'claude-mythos-preview', 'Claude-Opus-5-5', 'anthropic/claude-opus-4.7', 'claude-opus-4-10', 'claude-opus-5-5[1m]']) {
+    for (const model of ['claude-newfamily-6', 'claude-fable-5-1', 'claude-mythos-5-2', 'Claude-Opus-5-5', 'anthropic/claude-opus-4.7', 'claude-opus-4-10', 'claude-opus-5-5[1m]']) {
       expect([model, withEffort('xhigh', { ...baseRequest, model }).extra]).toEqual([model, { output_config: { effort: 'xhigh' } }]);
     }
     // The refusals hold in every spelling.

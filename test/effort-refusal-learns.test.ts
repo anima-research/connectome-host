@@ -1,13 +1,13 @@
 import { afterEach, describe, test, expect, spyOn } from 'bun:test';
 import type { ProviderRequest } from '@animalabs/membrane';
 import Anthropic from '@anthropic-ai/sdk';
-import { LoggingAnthropicAdapter, clearEffortRefusals, isEffortRefusal, modelAcceptsEffort, withoutEffort } from '../src/logging-adapter.js';
+import { LoggingAnthropicAdapter, clearEffortRefusals, isEffortRefusal, modelAcceptsEffort, modelKnownToAcceptEffort, withoutEffort } from '../src/logging-adapter.js';
 
 // A model the host doesn't know to refuse an effort gets it; a 400 whose own
 // message names the effort, before anything streamed, teaches the process: the
 // request goes again without it, and the level is dropped for that model for
-// the life of the process, with one line said per model and level. No row per
-// model release.
+// the life of the process, with the refusal said once per model and level and
+// then the one line that the level isn't sent. No row per model release.
 describe('an effort refusal teaches the adapter', () => {
   type Reasoning = () => { enabled: boolean; budgetTokens: number; effort?: 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' };
   let warn: ReturnType<typeof spyOn> | undefined;
@@ -160,5 +160,40 @@ describe('an effort refusal teaches the adapter', () => {
     await expect(live.stream(req, { onChunk: () => {} })).rejects.toThrow('effort is not supported');
     expect(bodies).toHaveLength(1);
     expect(modelAcceptsEffort('claude-haiku-5-5', 'low')).toBe(true);
+  });
+
+  test('a 400 about a per-turn effort inside a message is thrown as it is: one request, nothing learned (R2-1)', async () => {
+    warn = spyOn(console, 'error').mockImplementation(() => {});
+    const model = 'claude-opus-5-5';
+    const perTurn = () => bad(400, 'messages.3: output_config.effort requires a model that supports per-turn effort; this model does not');
+    const w = wire(() => ({ enabled: false, budgetTokens: 0, effort: 'high' }), () => perTurn());
+    await expect(w.stream(model)).rejects.toThrow(/per-turn effort/);
+    expect(w.bodies.map(effortOf)).toEqual(['high']);
+    expect(modelAcceptsEffort(model, 'high')).toBe(true);
+    // membrane 0.10.4 marks the refusal itself; the mark alone is enough, whatever the wording.
+    expect(isEffortRefusal({ httpStatus: 400, message: '400 {"error":{"message":"effort cannot change when thinking is disabled on this model"}}', systemChangeRefused: true })).toBe(false);
+    expect(isEffortRefusal({ httpStatus: 400, message: '400 {"error":{"message":"messages.2.output_config: Extra inputs are not permitted"}}' })).toBe(false);
+    expect(warn.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[reasoning-effort]'))).toEqual([]);
+  });
+
+  test('a 400 whose body has no message field, and echoes the request, is thrown as it is: one request, nothing learned (R2-2)', async () => {
+    warn = spyOn(console, 'error').mockImplementation(() => {});
+    const model = 'claude-opus-5-5';
+    const echo = () => Anthropic.APIError.generate(400, { error: 'Bad Request', request: { output_config: { effort: 'high' } } } as never, undefined, new Headers());
+    const w = wire(() => ({ enabled: false, budgetTokens: 0, effort: 'high' }), () => echo());
+    await expect(w.stream(model)).rejects.toThrow();
+    expect(w.bodies.map(effortOf)).toEqual(['high']);
+    expect(modelAcceptsEffort(model, 'high')).toBe(true);
+    expect(isEffortRefusal({ httpStatus: 400, message: '400 {"error":{"type":"invalid_request_error"},"request":{"output_config":{"effort":"high"}}}' })).toBe(false);
+  });
+
+  test('Fable and Mythos 5.x are known to take every level, and Mythos Preview every level but xhigh (R2-3)', () => {
+    for (const model of ['claude-fable-5-2', 'claude-fable-5', 'claude-mythos-5-2', 'claude-mythos-5-1-20260301', 'anthropic/claude-fable-5.1']) {
+      for (const level of ['low', 'medium', 'high', 'xhigh', 'max'] as const) expect({ model, level, known: modelKnownToAcceptEffort(model, level) }).toEqual({ model, level, known: true });
+    }
+    expect(modelKnownToAcceptEffort('claude-mythos-preview', 'max')).toBe(true);
+    expect(modelKnownToAcceptEffort('claude-mythos-preview', 'xhigh')).toBe(false);
+    expect(modelAcceptsEffort('claude-mythos-preview', 'xhigh')).toBe(false);
+    expect(modelKnownToAcceptEffort('claude-nova-6', 'low')).toBe(false);
   });
 });

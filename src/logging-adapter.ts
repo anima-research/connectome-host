@@ -64,6 +64,7 @@ import { appendFileSync } from 'node:fs';
 import { parseLoggedCall, summarizeCacheControls, type ProviderCallRecord } from './call-ledger.js';
 import { describeErrorObject } from './logging-error-fields.js';
 import { MAX_RECORD_BYTES, serializeRecordOutcome, type RecordKept } from './logging-record.js';
+import { extractProviderErrorFields } from '@animalabs/membrane';
 
 export type ReasoningGetter = () => {
   enabled: boolean;
@@ -93,24 +94,26 @@ export function effortModelKey(model: string): string {
 /** A Claude id's version as a (major, minor) pair, read from the id:
  *  `claude-haiku-4-5-20251001` is [4, 5], `claude-opus-4-20250514` is [4, 0],
  *  `claude-opus-4-10` is [4, 10], `claude-3-5-sonnet-20241022` is [3, 5].
- *  Undefined for an id the rule can't place: a family it doesn't know (how
- *  Fable and Mythos arrived), or no version. Compared as a pair, never as a
- *  decimal, so a two-digit minor reads right. */
+ *  Fable and Mythos 5.x place as generation 5, and Mythos Preview as [5, 0].
+ *  Undefined for an id the rule can't place: a family it doesn't know, or no
+ *  version. Compared as a pair, never as a decimal, so a two-digit minor reads
+ *  right. */
 export function claudeVersion(model: string): [number, number] | undefined {
   const id = effortModelKey(model);
   if (/(^|[/.:])claude-([1-3]|v[12]|instant)(?!\d)/.test(id)) {
     const m = /claude-(\d)(?:-(\d))?/.exec(id);
     return m ? [Number(m[1]), m[2] !== undefined ? Number(m[2]) : 0] : [2, 0];
   }
-  const m = /(^|[/.:])claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(id);
-  if (!m) return undefined;
+  const m = /(^|[/.:])claude-(?:opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(id);
+  if (!m) return /(^|[/.:])claude-mythos-preview(?!\d)/.test(id) ? [5, 0] : undefined;
   return [Number(m[2]), m[3] !== undefined ? Number(m[3]) : 0];
 }
 
 /** Effort levels a Claude id is known to refuse with a 400. The set of
  *  models that refuse is closed, since every one of them has shipped: nothing
  *  before 4.5 takes `output_config.effort`; Haiku 4.5 and Sonnet 4.5 don't;
- *  Opus 4.5 takes low/medium/high; the 4.6 pair takes max but not xhigh. Any
+ *  Opus 4.5 takes low/medium/high; the 4.6 pair takes max but not xhigh;
+ *  Mythos Preview takes max but not xhigh. Any
  *  other `claude-` id, a family this rule has never heard of included, is not
  *  known to refuse, and gets the effort; a refusal then teaches the process
  *  (recordEffortRefusal) for the id's normalized spelling. An id that isn't a
@@ -121,6 +124,7 @@ function knownToRefuseEffort(model: string, level: EffortLevel): boolean {
   const id = effortModelKey(model);
   if (!/(^|[/.:])claude-/.test(id)) return true;
   if (refusedEffort.has(`${id}:${level}`)) return true;
+  if (/(^|[/.:])claude-mythos-preview(?!\d)/.test(id)) return level === 'xhigh';
   const version = claudeVersion(model);
   if (!version) return false;
   const [major, minor] = version;
@@ -160,16 +164,17 @@ export function modelAcceptsEffort(model: string, level: EffortLevel): boolean {
 const refusedEffort = new Set<string>();
 
 /** The provider's own message out of an error: the SDK renders a 400 as
- *  `400 {…the body…}`, and membrane keeps that text; the body's
- *  error.message is what names the field refused. */
+ *  `400 {…the body…}`, and membrane keeps that text; the body's message
+ *  field, read as membrane reads it, is what names the field refused. A body
+ *  that parses but has no message field gives nothing, not the text: such a
+ *  body can echo the request, effort and all (R2-2). */
 export function providerMessage(error: unknown): string {
   const text = String((error as { message?: unknown } | null)?.message ?? error);
   const brace = text.indexOf('{');
   if (brace >= 0) {
     try {
-      const body = JSON.parse(text.slice(brace)) as { error?: { message?: unknown }; message?: unknown };
-      const inner = body?.error?.message ?? body?.message;
-      if (typeof inner === 'string') return inner;
+      const fields = extractProviderErrorFields(JSON.parse(text.slice(brace)));
+      return typeof fields.message === 'string' ? fields.message : '';
     } catch { /* not a JSON body: the text as it is */ }
   }
   return text;
@@ -186,10 +191,15 @@ function describeError(error: unknown): string {
  *  one key sent under it, so a 400 about `output_config.format` on a request
  *  that also carried an effort is not read as an effort refusal. */
 export function isEffortRefusal(error: unknown, effortWasOnlyOutputConfigKey = true): boolean {
-  const e = error as { httpStatus?: number; status?: number; rawError?: { status?: number } } | null;
+  const e = error as { httpStatus?: number; status?: number; rawError?: { status?: number }; systemChangeRefused?: boolean } | null;
   const status = e?.httpStatus ?? e?.status ?? e?.rawError?.status;
   if (status !== 400) return false;
+  // A refusal of a per-turn effort (membrane's system_change row, marked
+  // systemChangeRefused from 0.10.4; the API names the message's path) says
+  // nothing about the top-level level, and the request isn't sent again.
+  if (e?.systemChangeRefused === true) return false;
   const message = providerMessage(error);
+  if (/^messages\.\d+/.test(message)) return false;
   if (/\beffort\b/i.test(message)) return true;
   return effortWasOnlyOutputConfigKey && /output_config/i.test(message);
 }
@@ -1109,6 +1119,10 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
           onChunk: (chunk) => { delivered = true; callbacks.onChunk(chunk); },
           ...(callbacks.onContentBlock ? { onContentBlock: (i: number, b: unknown) => { delivered = true; callbacks.onContentBlock!(i, b); } } : {}),
           ...(callbacks.onThinkingSignature ? { onThinkingSignature: (i: number, s: string) => { delivered = true; callbacks.onThinkingSignature!(i, s); } } : {}),
+          // membrane 0.10's tool-input deltas, after onContentBlock in its own streams; named loosely so the lockfile's membrane needn't know them.
+          ...(typeof (callbacks as unknown as Record<string, unknown>).onToolInputDelta === 'function'
+            ? { onToolInputDelta: (i: number, s: string) => { delivered = true; ((callbacks as unknown as Record<string, unknown>).onToolInputDelta as (i: number, s: string) => void)(i, s); } }
+            : {}),
         }
       : callbacks;
     let response: ProviderResponse;
