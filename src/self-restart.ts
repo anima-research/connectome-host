@@ -41,9 +41,10 @@ function readJson<T>(path: string): T | null {
 
 export class SelfRestartState {
   readonly bootId: string;
-  /** The monotonic reading at this process's start, set by the first lifecycle
-   *  module built in it and kept across a session switch, like bootId: a floor
-   *  on the time since the last self-restart's return. */
+  /** The monotonic reading when the host builds its first framework, after its
+   *  startup probes: set by the first lifecycle module built in this process
+   *  and kept across a session switch, like bootId. A floor on the time since
+   *  the last self-restart's return. */
   startedMono: number | null = null;
   private headless = false;
   private armed: { dataDir: string; request: SelfRestartRequest } | null = null;

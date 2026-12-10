@@ -281,6 +281,25 @@ describe('LifecycleModule', () => {
     expect(six.error).toBe("Nothing was armed: the last self-restart's return is recorded at 2026-10-20T12:05:00.000+00:00 [UTC], so the cooldown counts from this host's start, and restarts are at least 10 minutes apart. The next one can be asked for from 2026-10-20T12:10:00.000+00:00 [UTC].");
   });
 
+  test('a host back from its own self-restart, on a steady clock, is refused and armed in the plain words, to the millisecond', async () => {
+    // Built at monotonic 0 and 12:00:00.000; start() stamps the return 400 ms later on both clocks, as the framework's build takes.
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-z', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));
+    let clock = new Date('2026-10-20T12:00:00.000Z');
+    let mono = 0;
+    const { module, ctx } = setup({ dataDir, now: () => clock, monotonic: () => mono });
+    clock = new Date('2026-10-20T12:00:00.400Z'); mono = 400;
+    await module.start(ctx);
+    clock = new Date('2026-10-20T12:05:00.400Z'); mono = 5 * 60_000 + 400;
+    const within = await module.handleToolCall(call({ reason: 'probe' }));
+    expect(within.success).toBe(false);
+    expect(within.error).toBe("Nothing was armed: the host's last self-restart came back at 2026-10-20T12:00:00.400+00:00 [UTC], and restarts are at least 10 minutes apart. The next one can be asked for from 2026-10-20T12:10:00.400+00:00 [UTC].");
+    clock = new Date('2026-10-20T12:11:00.400Z'); mono = 11 * 60_000 + 400;
+    const after = await module.handleToolCall(call({ reason: 'probe' }));
+    expect(after.success).toBe(true);
+    expect(String(after.data)).toStartWith('Restart armed at');
+  });
+
   test('a session switch builds a new module on the same state, and the host\'s start stays where it was', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
     writeFileSync(join(dataDir, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-z', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));

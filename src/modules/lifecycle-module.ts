@@ -259,10 +259,11 @@ export class LifecycleModule implements Module {
 
     const now = this.now();
     const last = this.state.lastCompleted(this.dataDir);
-    // The time since the last return is never less than this process's awake
-    // time: the return happened at or before this process started. So a clock
-    // stepped back after the return (a first NTP sync, a restored snapshot)
-    // can neither drop the cooldown nor hold it past one cooldown from start.
+    // The time since the last return is never less than the time since this
+    // host built its first framework (after its startup probes): the return
+    // happened at or before that. So a clock stepped back after the return (a
+    // first NTP sync, a restored snapshot) can neither drop the cooldown nor
+    // hold it past one cooldown from that reading.
     let fromStartNote: string | null = null;
     if (last && this.cooldownMs > 0) {
       const back = Date.parse(last.backAt);
@@ -270,13 +271,17 @@ export class LifecycleModule implements Module {
         const wall = now.getTime() - back;
         const up = this.monotonic() - (this.state.startedMono ?? this.monotonic());
         const since = Math.max(wall, up);
-        // Worded by which term decides, not by the sign of the wall difference.
-        const fromStart = up > wall;
+        // Worded by which term decides. A host's own return is stamped in
+        // start(), a little after the first module read the start, so on a
+        // steady clock the floor leads the wall difference by that build time;
+        // the floor's wording is for a lead of a minute or more, or a return
+        // recorded after now.
+        const fromStart = wall < 0 || up - wall >= 60_000;
         const came = fromStart
           ? `the last self-restart's return is recorded at ${this.when(last.backAt)}${wall < 0 ? ', after now' : ''}, so the cooldown counts from this host's start`
           : `the host's last self-restart came back at ${this.when(last.backAt)}`;
         if (since < this.cooldownMs) {
-          const next = new Date(now.getTime() + (this.cooldownMs - since));
+          const next = new Date(fromStart ? now.getTime() + (this.cooldownMs - since) : back + this.cooldownMs);
           return {
             success: false,
             isError: true,
@@ -285,7 +290,7 @@ export class LifecycleModule implements Module {
               `at least ${this.cooldownMs / 60_000} minutes apart. The next one can be asked for from ${this.when(next.toISOString())}.`,
           };
         }
-        if (fromStart) {
+        if (fromStart && wall < this.cooldownMs) { // the note only where the wall alone would have refused
           fromStartNote = `The last self-restart's return is recorded at ${this.when(last.backAt)}${wall < 0 ? ', after now' : ''}, so the cooldown ` +
             'between restarts was counted from this host\'s start, and has passed. ';
         }
