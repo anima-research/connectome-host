@@ -546,11 +546,12 @@ describe('AF background refusals through the shared adapter into Home', () => {
     onProcess: async (event: any) => event.type !== 'external-message' ? {}
       : { addMessages: [{ participant: 'user', content: [{ type: 'text' as const, text: String(event.content) }] }], requestInference: true },
   } as unknown as Module;
-  // Real main turns on the installed AF. AF 0.36.0 substitutes 'unknown' for a
-  // missing category before it alerts, so Home cannot tell the two apart and
-  // must not claim more than it knows for either.
-  test("a main-turn refusal with no category or a literal 'unknown' says older AF releases also send it for none", async () => {
-    const rendered: string[][] = [];
+  // Real main turns on the installed AF. AF 0.36.0 substituted 'unknown' for
+  // a missing category before it alerted; from 0.37.2 the alert carries none,
+  // so Home tells the two apart: a missing category is said as missing, and a
+  // literal 'unknown' still notes that older releases sent it for none.
+  test("a main-turn refusal with no category says so, and one with a literal 'unknown' says older AF releases also sent it for none", async () => {
+    const rendered: Array<[string | undefined, string[]]> = [];
     for (const category of [undefined, 'unknown']) {
       const h = await harness();
       const dir = await scratch();
@@ -574,12 +575,17 @@ describe('AF background refusals through the shared adapter into Home', () => {
         await h.settle();
         const lines = incidentPost(h).content.split('\n');
         expect(lines[1]).toContain('incident: refusal');
-        rendered.push(lines);
+        rendered.push([category, lines]);
       } finally { await framework.stop(); }
     }
-    for (const lines of rendered) {
-      expect(lines).toContain('Provider category: `unknown` (older Agent Framework releases also send this when none was supplied)');
-      expect(lines).not.toContain('Provider category: `unknown`');
+    for (const [category, lines] of rendered) {
+      if (category === undefined) {
+        expect(lines).toContain('No provider category supplied.');
+        expect(lines.some((l) => l.startsWith('Provider category:'))).toBe(false);
+      } else {
+        expect(lines).toContain('Provider category: `unknown` (older Agent Framework releases also send this when none was supplied)');
+        expect(lines).not.toContain('Provider category: `unknown`');
+      }
     }
   }, 20_000);
   // R6-1: AF runs completeTurn (inference:completed) before it checks the
