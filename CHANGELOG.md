@@ -6,6 +6,128 @@ release time — see [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## Unreleased
 
+## 0.30.0 — 2026-12-02
+
+### Added
+
+- `modules.identity.homes` lists further home nodes beside `home`, and the
+  agent can register with each: every home has a key and a registration
+  record of its own (`identity-key.<home>.pem` and `.json` beside the first
+  home's). An MCPL server's `access` and an `identity--request` service are
+  of `home` unless they name another home, as `"<name>@<home>"`. With
+  several homes `identity--accept_invite` takes `home`, and
+  `identity--status` shows the agent's standing with each. With one home,
+  the identity tools' descriptions and what they answer are worded as
+  before.
+
+- Add autobiographical-only `compressionInstructions.templates` with shared
+  Context Manager validation; templates need no preset and omitted slots
+  preserve built-ins. Frontdesk and passthrough reject this option. Unrelated
+  strategy keys retain existing admission and retired-field warnings.
+  When this option is present, construction rejects separate host/framework
+  Context Manager classes with a deduplication error rather than silently
+  dropping templates. Custom extension factories keep their own contract.
+  See `docs/compression-instructions.md` for slot usage, scope and dependency
+  compatibility.
+- The agent memory guide keeps its advice for residents on the default
+  instructions and advises residents whose recipes set `compressionInstructions`
+  to read summaries with the recipe's framing in mind. The built-in
+  instructions are unchanged for recipes without templates.
+
+### Changed
+
+- A recipe with `modules.instructions` at `position: "beforeUser"`, deprecated
+  in 0.25.0, gets a `[deprecated]` line at start saying so and what the
+  position costs (a request rebuilt mid-turn can put the block between a tool
+  call and its result; it moves as `"afterUser"` does, missing the prompt cache
+  whenever a newer user message arrives), as `modules.mcplAdmin.surface` and
+  `conversations` do. Until now the README, the changelog and the recipe type
+  said so, but startup didn't.
+
+- An identity registration stays with the home that holds it. The key file
+  (`IDENTITY_KEY_FILE`, or `identity-key.pem` in the data dir) belongs to
+  the home its record names, so a recipe whose `modules.identity.home`
+  changes no longer pairs the old home's key and record with the new home:
+  the new home gets a key of its own and can be registered with, and the
+  old registration is used again once the recipe names its home, as `home`
+  or in `homes`.
+- In an MCPL server's `access`, in `modules.identity.audience` and in an
+  `identity--request` service, what follows the last `@` names the home.
+  A name that held an `@` for another reason was sent whole to the one
+  home, and is now refused unless what follows the `@` is one of the
+  host's homes.
+- Only a host whose home is `id.animalabs.ai` knows the `orrery` and
+  `eidoverse` services before the home's directory answers. A host with
+  another home lists what that home's directory lists, where it used to
+  list those two at their animalabs addresses as well. Where that
+  directory hasn't answered and nothing else is known of the home's
+  services, `identity--request` says its service list couldn't be read,
+  not that there's no such service.
+
+### Fixed
+
+- `/budget` refuses an argument that doesn't come to a whole number of
+  tokens, naming it, as it refused `-5` and `abc`: it takes digits with an
+  optional decimal part, an optional leading `+` and an optional `k`/`m`
+  (`200000`, `150k`, `1.5m`, `.5k`, `200000.0`); exponents (`1e5`), other
+  signs, separators (`200,000`, `200 000`, `200_000`) and trailing words are
+  refused, the whole argument with them. Before, `parseInt` read `1e5` as 1,
+  `200,000` as 200 and `150abc` as 150, and `200 000` lost everything after
+  its first word, and the command set that for every agent, confirming it as
+  a success. The confirmation and the listing show the exact count beside the
+  rounded one where rounding hid it (`1.0k (1,001)`).
+
+- If a subagent's context can't be compiled, peek reports `contextError`
+  instead of an empty message count and snippet. The Web UI marks retained
+  context previews stale after a failed refresh and disables rollback from a
+  stale context document until it refreshes successfully.
+
+- **A model's window and maximum output are read from Anthropic's Models API
+  at start**, once per model the recipe names (the resident's, the subagents'
+  default, retrieval's), and kept in `data/model-facts.json`. The recipe loads
+  against the host's own table alone; then the kept facts are loaded, this
+  start's read replaces what it could read, and the fit is decided once, on
+  those: a recipe whose budget passes the model's window is refused at that
+  start, and where the refusal rests on the kept file rather than this
+  start's read, the line names the file, the read's date and `MODEL_FACTS=off`
+  as the way to start without it. So the `[fit]` check and the default
+  context budget know a model released after this host from its first start,
+  where before they knew only the models in the host's own table
+  (`model-limits.ts`, with the dates someone read the docs in its comment),
+  and a new model ran with no known window until a row landed (#693). The
+  table stands where the API can't be read: no credential, a gateway that
+  doesn't serve it, a model it doesn't know, or no network, each said once;
+  a kept entry is checked as the API's answer is, so a damaged file doesn't
+  stand in for the table. The read also keeps what the API says of the
+  model's effort levels, thinking types and lifecycle; a model past `active`
+  is said at start with its retirement date. `MODEL_FACTS=off` turns the load
+  and the read off; behind a gateway (`ANTHROPIC_BASE_URL`), which may not
+  serve the endpoint, the read runs only with `MODEL_FACTS=on`.
+
+- A subagent's own requests now carry the recipe's prompt-caching settings
+  as the resident's do: an explicit `agent.promptCaching` reaches every spawn
+  and fork, a Bedrock subagent on a model the caching gate denies sends no
+  `cache_control` on its turns, and `agent.cacheTtl` is forwarded where the
+  provider takes it (#339). Before, spawn and fork built their agent config
+  without either, so agent-framework's default (caching on) applied to
+  subagents under a caching-off recipe. A subagent's compression calls still
+  take the host's one membrane default, set from the resident's model.
+
+- **In TUI mode, `console.error` and `console.warn` lines reach
+  `data/tui-error.log`** (#670), as readline mode's reach
+  `readline-error.log`: the host's recipe and MCPL warnings, agent-framework's
+  `[gate]`, `[framework]` and `[inference-failed]` lines among them, which
+  `/bug` reads from that file. Before, none did: Bun's console writes to the
+  terminal's descriptor itself, past the `process.stderr.write` the TUI
+  redirects, and OpenTUI's renderer then keeps console lines in an in-memory
+  overlay shown only under `SHOW_CONSOLE`. The overlay still gets its copy.
+
+- The Web UI's scrollbars are dark, like the rest of the page. The page set
+  no `color-scheme`, so browsers drew its scrollbars, and the native parts of
+  its inputs and selects, in the light scheme: a white bar beside every
+  scrolling panel. It now declares `color-scheme: dark`, and colours
+  scrollbars from the theme's neutral palette.
+
 ## 0.29.0 — 2026-11-28
 
 ### Breaking

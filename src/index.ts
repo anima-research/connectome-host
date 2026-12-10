@@ -67,11 +67,13 @@ import { waitToBeListed } from './fleet-begin.js';
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
+import { noticeHomeDirectory } from './modules/notice-home.js';
+import { randomUUID } from 'node:crypto';
 import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule } from './modules/identity-module.js';
+import { IdentityModule, identityHome } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -89,6 +91,8 @@ import { TURN_SETTLED_TRACES } from './state/turn-trace.js';
 import { readHostVersions, setCallLogPath, type HostVersions } from './bug-report.js';
 import { SessionManager, noStoreRefusal } from './session-manager.js';
 import { startFramework } from './start-framework.js';
+import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
+import { stopFramework } from './stop-framework.js';
 import { StartRefusal, currentForStart, releaseHere, type ReleaseHere } from './update/host.js';
 import { installCommandAt } from './update/install-command-name.js';
 import { childrenFilePath, trialPlaces } from './update/contract.js';
@@ -118,8 +122,9 @@ import {
   runningFit,
 } from './recipe.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
-import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
+import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
+import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
 import { AUDIT_STORES_FLAG, auditStoresFromEntry, checkActiveStore, placesOnTrial } from './update/audit-stores.js';
@@ -259,6 +264,8 @@ function resolveModel(recipe: Recipe): string {
 }
 
 let noticesRef: NoticesModule | null = null;
+// A process identity, not a fencing token. Single active host per journal in v1.
+const noticesRuntimeInstance = randomUUID();
 let instructionsRef: InstructionsModule | null = null;
 let installHere: ReleaseHere | null = null;
 let terminalAsker: SecretAsker | null = null;
@@ -278,6 +285,7 @@ async function createFramework(
   credentials: CredentialMonitor | null,
   subscriptionUnmetered = false,
   extensions?: ExtensionRegistry,
+  onCleanupStopFailed?: () => void,
 ): Promise<AgentFramework> {
   const model = resolveModel(recipe);
   const modules = recipe.modules ?? {};
@@ -290,17 +298,9 @@ async function createFramework(
 
   let subagentModule: SubagentModule | null = null;
   if (modules.subagents) {
-    const subagentConfig = typeof modules.subagents === 'object' ? modules.subagents : {};
-    subagentModule = new SubagentModule({
-      parentAgentName: agentName,
-      provider: resolveProvider(recipe),
-      formatter: recipe.agent.formatter,
-      defaultModel: subagentConfig.defaultModel || model,
-      defaultMaxTokens: subagentConfig.defaultMaxTokens,
-      ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
-      ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
-      timeZone,
-    });
+    // The recipe's promptCaching and cacheTtl ride in it, for each
+    // subagent's own config (#339).
+    subagentModule = new SubagentModule(subagentModuleConfig(recipe, agentName, model, timeZone));
     moduleInstances.push(subagentModule);
   }
 
@@ -394,6 +394,11 @@ async function createFramework(
       const noticesConfig = typeof modules.notices === 'object' ? modules.notices : {};
       noticesRef = new NoticesModule({
         agentName,
+        home: noticesConfig.home,
+        homeRuntime: noticesConfig.home ? {
+          directory: noticeHomeDirectory(resolve(config.dataDir), noticesConfig.home.logicalAgent),
+          instanceId: noticesRuntimeInstance,
+        } : undefined,
         statusChannels: noticesConfig.statusChannels,
         replyIn: noticesConfig.reply?.in,
         replyNot: noticesConfig.reply?.not,
@@ -461,11 +466,17 @@ async function createFramework(
 
   if (modules.identity !== undefined && modules.identity !== false) {
     const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
-    identityModule = new IdentityModule({
-      keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-      home: idCfg.home ?? process.env.IDENTITY_HOME ?? 'id.animalabs.ai',
-      ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
-    });
+    try {
+      identityModule = new IdentityModule({
+        keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
+        home: identityHome(idCfg, process.env),
+        ...(idCfg.homes ? { homes: idCfg.homes } : {}),
+        ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
+      });
+    } catch (err) {
+      // A home from IDENTITY_HOME is refused as a recipe's is: by its message, with no trace.
+      throw new StartRefusal(err instanceof Error ? err.message : String(err));
+    }
     moduleInstances.push(identityModule);
   }
 
@@ -574,84 +585,89 @@ agents: [agentConfig],
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,
   });
 
-  // An agent-framework without the heartbeat ignores modules.heartbeat: the
-  // agent then has no heartbeat or reminders at all, which is said here.
-  if (heartbeatOptions && !framework.getAllTools().some((tool) => tool.name.startsWith('heartbeat--'))) {
-    console.warn('[heartbeat] modules.heartbeat is on, but this agent-framework has no heartbeat (it came after 0.27.0), so the '
-      + 'agent has no heartbeat or reminders. Update agent-framework, or turn modules.heartbeat off and run heartbeat-mcpl '
-      + 'under mcpServers.heartbeat.');
-  }
-
-  if (historyModule) {
-    const cm = framework.getAgent(agentName)?.getContextManager();
-    if (cm) {
-      historyModule.bind(cm, framework.channels ?? undefined);
-    }
-  }
-
-  const autoContinueWarning = autoContinueSupportWarning(recipe, framework.getAgent(agentName) ?? undefined);
-  if (autoContinueWarning) console.warn(autoContinueWarning);
-
-  {
-    const alarmCapable = strategy as unknown as {
-      setQuarantineAlarmHandler?: (fn: (status: QuarantineStatus) => void) => void;
-    };
-    const notify = (framework as unknown as {
-      notifyOps?: (kind: string, agent: string, message: string, data?: Record<string, unknown>) => void;
-    }).notifyOps?.bind(framework);
-    if (alarmCapable.setQuarantineAlarmHandler && notify) {
-      alarmCapable.setQuarantineAlarmHandler((status) => {
-        const alert = quarantineAlarm(status);
-        notify(alert.kind, agentName, alert.message, alert.data);
-      });
+  try {
+    // An agent-framework without the heartbeat ignores modules.heartbeat: the
+    // agent then has no heartbeat or reminders at all, which is said here.
+    if (heartbeatOptions && !framework.getAllTools().some((tool) => tool.name.startsWith('heartbeat--'))) {
+      console.warn('[heartbeat] modules.heartbeat is on, but this agent-framework has no heartbeat (it came after 0.27.0), so the '
+        + 'agent has no heartbeat or reminders. Update agent-framework, or turn modules.heartbeat off and run heartbeat-mcpl '
+        + 'under mcpServers.heartbeat.');
     }
 
-    wireLoadRepairAlert(strategy, framework, agentName, storePath);
-  }
+    if (historyModule) {
+      const cm = framework.getAgent(agentName)?.getContextManager();
+      if (cm) {
+        historyModule.bind(cm, framework.channels ?? undefined);
+      }
+    }
 
-  aboutModule.setFramework(framework);
+    const autoContinueWarning = autoContinueSupportWarning(recipe, framework.getAgent(agentName) ?? undefined);
+    if (autoContinueWarning) console.warn(autoContinueWarning);
 
-  if (subagentModule) {
-    subagentModule.setFramework(framework);
-  }
+    {
+      const alarmCapable = strategy as unknown as {
+        setQuarantineAlarmHandler?: (fn: (status: QuarantineStatus) => void) => void;
+      };
+      const notify = (framework as unknown as {
+        notifyOps?: (kind: string, agent: string, message: string, data?: Record<string, unknown>) => void;
+      }).notifyOps?.bind(framework);
+      if (alarmCapable.setQuarantineAlarmHandler && notify) {
+        alarmCapable.setQuarantineAlarmHandler((status) => {
+          const alert = quarantineAlarm(status);
+          notify(alert.kind, agentName, alert.message, alert.data);
+        });
+      }
 
-  subscriptionGcModule?.setFramework(framework);
-  if (noticesModule) {
-    noticesModule.setKnownServers(finalServers.map((server) => server.id));
-    noticesModule.setFramework(framework);
-  }
-  if (activityModule) {
-    activityModule.setFramework(framework);
-  }
+      wireLoadRepairAlert(strategy, framework, agentName, storePath);
+    }
 
-  if (channelModeModule) {
-    channelModeModule.setFramework(framework);
-  }
+    aboutModule.setFramework(framework);
 
-  for (const instance of extensionModules) {
-    const hooked = instance as unknown as { setFramework?: (f: AgentFramework) => void };
-    hooked.setFramework?.(framework);
-  }
+    if (subagentModule) {
+      subagentModule.setFramework(framework);
+    }
 
-  if (mcplAdminModule) {
-    mcplAdminModule.setFramework(framework);
-    mcplAdminModule.setOperatorServers(allServers);
-    if (identityModule) mcplAdminModule.setIdentity(identityModule);
-  }
+    subscriptionGcModule?.setFramework(framework);
+    if (noticesModule) {
+      noticesModule.setKnownServers(finalServers.map((server) => server.id));
+      noticesModule.setFramework(framework);
+    }
+    if (activityModule) {
+      activityModule.setFramework(framework);
+    }
 
-  if (workspaceModule) {
-    workspaceModule.initStore(framework.getStore());
-  }
+    if (channelModeModule) {
+      channelModeModule.setFramework(framework);
+    }
 
-  if (fleetModule) {
-    fleetModule.setStoreSync(() => framework.getStore().sync());
-  }
+    for (const instance of extensionModules) {
+      const hooked = instance as unknown as { setFramework?: (f: AgentFramework) => void };
+      hooked.setFramework?.(framework);
+    }
 
-  if (webUiModule) {
-    (framework as unknown as Record<symbol, WebUiModule>)[webUiModuleSymbol] = webUiModule;
-  }
+    if (mcplAdminModule) {
+      mcplAdminModule.setFramework(framework);
+      mcplAdminModule.setOperatorServers(allServers);
+      if (identityModule) mcplAdminModule.setIdentity(identityModule);
+    }
 
-  return framework;
+    if (workspaceModule) {
+      workspaceModule.initStore(framework.getStore());
+    }
+
+    if (fleetModule) {
+      fleetModule.setStoreSync(() => framework.getStore().sync());
+    }
+
+    if (webUiModule) {
+      (framework as unknown as Record<symbol, WebUiModule>)[webUiModuleSymbol] = webUiModule;
+    }
+
+    return framework;
+  } catch (error) {
+    await stopAfterFailedSetup(framework, onCleanupStopFailed);
+    throw error;
+  }
 }
 
 const webUiModuleSymbol = Symbol.for('connectome-host:web-ui-module');
@@ -834,7 +850,7 @@ async function runPiped(app: AppContext) {
       await mkdir(dir, { recursive: true }).catch(() => {});
       await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
     }
-    await app.framework.stop();
+    await stopFramework(app.framework);
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
     return;
@@ -898,7 +914,7 @@ async function runPiped(app: AppContext) {
     await new Promise<void>(r => rl.on('close', r));
     app.stopping = true;
     console.log('\nShutting down...');
-    await app.framework.stop();
+    await stopFramework(app.framework);
     if (restarting) {
       await stopWebUiServer().catch((error: unknown) => {
         terminal.say(`[webui] closing the Web UI's server for the restart failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -939,6 +955,7 @@ async function main() {
   await waitToBeListed();
   installHere = releaseHere();
   if (installHere !== null) armTrialLog(installHere);
+  const modelFactsFile = join(config.dataDir, 'model-facts.json');
   try {
     // mkdirSync's mode applies only to the directories it creates.
     mkdirSync(config.dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -947,12 +964,40 @@ async function main() {
     console.error('Set DATA_DIR to a path where this user has or can make a directory, or fix what the error names.');
     process.exit(1);
   }
+  // The recipe loads against the host's own tables alone. The facts come
+  // after: what the last start kept, then what this start's read replaces,
+  // and the fit is decided once on those, below, so a kept file can't refuse
+  // a start that a read would have passed (and the read names what it did).
   const operator = await resolveRecipe();
   const own = startOwnSettings(operator, config.dataDir);
   for (const line of own.log) console.log(line);
   const recipe = own.check.recipe;
   const provider = resolveProvider(recipe);
+  let factsRead: string[] = [];
+  if (provider === 'anthropic') {
+    loadModelFacts(modelFactsFile);
+    ({ read: factsRead } = await refreshModelFacts({
+      models: [resolveModel(recipe), typeof recipe.modules?.subagents === 'object' ? recipe.modules.subagents.defaultModel : undefined,
+        typeof recipe.modules?.retrieval === 'object' ? recipe.modules.retrieval.model : undefined],
+      stateFile: modelFactsFile,
+      baseURL: process.env.ANTHROPIC_BASE_URL || undefined,
+      apiKey: config.apiKey || undefined,
+      authToken: config.authToken || undefined,
+    }));
+  }
   const fit = runningFit(recipe, config.model);
+  if (fit.checked && !fit.fits) {
+    // Decided once, here, with the facts: a load-time refusal saw the tables
+    // alone. Where the facts the refusal rests on are the kept file's and not
+    // this start's read, say so, with the way out.
+    const model = resolveModel(recipe);
+    const kept = modelFacts(model);
+    const onKept = kept !== undefined && !factsRead.includes(model);
+    console.error(fit.refusal + (onKept
+      ? ` This rests on what ${modelFactsFile} kept from a read at ${kept.readAt}, which this start's read didn't replace; MODEL_FACTS=off starts without that file.`
+      : ''));
+    process.exit(1);
+  }
   if (!fit.checked) console.log(fit.line);
   // Once per process, before the runtimes own stderr, and into their logs:
   // a session switch builds the framework again, and the warning depends on
@@ -1287,9 +1332,10 @@ async function main() {
           handleExport(this);
           await stopForSessionSwitch(this.framework, id);
         },
-        make: () => {
+        make: (onCleanupStopFailed) => {
           sessionManager.setActiveSession(id);
-          return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate);
+          return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
+            credentials, !!codexGate, undefined, onCleanupStopFailed);
         },
         install: async (next) => {
           this.framework = next;

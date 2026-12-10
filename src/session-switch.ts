@@ -1,5 +1,6 @@
 import type { PanelOp } from './web/panel-data.js';
 import { isSwitchQuiesce } from './update/contract.js';
+import { stopAfterFailedSetup, type FailedSetupFramework } from './stop-after-failed-setup.js';
 
 export const SWITCH_UNDER_WAY = 'a session switch is under way, so this one isn\'t started; try again once it has finished';
 export const HOST_STOPPING = 'the host is stopping, so it starts no session switch';
@@ -7,11 +8,11 @@ export const HOST_STOPPING = 'the host is stopping, so it starts no session swit
 /** Resolves true once it has installed the switched-to session's framework, and false when the host began to
  *  stop first, having installed none. While it runs, `app.switchSettled` resolves when it settles, either way,
  *  to whether stopping a framework it had made failed. */
-export async function switchSessionSteps<F extends { stop(): Promise<void> }>(
+export async function switchSessionSteps<F extends FailedSetupFramework>(
   app: { stopping?: boolean; switching?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }> },
   steps: {
     stopOld(): Promise<void>;
-    make(): Promise<F>;
+    make(onCleanupStopFailed: () => void): Promise<F>;
     install(next: F): Promise<void> | void;
     stopServer(): Promise<void>;
   },
@@ -28,7 +29,7 @@ export async function switchSessionSteps<F extends { stop(): Promise<void> }>(
     if (app.stopping) return false;
     let next: F;
     try {
-      next = await steps.make();
+      next = await steps.make(() => { madeStopFailed = true; });
     } catch (error) {
       if (app.stopping) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -39,7 +40,8 @@ export async function switchSessionSteps<F extends { stop(): Promise<void> }>(
     }
     if (app.stopping) {
       try {
-        await next.stop();
+        const failed = await stopAfterFailedSetup(next, undefined, 'an abandoned session switch');
+        if (failed) throw failed.error;
       } catch (error) {
         madeStopFailed = true;
         const reason = error instanceof Error ? error.message : String(error);

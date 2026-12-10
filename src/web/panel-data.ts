@@ -1289,7 +1289,7 @@ export async function buildContextCurve(app: PanelAppRef, agentName: string): Pr
     if (typeof live === 'number' && live > 0) maxTokens = live;
     transition = settings?.transition;
   } catch { }
-  const reserveForResponse = effectiveMaxTokens(app.recipe);
+  const reserveForResponse = effectiveMaxTokens(app.recipe, recipeModel(app.recipe, process.env.MODEL));
   // A dry run: a committing compile on every render would persist its fold
   // resolutions and queue compression from its plan, mid-stream included.
   const compiled = await cm.compile({ maxTokens, reserveForResponse }, undefined, { dryRun: true });
@@ -1421,8 +1421,9 @@ function projectDryEntries(result: unknown): unknown {
 
 /**
  * The /debug/context/preview answer: the fold plan at a hypothetical budget
- * and tail, committing nothing. A budget that can't work is reported in the
- * diagnostics, not as an error.
+ * and tail, committing nothing. Under adaptive resolution, an over-budget
+ * plan can report a refusal without rendered entries or stats, even with
+ * render requested.
  *
  * params: { budget: number; tail?: number; render?: boolean }
  */
@@ -1485,7 +1486,7 @@ export function runContextPreview(
           + 'or the active strategy has no fold plan (non-adaptive)', 501,
       );
     }
-    const reserve = effectiveMaxTokens(app.recipe);
+    const reserve = effectiveMaxTokens(app.recipe, recipeModel(app.recipe, process.env.MODEL));
     return {
       agent: agentName,
       budget,
