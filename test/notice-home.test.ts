@@ -546,10 +546,11 @@ describe('AF background refusals through the shared adapter into Home', () => {
     onProcess: async (event: any) => event.type !== 'external-message' ? {}
       : { addMessages: [{ participant: 'user', content: [{ type: 'text' as const, text: String(event.content) }] }], requestInference: true },
   } as unknown as Module;
-  // Real main turns on the installed AF. AF 0.36.0 substitutes 'unknown' for a
-  // missing category before it alerts, so Home cannot tell the two apart and
-  // must not claim more than it knows for either.
-  test("a main-turn refusal with no category or a literal 'unknown' says older AF releases also send it for none", async () => {
+  // Real main turns on the installed AF. AF 0.36.0 and earlier substitute
+  // 'unknown' for a missing category before they alert; from 0.37 the alert
+  // passes the absence through, so Home says none was supplied. A literal
+  // 'unknown' still carries the note, since Home can't tell which AF sent it.
+  test("a main-turn refusal with no category says none was supplied, and a literal 'unknown' says older AF releases also send it for none", async () => {
     const rendered: string[][] = [];
     for (const category of [undefined, 'unknown']) {
       const h = await harness();
@@ -577,10 +578,11 @@ describe('AF background refusals through the shared adapter into Home', () => {
         rendered.push(lines);
       } finally { await framework.stop(); }
     }
-    for (const lines of rendered) {
-      expect(lines).toContain('Provider category: `unknown` (older Agent Framework releases also send this when none was supplied)');
-      expect(lines).not.toContain('Provider category: `unknown`');
-    }
+    const [absent, literal] = rendered;
+    expect(absent).toContain('No provider category supplied.');
+    expect(absent.some((line) => line.startsWith('Provider category:'))).toBe(false);
+    expect(literal).toContain('Provider category: `unknown` (older Agent Framework releases also send this when none was supplied)');
+    expect(literal).not.toContain('Provider category: `unknown`');
   }, 20_000);
   // R6-1: AF runs completeTurn (inference:completed) before it checks the
   // refusal stop reason, so a refused main turn still reports completion.
