@@ -2612,6 +2612,34 @@ const dendrite = z.strictObject({
   collapseDerivationNoticesAfter: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
 }, takes('an object'));
 
+/**
+ * External content marking (agent-framework FrameworkConfig.externalContent),
+ * in the JSON a recipe can hold: the framework's two functions become lists
+ * (`exemptTags`, `flood.exemptAuthors`) and its RegExp a pattern string.
+ * The mapping is externalContentOption (external-content-option.ts).
+ */
+export type RecipeExternalContent = z.output<typeof externalContent>;
+const serverIds = (what: string) => listOf(nonEmptyText(), `a list of ${what}`);
+const regexSource = () => textWhere('a regular expression', (s) => { try { new RegExp(s); return s !== ''; } catch { return false; } });
+const wholeAbove0 = () => numberWhere('a whole number above 0', (v) => Number.isSafeInteger(v) && v > 0);
+const externalContent = z.strictObject({
+  sources: serverIds('server ids'),
+  labels: mapOf(nonEmptyText(), 'an object of server id → label').optional(),
+  signed: serverIds('server ids').optional(),
+  hostLinePattern: regexSource().optional(),
+  exemptTags: serverIds('tags').optional(),
+  cap: z.strictObject({ maxChars: wholeAbove0().optional(), previewChars: wholeAbove0().optional() }, takes('an object')).optional(),
+  flood: z.strictObject({
+    windowMs: timerMs(1).optional(),
+    maxMessages: wholeAbove0().optional(),
+    maxChars: wholeAbove0().optional(),
+    exemptAuthors: serverIds('author ids').optional(),
+  }, takes('an object')).optional(),
+  capToolResults: serverIds('server ids').optional(),
+  toolServers: serverIds('server ids').optional(),
+  spillDir: nonEmptyText().optional(),
+}, takes('an object'));
+
 const TOOL_CLASS_LIST = `a non-empty list of: ${TOOL_CLASSES.join(', ')}`;
 const toolClassOverrides = mapOf(listOf(oneOf(TOOL_CLASSES), TOOL_CLASS_LIST).min(1, takes(TOOL_CLASS_LIST)), 'an object of pattern → classes')
   .check(rule<Record<string, unknown>>([''], (t) =>
@@ -2666,6 +2694,12 @@ const recipeShape = {
    *  `collapseDerivationNoticesAfter`, which only spaces those lines out, has no
    *  effect here. */
   dendrite: dendrite.optional(),
+  /**
+   * Marks inbound content from the named MCPL servers, and the named tool
+   * servers' results, as external (agent-framework `externalContent`); see
+   * README "External content".
+   */
+  externalContent: externalContent.optional(),
   /**
    * MCPL RFC-008 operator class overrides: tool-name pattern → classes. The
    * highest-precedence source of a tool's class, and the way to class

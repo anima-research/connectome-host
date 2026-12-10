@@ -20,7 +20,7 @@ import { recipeFit, type RecipeFit } from './recipe-fit.js';
 import { validateRecipe, type Recipe, type RecipeAgent, type RecipeConversations, type RecipeModules, type RecipeOrigin } from './recipe-schema.js';
 export {
   unknownRecipeKeys, validateRecipe, type Recipe, type RecipeAgent, type RecipeAutoContinue, type RecipeCodeExecution,
-  type RecipeConversations, type RecipeCredentialFile, type RecipeCredentialFileField, type RecipeDendrite, type RecipeExtension,
+  type RecipeConversations, type RecipeCredentialFile, type RecipeCredentialFileField, type RecipeDendrite, type RecipeExtension, type RecipeExternalContent,
   type RecipeFleet, type RecipeFleetChild, type RecipeForkReader, type RecipeHeartbeat, type RecipeHeartbeatDefaults,
   type RecipeKvUnifiedConfig, type RecipeMcpServer, type RecipeMcpServerSource, type RecipeMockConfig, type RecipeModules,
   type RecipeOrigin, type RecipePersistentReader, type RecipeReplyJudge, type RecipeSpeech, type RecipeStrategy,
