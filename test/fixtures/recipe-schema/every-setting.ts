@@ -60,7 +60,7 @@ export const everySetting = {
         },
         tokenBucketSize: 50000, continuityBucketSize: 50000, fidelityBucketSize: 100000, labelCeiling: 100000,
         adoptEpsilon: 3000, thinkingLambda: 0, thinkingHalfLifeTokens: 50000, treeifyNonContiguousSummaries: false,
-        preserveGapBearingSummaries: false, hysteresisCertificate: true, engine: 'auto', latentDemandMode: 'joint',
+        preserveGapBearingSummaries: false, hysteresisCertificate: true, engine: 'auto', latentDemandMode: 'joint', pressureMergeMaxCandidates: 16,
       },
       speculativeProduction: true, l1HoldbackChunks: 1, summaryParticipant: 'agent', summarySystemPrompt: 's',
       summaryUserPrompt: 'u', summaryContextLabel: 'l', witnessedBeforeSequence: 1, witnessedInstruction: 'w',
