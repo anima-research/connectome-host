@@ -104,6 +104,7 @@ import { switchLeftForStop, switchSessionSteps } from './session-switch.js';
 import { resolveAgentName } from './agent-name.js';
 import { generateSessionName, namingSummary } from './synesthete.js';
 import {
+  adaptiveThinkingRefusal,
   type Recipe,
   DEFAULT_RECIPE,
   envText,
@@ -985,20 +986,27 @@ async function main() {
       authToken: config.authToken || undefined,
     }));
   }
+  /** Where a refusal rests on the kept model-facts file and not this start's read, say so, with the way out. */
+  const keptFactsNote = (model: string): string => {
+    const kept = modelFacts(model);
+    return kept !== undefined && !factsRead.includes(model)
+      ? ` This rests on what ${modelFactsFile} kept from a read at ${kept.readAt}, which this start's read didn't replace; MODEL_FACTS=off starts without that file.`
+      : '';
+  };
   const fit = runningFit(recipe, config.model);
   if (fit.checked && !fit.fits) {
     // Decided once, here, with the facts: a load-time refusal saw the tables
     // alone. Where the facts the refusal rests on are the kept file's and not
     // this start's read, say so, with the way out.
-    const model = resolveModel(recipe);
-    const kept = modelFacts(model);
-    const onKept = kept !== undefined && !factsRead.includes(model);
-    console.error(fit.refusal + (onKept
-      ? ` This rests on what ${modelFactsFile} kept from a read at ${kept.readAt}, which this start's read didn't replace; MODEL_FACTS=off starts without that file.`
-      : ''));
+    console.error(fit.refusal + keptFactsNote(resolveModel(recipe)));
     process.exit(1);
   }
   if (!fit.checked) console.log(fit.line);
+  const adaptiveRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe));
+  if (adaptiveRefusal !== undefined) {
+    console.error(adaptiveRefusal + keptFactsNote(resolveModel(recipe)));
+    process.exit(1);
+  }
   // Once per process, before the runtimes own stderr, and into their logs:
   // a session switch builds the framework again, and the warning depends on
   // the recipe alone.

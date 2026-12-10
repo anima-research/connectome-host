@@ -4,7 +4,7 @@ import type { Recipe } from './recipe.js';
 import type { SubagentModuleConfig } from './modules/subagent-module.js';
 import { DEFAULT_RECIPE_CLOCK, resolveProvider } from './recipe.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from './recipe-fit.js';
-import { leavesOutChangedThinking, modelThinking } from './logging-adapter.js';
+import { leavesOutChangedThinking, modelThinking, sendsDropControl } from './logging-adapter.js';
 import { getDefaultModelLimits } from './model-limits.js';
 
 type AgentConfig = Parameters<typeof AgentFramework.create>[0]['agents'][number];
@@ -121,7 +121,7 @@ export function thinkingBindingSettings(model: string, provider: string | undefi
   const direct = provider === 'anthropic';
   const window = direct && facts.windowShownByRefusal ? getDefaultModelLimits(model)?.maxContextTokens : undefined;
   return {
-    ...(leavesOutChangedThinking(model) ? { thinkingBinding: { binds: true as const, dropBlock: direct && facts.dropBlock } } : {}),
+    ...(leavesOutChangedThinking(model) ? { thinkingBinding: { binds: true as const, dropBlock: direct && sendsDropControl(model) } } : {}),
     ...(window !== undefined ? { physicalWindowTokens: window } : {}),
   };
 }
