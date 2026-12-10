@@ -23,6 +23,7 @@
  *   /usage         — Show session token usage and costs
  *   /bug <text>    — Assemble a bug report to file on GitHub (nothing is sent)
  *   /update        — Update, Restart and Go back
+ *   /release-provider-wait [agent] [model|*] — Lift a provider's stated retry-after wait (console and full Web UI only)
  *   /help          — List commands
  */
 
@@ -42,7 +43,8 @@ import { formatToolClassRows, readToolClasses } from './tool-lifecycle-config.js
 import { type FleetModule, formatChildRow } from './modules/fleet-module.js';
 import { EXACT_VERSION } from './update/install.js';
 import {
-  HOST_STOPPING, refusedWhileSwitchQuiesced, refusedWhileSwitching, sessionChangesRunning, trackOperatorWork,
+  HOST_STOPPING, refusedForAnotherSession, refusedWhileSwitchQuiesced, refusedWhileSwitching, sessionChangesRunning,
+  trackOperatorWork,
 } from './session-switch.js';
 import { noStoreRefusal } from './session-manager.js';
 import { hostUpdate, type UpdateAnswer } from './update/update.js';
@@ -56,6 +58,9 @@ import { CREDENTIAL_STRINGS, keepNamedStrings } from './modules/web-ui-observers
 interface AppContext {
   framework: AgentFramework;
   agentName?: string;
+  /** The session the framework has open (a Web UI release names the one it
+   *  was chosen in, and is refused in another). */
+  frameworkSessionId?: string;
   sessionManager: import('./session-manager.js').SessionManager;
   recipe: Recipe;
   branchState: BranchState;
@@ -139,8 +144,8 @@ function commandAgent(app: AppContext): Agent | undefined {
  *  host's own console (the TUI, and the readline and piped modes). */
 const HOST_COMMAND: OperatorRequester = { via: 'host-console' };
 
-/** The requester as /nudge's one string names it: agent-framework's
- *  nudgeAgent logs it as who queued the nudge. */
+/** The requester as one string: agent-framework's nudgeAgent logs it as who
+ *  queued the nudge, and releaseProviderWait as who released the wait. */
 const nudgedBy = (requester: OperatorRequester): string =>
   requester.name ? `${requester.name} (${requester.via})` : requester.via;
 
@@ -389,6 +394,7 @@ function dispatchCommand(command: string, cmd: string, change: string | null, ap
           { text: '  /bug <text>            Assemble a bug report to file on GitHub: shown first, nothing sent', style: 'system' },
           { text: '  /fleet                 Show / peek / stop / restart cross-process children', style: 'system' },
           { text: '                         (subcommands: list | status [name] | view | peek <name> | stop <name> | restart <name>)', style: 'system' },
+          { text: '  /release-provider-wait [agent] [model|*]  Admin: lift a provider\'s stated retry-after wait (this console or a full Web UI)', style: 'system' },
           { text: '  /update                Whether a newer release is out, and this install\'s update state', style: 'system' },
           { text: '                         (subcommands: check | install | restart [wait | now | resume | <version>] | back [(keep | restore) [<version>]])', style: 'system' },
         ],
@@ -447,8 +453,10 @@ function dispatchCommand(command: string, cmd: string, change: string | null, ap
     case 'tools':
       return handleTools(framework, args.join(' ') || undefined);
 
+    // The whole rest of the line: a count split on whitespace (200 000, 150 k)
+    // would otherwise be read from its first word alone (#668).
     case 'budget':
-      return handleBudget(framework, args[0]);
+      return handleBudget(framework, args.join(' ') || undefined);
 
     case 'fast':
       return handleFast(app, args[0]);
@@ -474,6 +482,9 @@ function dispatchCommand(command: string, cmd: string, change: string | null, ap
     case 'fleet':
       return handleFleet(app, args);
 
+    case 'release-provider-wait':
+      return handleReleaseProviderWait(app, args, requester);
+
     case 'update':
       return handleUpdate(args, input.page ? PAGE_WAYS : input.typed === undefined ? COMMAND_WAYS : cliWays(input.typed));
 
@@ -482,6 +493,211 @@ function dispatchCommand(command: string, cmd: string, change: string | null, ap
         lines: [{ text: `Unknown command: /${cmd}. Type /help.`, style: 'system' }],
       };
   }
+}
+
+/** The surfaces whose commands carry an operator's authority: the host's own
+ *  console (the TUI, and the readline and piped modes) and a full-authority
+ *  Web UI client (an observer's `webui-observer` can't send commands at
+ *  all). Only a `via` the host sets for the surface itself, never from what
+ *  a frame says, may go here. The headless socket's `headless` and `fleet`
+ *  are not such: the socket picks between them from the frame's own `from`
+ *  field (headless.ts), so any socket client can claim `fleet`. Both are
+ *  refused, and neither may be added here. */
+const OPERATOR_SURFACES: ReadonlySet<string> = new Set(['host-console', 'webui']);
+
+/** What a release names: the agent (the host's resolved agent when
+ *  omitted) and the model, exactly as recorded (every model's when omitted
+ *  or `*`). The Web UI's Release button sends these as they are, so a model
+ *  the typed command can't spell (one with a space in it) is still
+ *  released. It also sends `sessionId`, the session its row was read in: a
+ *  release chosen in one session is refused once another is open, never
+ *  applied to the same-named agent there. */
+export interface ProviderWaitReleaseRequest {
+  agent?: string;
+  model?: string;
+  sessionId?: string;
+}
+
+/** agent-framework's own test for a release's model (isReleaseModel, which
+ *  its package doesn't export): omitted, `*`, or a nonempty name with no
+ *  control character. Anything else is refused, never widened to every
+ *  model. */
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const isReleaseModel = (model: unknown): model is string | undefined =>
+  model === undefined || (typeof model === 'string' && model !== '' && !CONTROL_CHARACTER.test(model));
+
+/** A model as the answer shows it: quoted when it has whitespace in it, so
+ *  "alpha " and "alpha" read as the two models they are. */
+const modelText = (model: string): string => (/^\S+$/.test(model) ? model : JSON.stringify(model));
+
+/** The part of an agent's context strategy that agent-framework's release
+ *  offers itself to: the compression lane's pause (context-manager 0.17+). */
+interface CompressionLane {
+  releaseCompressionPause?: (model?: string) => boolean;
+}
+
+/**
+ * Listen for the lane's answer to the release agent-framework offers it, by
+ * wrapping the strategy's releaseCompressionPause for the length of the
+ * call. `heard()` is true once the lane said it released a wait, `threw()`
+ * once its method threw (it may have lifted its pause first: the wrapper
+ * notes the throw and passes it on, for agent-framework to log); `restore()`
+ * puts the method back as it was. Null when there's no lane method to hear
+ * (agent-framework then offers nothing either). `unheard` when the method
+ * couldn't be read or wrapped (a read-only one, a getter that throws): the
+ * release still goes ahead, and the answer says the lane's part is unknown.
+ */
+function listenToLane(app: AppContext, agentName: string):
+  { heard(): boolean; threw(): boolean; restore(): void } | 'unheard' | null {
+  try {
+    const lane = app.framework.getAgent(agentName)?.getContextManager().getStrategy() as CompressionLane | undefined;
+    const laneRelease = lane?.releaseCompressionPause;
+    if (!lane || typeof laneRelease !== 'function') return null;
+    const own = Object.prototype.hasOwnProperty.call(lane, 'releaseCompressionPause');
+    let released = false;
+    let threw = false;
+    const wrapped = (m?: string): boolean => {
+      let answer: boolean;
+      try {
+        answer = laneRelease.call(lane, m);
+      } catch (err) {
+        threw = true;
+        throw err;
+      }
+      if (answer === true) released = true;
+      return answer;
+    };
+    lane.releaseCompressionPause = wrapped;
+    if (lane.releaseCompressionPause !== wrapped) return 'unheard';
+    return {
+      heard: () => released,
+      threw: () => threw,
+      restore: () => {
+        try {
+          if (own) lane.releaseCompressionPause = laneRelease;
+          else delete lane.releaseCompressionPause;
+        } catch {
+          // The wrapper only passes the call on: left in place, it changes nothing.
+        }
+      },
+    };
+  } catch {
+    return 'unheard';
+  }
+}
+
+/**
+ * Release a provider wait (a provider's stated retry-after, which
+ * agent-framework keeps across restarts) as an operator override the
+ * framework records. This is the host's operator surfaces' way in, for
+ * the typed /release-provider-wait and the Web UI's Release button. Like
+ * agent-framework's own `host.releaseProviderWait` (its API) and its
+ * `release-provider-wait` host command (MCPL), it calls
+ * `framework.releaseProviderWait`, so there is one release, not a second.
+ * The host's own checks come first: only the host's console and a full Web
+ * UI client may release, no release goes ahead while a session switch is
+ * under way or the host is quiesced for a release switch, and a release
+ * chosen in another session than the one open now is refused.
+ *
+ * The answer is what the release returns, each wait with how far its
+ * release reaches. agent-framework also offers the release to the agent's
+ * compression lane, but its receipt lists only the framework's waits. The
+ * lane's pause is most often its cached copy of the framework's own wait
+ * (context-manager's `statedBy: 'admission'`), so a lifted pause is never
+ * counted as a wait of its own: beside the receipt it is a line saying the
+ * pause was lifted too, and alone it keeps the answer from reading
+ * "nothing was released". When the lane's answer can't be heard, or its
+ * method threw, the release still goes ahead and the answer says the lane's
+ * part is unknown.
+ */
+export function releaseProviderWaitFor(
+  app: AppContext,
+  request: ProviderWaitReleaseRequest,
+  requester: OperatorRequester = HOST_COMMAND,
+): CommandResult {
+  const say = (text: string, refused = false): CommandResult =>
+    ({ lines: [{ text, style: 'system' }], ...(refused ? { refused: true } : {}) });
+  if (!OPERATOR_SURFACES.has(requester.via)) {
+    return say(`/release-provider-wait is refused here (${requester.via}): only the host's console or a full ` +
+      'Web UI client can lift a provider wait.', true);
+  }
+  // While a session switch is under way, no session is sure: a release then
+  // could lift the old session's wait. While the host is quiesced for a
+  // release switch, that switch's stop can cut the release off, as it can any
+  // other change to the session. Either way every release is refused,
+  // stamped or not.
+  const what = '/release-provider-wait';
+  const switching = refusedWhileSwitching(app, what) ?? refusedWhileSwitchQuiesced(app, what);
+  if (switching) return say(switching, true);
+  if (request.sessionId !== undefined) {
+    const refusal = app.frameworkSessionId === undefined
+      ? `${what} refused: it was chosen in session ${request.sessionId}, and this host can't say which session is open. Nothing changed.`
+      : refusedForAnotherSession(app.frameworkSessionId, app.sessionManager, request.sessionId, what);
+    if (refusal) return say(refusal, true);
+  }
+  const agentName = request.agent ?? commandAgent(app)?.name;
+  if (typeof agentName !== 'string' || agentName === '') return say('No agent to release a provider wait for.', true);
+  const { model } = request;
+  if (!isReleaseModel(model)) {
+    return say("/release-provider-wait: the model must be a model name, or '*' (or omitted) for every model.", true);
+  }
+
+  const lane = listenToLane(app, agentName);
+  let released: ReturnType<AgentFramework['releaseProviderWait']>;
+  try {
+    released = app.framework.releaseProviderWait(agentName, model, nudgedBy(requester));
+  } catch (err) {
+    return say(`/release-provider-wait: ${messageOf(err)}`, true);
+  } finally {
+    if (lane !== null && lane !== 'unheard') lane.restore();
+  }
+
+  const scope = model === undefined || model === '*' ? '' : ` on ${modelText(model)}`;
+  const heard = lane !== null && lane !== 'unheard' ? lane : null;
+  const laneLifted = heard !== null && heard.heard() && !heard.threw();
+  const unknownBecause = lane === 'unheard'
+    ? "its release method couldn't be read or wrapped here"
+    : heard?.threw() ? 'its release method threw' : null;
+  const laneLines = [
+    ...(laneLifted
+      ? [{ text: `  compression lane${scope} — its pause was lifted${released.length > 0 ? ' too' : ''} (its own backoff may still pace it)`,
+        style: 'system' as const }]
+      : []),
+    ...(unknownBecause !== null
+      ? [{ text: `  compression lane${scope} — ${unknownBecause}, so whether it held a wait, and whether that wait was ` +
+          'released, is unknown', style: 'system' as const }]
+      : []),
+  ];
+  if (released.length === 0) {
+    if (laneLines.length === 0) return say(`No provider wait held ${agentName}${scope}; nothing was released.`);
+    return { lines: [{ text: `No recorded provider wait held ${agentName}${scope}.`, style: 'system' }, ...laneLines] };
+  }
+  return {
+    lines: [
+      { text: `Released ${released.length} provider wait(s) for ${agentName}:`, style: 'system' },
+      ...released.map((r) => ({
+        text: `  ${modelText(r.model)} — held ${r.until === null ? 'with no end stated' : `until ${r.until}`} (${r.release})`,
+        style: 'system' as const,
+      })),
+      ...laneLines,
+    ],
+  };
+}
+
+/** /release-provider-wait [agent] [model|*]: the typed form of
+ *  releaseProviderWaitFor. No model, or `*`, lifts every model's; a lone
+ *  `*` is every model of the host's agent. A model
+ *  with whitespace in it can't be typed: the Web UI's Release button
+ *  sends it as it is. */
+function handleReleaseProviderWait(app: AppContext, args: string[], requester: OperatorRequester): CommandResult {
+  // A surface that may not release hears that, not how to spell the command.
+  if (args.length > 2 && OPERATOR_SURFACES.has(requester.via)) {
+    return { lines: [{ text: 'Usage: /release-provider-wait [agent] [model|*]', style: 'system' }], refused: true };
+  }
+  // A lone `*` is the model selector, every model of the host's agent, as
+  // in the usage line; it is never read as an agent named `*`.
+  const [agent, model] = args.length === 1 && args[0] === '*' ? [undefined, '*'] : args;
+  return releaseProviderWaitFor(app, { agent, model }, requester);
 }
 
 /** /update: the state, and Update, Restart and Go back. Each answer's
@@ -960,6 +1176,43 @@ function windowInsteadOfBudget(agent: { model: string; physicalWindowTokens?: nu
   return agent.physicalWindowTokens !== undefined && leavesOutChangedThinking(agent.model) ? agent.physicalWindowTokens : undefined;
 }
 
+/**
+ * A token count as an operator types it: digits, an optional decimal part, an
+ * optional leading `+`, and an optional `k` or `m` suffix (`200000`, `150k`,
+ * `1.5m`, `.5k`, `5.k`, `200000.0`), that comes to a whole number above 0 and
+ * at most Number.MAX_SAFE_INTEGER (the value is applied exactly, so a larger
+ * one is refused). Exponents (`1e5`), signs other than `+`, separators
+ * (`200,000`, `200 000`, `200_000`) and trailing words are refused, the whole
+ * argument with them: `parseInt` read `1e5` as 1, `200,000` as 200 and
+ * `150abc` as 150, and `/budget` set that for every agent, confirming it as
+ * a success. `/history` reads the same grammar short of the suffix with a
+ * check of its own, since past its cap every count means the cap and a count
+ * over 2^53 is read as that rather than refused.
+ */
+export function parseTokenCount(arg: string): number | undefined {
+  const match = /^\+?(\d*)(?:\.(\d*))?([km])?$/i.exec(arg.trim());
+  if (!match) return undefined;
+  const [, whole, rawFraction = '', suffix] = match;
+  if (whole === '' && rawFraction === '') return undefined;
+  // Trailing zeros are not precision: 1.5000k is 1500 as 1.5k is.
+  const fraction = rawFraction.replace(/0+$/, '');
+  // Scale by digits, not by float arithmetic: 1.001 * 1000 is 1000.9999999999999.
+  const exponent = (suffix?.toLowerCase() === 'm' ? 6 : suffix ? 3 : 0) - fraction.length;
+  if (exponent < 0) return undefined;
+  const tokens = Number((whole || '0') + fraction) * 10 ** exponent;
+  return Number.isSafeInteger(tokens) && tokens > 0 ? tokens : undefined;
+}
+
+/** A token count as fmtTokens rounds it, with the exact count beside it where
+ *  rounding hid it: 1,001 reads as "1.0k (1,001)", 200,000 as "200.0k". A
+ *  fractional budget a recipe wrote is shown whole, not to three decimals. */
+export function exactTokens(n: number): string {
+  const rounded = fmtTokens(n);
+  // Under 1,000 fmtTokens prints the number itself, fraction and all.
+  const exact = rounded === String(n) || parseTokenCount(rounded) === n;
+  return exact ? rounded : `${rounded} (${n.toLocaleString('en-US', { maximumFractionDigits: 20 })})`;
+}
+
 function handleBudget(framework: AgentFramework, arg?: string): CommandResult {
   const agents = framework.getAllAgents();
   if (agents.length === 0) {
@@ -974,7 +1227,7 @@ function handleBudget(framework: AgentFramework, arg?: string): CommandResult {
       const pct = budget > 0 ? ((last / budget) * 100).toFixed(0) : '—';
       const window = windowInsteadOfBudget(agent);
       lines.push({
-        text: `  ${agent.name}: ${fmtTokens(budget)} (last: ${fmtTokens(last)}, ${pct}%)` +
+        text: `  ${agent.name}: ${exactTokens(budget)} (last: ${fmtTokens(last)}, ${pct}%)` +
           (window !== undefined
             ? `; its stream doesn't break at this budget mid-turn: for its size, only before a request its ${fmtTokens(window)} window can't hold`
             : ''),
@@ -984,17 +1237,8 @@ function handleBudget(framework: AgentFramework, arg?: string): CommandResult {
     return { lines };
   }
 
-  let tokens: number;
-  const lower = arg.toLowerCase();
-  if (lower.endsWith('m')) {
-    tokens = parseFloat(lower.slice(0, -1)) * 1_000_000;
-  } else if (lower.endsWith('k')) {
-    tokens = parseFloat(lower.slice(0, -1)) * 1_000;
-  } else {
-    tokens = parseInt(arg, 10);
-  }
-
-  if (!Number.isFinite(tokens) || tokens <= 0) {
+  const tokens = parseTokenCount(arg);
+  if (tokens === undefined) {
     return { lines: [{ text: `Invalid token count: "${arg}". Examples: 150k, 1m, 200000`, style: 'system' }] };
   }
 
@@ -1005,7 +1249,9 @@ function handleBudget(framework: AgentFramework, arg?: string): CommandResult {
   const windowed = agents.filter((agent) => windowInsteadOfBudget(agent) !== undefined).map((agent) => agent.name);
   return {
     lines: [
-      { text: `Stream budget set to ${fmtTokens(tokens)} tokens for all agents.`, style: 'system' },
+      // The exact count beside the rounded one where rounding hid it: 1,001 reads
+      // as "1.0k", while "200.0k" is 200,000 and says so on its own.
+      { text: `Stream budget set to ${exactTokens(tokens)} tokens for all agents.`, style: 'system' },
       ...(windowed.length > 0
         ? [{
           text: `It's kept, but doesn't break the stream mid-turn for ${windowed.join(', ')}, whose thinking binds and ` +

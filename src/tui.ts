@@ -33,6 +33,7 @@ import { parseFleetRoute } from './modules/fleet-types.js';
 import { handleCommand, resetBranchState } from './commands.js';
 import { refusedWhileSwitching, trackOperatorWork } from './session-switch.js';
 import { formatQuotaReadout } from './quota-meter.js';
+import { consoleMethods, routeConsoleToLog } from './tui-console-log.js';
 import { recipeModel } from './recipe.js';
 import { takeRecipeWarnings } from './recipe-warnings.js';
 import { bunFloorNotice } from './bun-floor-check.js';
@@ -41,6 +42,7 @@ import { effectiveContextBudgetTokens } from './recipe-fit.js';
 import { audienceOf, storedInjectionMarkOf } from '@animalabs/agent-framework';
 import { storedInjectionLabel } from './stored-injection.js';
 import { speakerOf, type Speaker } from './speaker.js';
+import { stopFramework } from './stop-framework.js';
 
 export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
@@ -357,7 +359,10 @@ export async function runTui(app: AppContext): Promise<void> {
     return true;
   }) as typeof process.stderr.write;
 
+  const consoleBeforeRenderer = consoleMethods();
   const renderer = await createCliRenderer({ exitOnCtrlC: false });
+  // After the renderer, which reassigns the console methods itself (#670).
+  const restoreConsole = routeConsoleToLog(logStream, consoleBeforeRenderer);
 
   let stopping = false;
 
@@ -3097,6 +3102,7 @@ export async function runTui(app: AppContext): Promise<void> {
     step('closing the fleet peek', cleanupPeekProc);
     step('destroying the renderer', () => renderer.destroy());
     step('resetting the title', () => { process.stdout.write('\x1b]0;\x07'); });
+    restoreConsole();
     process.stderr.write = origStderrWrite;
     const settled = async (): Promise<void> => {
       logEnded = true;
@@ -3112,7 +3118,7 @@ export async function runTui(app: AppContext): Promise<void> {
     // agent-framework's stop() gives a later call the stop under way, or the
     // one that finished, and after a failed stop whose storage is still open it
     // starts the teardown again.
-    Promise.resolve().then(() => app.framework.stop()).then(async () => {
+    Promise.resolve().then(() => stopFramework(app.framework)).then(async () => {
       await settled();
       resolveExit?.();
     }, async (error) => {
