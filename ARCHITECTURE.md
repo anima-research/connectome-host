@@ -45,7 +45,7 @@ it has moved upstream over time:
 
 | Concern | Lives in |
 |---|---|
-| Recipe schema, validation, `${VAR}` substitution, persistence | host (`src/recipe.ts`) |
+| Recipe schema, validation, `${VAR}` substitution, persistence | host (`src/recipe-schema.ts`, `src/recipe.ts`) |
 | Choosing and wrapping a provider transport; wire logs; cost/quota | host (`src/index.ts`, `src/logging-*.ts`, `src/call-ledger.ts`, `src/quota-meter.ts`) |
 | Operator surfaces (TUI, WebUI, headless IPC, slash commands) | host |
 | Fleet of child processes | host (`src/modules/fleet-module.ts`, `src/headless.ts`) |
@@ -107,8 +107,8 @@ server is a process-level singleton and survives the switch.
 
 ## Recipes
 
-A recipe is JSON; the full key set is typed and validated in
-`src/recipe.ts`, and the README documents the commonly used parts.
+A recipe is JSON; the full key set is typed and validated by one schema in
+`src/recipe-schema.ts`, and the README documents the commonly used parts.
 
 - **Substitution.** Every string value may use `${VAR}` or
   `${VAR:-default}`. A missing required variable is a load error. Bun loads
@@ -123,15 +123,24 @@ A recipe is JSON; the full key set is typed and validated in
   snapshot as its value, so keep secrets out of those two fields. Other state
   in the data dir can hold secrets too — the identity key, and fleet
   children's resolved `env` (#162).
-- **Validation checks values, and spelling in part.** Bad values, impossible
-  combinations (e.g. an instructions path on a mount that can't be written)
-  and partial policies are rejected at load, naming the key. An unrecognized
-  key at the top level or in `agent`, `agent.mock`, `agent.strategy.kvUnified`
-  and its `policy`, or `modules` is warned about, naming it, and the load
-  goes on. Some blocks, such as `subconscious`, the object form of
-  `modules.history`, `agent.retry`, `agent.clock`, and `modules.workspace`
-  and its mounts, refuse unknown fields. Others, such as `agent.thinking`,
-  don't check their keys, so a misspelled one there is silently ignored.
+- **One schema gives the recipe's type and its checks** (`src/recipe-schema.ts`,
+  zod). Wrong values, impossible combinations (e.g. an instructions path on a
+  mount that can't be written) and partial policies are refused at load,
+  naming the key. Built-in compression instructions are checked first; if
+  that check fails, no schema faults are reported until it passes. A schema
+  refusal names each fault that one parse finds.
+  The schema's refusal prints no value that came from the environment: it
+  names the `${VAR}` reference, or the kind of value where a recipe that an
+  older release saved no longer holds the reference. Messages after the
+  schema's check, such as a failed fetch of a system prompt, print the
+  values that they name. Some blocks, such as `subconscious`, the object form
+  of `modules.history`, `agent.retry`, `agent.clock`, and `modules.workspace`
+  and its mounts, refuse an unknown key, naming the keys that they take.
+  Elsewhere an unknown key is warned about with its path, and the nearest
+  known key when one is near, and the load goes on with the key kept. A
+  custom strategy's own options, the wake gate's rules, an extension's
+  `config`, `source` and `sourceMeta`, and a server's `sourceMeta` take any
+  key with no warning.
 - **Paths.** Fleet child recipes resolve relative to the parent recipe file;
   runtime paths (data dirs, workspace mounts) resolve against the CWD.
 - **Extensions.** `extensions` maps names to local modules that register
@@ -183,9 +192,10 @@ conditions are required so the headers can never reach a vendor endpoint.
   L1…L8 memory — just enough to fit the context budget, by a solver that
   weighs budget fit, cache cost and continuity. Memories are written by the agent's own model
   (`compressionModel` defaults to `agent.model`) in the agent's own voice
-  (`summaryParticipant` defaults to the agent's name; the label before each
-  summary is context-manager's default unless a recipe sets
-  `summaryContextLabel`). Host defaults:
+  by default; see [compression instructions](docs/compression-instructions.md)
+  for how to change the wording. `summaryParticipant` defaults to the agent's
+  name; the label before each summary is context-manager's default unless a
+  recipe sets `summaryContextLabel`. Host defaults:
   `contextBudgetTokens` 300000, or, on a model the host knows a window for (on
   Anthropic's API) with a `maxTokens` that is unset or a positive number, the
   smaller of 300000 and the window less the system prompt and 32000 for the tools,
@@ -209,14 +219,15 @@ conditions are required so the headers can never reach a vendor endpoint.
 - **`passthrough`** — no compression.
 - **Extension strategies** registered through `extensions`.
 
-Three keys are hot at runtime — `contextBudgetTokens`, `tailTokens`,
-`transitionPaceTokens` — changeable by the agent (`agent_settings`) or the
-operator (WebUI Settings), persisted in Chronicle and winning over the recipe.
-Raising the budget applies at once; lowering it converges gradually. Operators
-can also **pin** ranges (keep raw, cap the fold level, or fix a level) from the
-WebUI. How this feels from the inside is in
-[`docs/AGENT-MEMORY-GUIDE.md`](docs/AGENT-MEMORY-GUIDE.md); sizing for
-long-lived agents is in [`docs/AGENT-ONBOARDING.md`](docs/AGENT-ONBOARDING.md).
+Three keys are hot at runtime: `contextBudgetTokens`, `tailTokens` and
+`transitionPaceTokens`. The agent (`agent_settings`) or the operator (WebUI
+Settings) can change them. Chronicle keeps each change, and a kept value wins
+over the recipe's. Raising the budget applies at once; lowering it converges
+gradually. Operators can also **pin** ranges (keep raw, cap the fold level, or
+fix a level) from the WebUI. How this feels from the inside is in
+[`docs/AGENT-MEMORY-GUIDE.md`](docs/AGENT-MEMORY-GUIDE.md). Sizing for
+long-lived agents is in the section "A resident's memory: sizing, folding and
+repair" of [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md).
 
 ## Modules
 
@@ -226,7 +237,7 @@ Built in `createFramework()`. Tools are exposed as `<module>--<tool>`.
 |---|---|---|---|
 | `TuiModule` | — | always | Turns external input (TUI, readline, WebUI, headless) into user messages. |
 | `TimeModule` | — | always | `time--now`; session-start timestamp in the agent's timezone. |
-| `SettingsModule` | — | always | Adds reasoning controls to `agent_settings`. |
+| `SettingsModule` | — | always | Adds reasoning controls to `agent_settings`; with `ownSettings`, the utility `settings--own` and the start's note about the resident's file. |
 | EventGate (framework) | `wake` | **on** | Per-session `config/gate.json`; `sleep`/`wake`, `wake_add_rule`/`wake_remove_rule`, `gate_status`, `event_tags`. See [`docs/ATTENTION-AND-GATING.md`](docs/ATTENTION-AND-GATING.md). |
 | `WorkspaceModule` (framework) | `workspace` | **on** | Mounted filesystem backed by Chronicle (`workspace--read/write/edit/ls/glob/grep/…`). Defaults: `input` (read-only `./input`), `products` (read-write `./output`). |
 | `SubscriptionGcModule` | `subscriptionGc` | **on** | Auto-closes channels whose ambient traffic since the agent last ran exceeds a limit (20k chars). |
@@ -405,13 +416,14 @@ Under `$DATA_DIR` (default `./data`):
 |---|---|
 | `.recipe.json` | Unresolved recipe snapshot (0600). |
 | `sessions.json`, `sessions/<id>/` | Session index; one Chronicle store per session. |
-| `sessions/<id>/config/gate.json` | Wake policies (seeded from the recipe, then append-only reconciled). |
+| `sessions/<id>/config/gate.json` | Wake policies. The recipe seeds the file, and each later start merges the recipe in. If `gate.recipe.json` exists beside the file, it holds the last recipe applied, and the merge compares the recipe with it. |
 | `sessions/<id>/operator-actions.jsonl` | Operator surgery log. |
 | `sessions/<id>/mcpl-stderr/<server>.log` | MCPL server stderr. |
 | `sessions/<id>.import-source.json` | Provenance sidecar written by the importers. |
 | `llm-calls.<iso>.jsonl` | Provider call log, one per process. |
 | `lessons.json` | Lesson store (shared by every session in the data dir). |
-| `observers.json`, `identity-key.pem` | WebUI observer grants; identity keypair. |
+| `model-facts.json`, `thinking-binding.json` | What Anthropic's Models API said of the recipe's models (window, output, effort levels, thinking types, lifecycle), and what the start-up probe found this account does with a signed thinking block; both read at start, kept for the next. |
+| `observers.json`, `identity-key.pem` | WebUI observer grants; identity keypair, with its registration's record `identity-key.json`, which names the home the pair belongs to. Every other home's pair (`modules.identity.home` and `homes`) is `identity-key.<home>.pem` and `.json`. |
 | `ipc.sock`, `headless.log`, `headless.pid` | Headless mode. |
 | `mcpl-servers.agent.child.json` | A fleet child's own agent overlay, named to it by `MCPL_AGENT_OVERLAY_FILE`. |
 | `tui-error.log` | TUI-mode stderr. |
@@ -442,7 +454,9 @@ Claude Code transcripts are ingested by the procedure in
 | Path | Role |
 |---|---|
 | `src/index.ts` | Entry point, provider selection, `createFramework()`, session switching, runtime dispatch. |
-| `src/recipe.ts` | Recipe types, defaults, substitution, validation, persistence, CLI parsing. |
+| `src/recipe-schema.ts` | The recipe's schema: its types with their doc comments, and its checks. |
+| `src/recipe.ts` | Recipe defaults, substitution, loading, persistence, CLI parsing. |
+| `src/own-settings-table.ts`, `src/own-settings.ts` | The settings that a recipe's `ownSettings` lets a resident manage; the start's part with the resident's file, the `settings--own` answer and doctor's lines. |
 | `src/framework-strategy.ts`, `src/framework-agent-config.ts` | Recipe → memory strategy / agent config. |
 | `src/extensions.ts`, `src/workspace-mounts.ts`, `src/retrieval-config.ts`, `src/agent-name.ts` | Recipe helpers shared by runtime and validation. |
 | `src/mcpl-config.ts` | Server registry, agent overlay, child env. |

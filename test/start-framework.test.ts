@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FleetModule } from '../src/modules/fleet-module.js';
+import { NoticesModule } from '../src/modules/notices-module.js';
 import { startFramework } from '../src/start-framework.js';
 import { installPaths, moveCurrent, readCurrent, readJournal, switchQuiesceReason, writeMark } from '../src/update/contract.js';
 
 type Servers = Array<{ id: string; connected: boolean; closedTab?: boolean }>;
 
 function framework(order: string[], options: {
-  fleet?: FleetModule; servers?: Servers; atStart?: () => void; stopFails?: true; quiesceReason?: string; resumeFails?: true;
+  fleet?: FleetModule; notices?: NoticesModule; servers?: Servers; atStart?: () => void; stopFails?: true; quiesceReason?: string; resumeFails?: true;
 } = {}) {
   let quiesced = options.quiesceReason !== undefined;
   return {
@@ -23,12 +24,17 @@ function framework(order: string[], options: {
     },
     notifyOps: (kind: string, agent: string, message: string) => { order.push(`the operator is told (${kind}, of ${agent}): ${message}`); },
     start: () => { options.atStart?.(); order.push('framework starts its agents'); },
-    stop: async () => {
+    stop: async (budget?: number) => {
+      order.push('framework stop entered');
       await Bun.sleep(20);
-      if (options.stopFails) throw new Error('the stop failed');
-      order.push('framework stopped');
+      if (options.stopFails) {
+        order.push(`framework stop budget: ${budget} ms`);
+        throw new Error('the stop failed');
+      }
+      order.push('framework stop completed');
     },
-    getModule: (name: string) => (options.fleet && name === options.fleet.name ? options.fleet : null),
+    getStore: () => ({ isClosed: () => false, close: () => { order.push('store closed'); } }),
+    getModule: (name: string) => name === 'notices' ? options.notices : (options.fleet && name === options.fleet.name ? options.fleet : null),
     listMcplServers: () => options.servers ?? [],
   } as unknown as Parameters<typeof startFramework>[0];
 }
@@ -71,6 +77,32 @@ describe('startFramework', () => {
     ]);
   });
 
+  test("asks each fleet child the start adopted to end a switch's quiesce the last stop may have left, and logs one it can't reach", async () => {
+    const order: string[] = [];
+    const fleet = watchedFleet(order);
+    spyOn(fleet, 'runningChildren').mockReturnValue([{ name: 'kid' }, { name: 'gone' }]);
+    spyOn(fleet, 'requestSwitch').mockImplementation(async (name, request) => {
+      order.push(`${name} is asked: ${request.op}`);
+      return name === 'kid' ? { ok: true, data: { resumed: true } } : { ok: false, error: 'the socket closed' };
+    });
+    let logged: (line: string) => void = () => {};
+    const line = new Promise<string>((done) => { logged = done; });
+    const errors = spyOn(console, 'error').mockImplementation((said: unknown) => {
+      if (String(said).includes('"gone"')) logged(String(said));
+    });
+    try {
+      await startFramework(framework(order, { fleet }), null);
+      expect(await line).toBe('[update] Fleet child "gone" was asked at this start to end a switch\'s quiesce the last stop ' +
+        'may have left, and it didn\'t answer (the socket closed), so it may still be holding its new turns until a resume ' +
+        'reaches it, such as an operator\'s Resume, or until its own next start.');
+    } finally {
+      errors.mockRestore();
+    }
+    expect(order).toContain('kid is asked: resume');
+    expect(order).toContain('gone is asked: resume');
+    expect(order.filter((step) => step.endsWith('is asked: resume'))).toHaveLength(2);
+  });
+
   test("leaves a quiesce that isn't the switch's, such as an operator's", async () => {
     const order: string[] = [];
     await startFramework(framework(order, { fleet: watchedFleet(order), quiesceReason: 'operator: maintenance' }), null);
@@ -103,12 +135,17 @@ describe('startFramework, for a host an install started', () => {
       .toEqual([{ step: 'commit', from: '0.10.2', to: '0.11.0', outcome: 'ok' }]);
   });
 
-  test("a start on trial with a configured server the framework didn't connect stops it, starting nothing, and names the server", async () => {
+  test("R2-1: a refused release commit drains notices before the framework stops and starts nothing", async () => {
     const order: string[] = [];
+    const notices = new NoticesModule({});
+    spyOn(notices, 'drainHome').mockImplementation(async () => {
+      await Promise.resolve();
+      order.push('notices drained');
+    });
     const servers = [{ id: 'discord', connected: false }, { id: 'heartbeat', connected: true }];
-    await expect(startFramework(framework(order, { fleet: watchedFleet(order), servers }), { root, release: '0.11.0' }))
+    await expect(startFramework(framework(order, { fleet: watchedFleet(order), notices, servers }), { root, release: '0.11.0' }))
       .rejects.toThrow("The MCPL server discord wasn't connected when this release went to commit, so it starts none of its agents, and the next start goes back to 0.10.2: ");
-    expect(order).toEqual(['framework stopped']);
+    expect(order).toEqual(['notices drained', 'framework stop entered', 'framework stop completed']);
     expect(readCurrent(root)).toBe('0.10.2');
   });
 
@@ -159,21 +196,21 @@ describe('startFramework, for a host an install started', () => {
       `This host couldn't record 0.11.0 as the release the install at ${root} runs on, so none of its agents started, ` +
       'and the next start goes back to 0.10.2: ',
     );
-    expect(order).toEqual(['framework stopped']);
+    expect(order).toEqual(['framework stop entered', 'framework stop completed']);
     expect(readCurrent(root)).toBe('0.10.2');
   });
 
-  test("a stop that fails after a refused commit is logged, and the commit's refusal is what's thrown", async () => {
+  test("a failed cleanup stop after a refused commit is logged, closes the store, and preserves the refusal", async () => {
     const order: string[] = [];
     const logged: string[] = [];
-    const log = spyOn(console, 'error').mockImplementation((line) => { logged.push(String(line)); });
+    const log = spyOn(console, 'error').mockImplementation((...args) => { logged.push(args.map(String).join(' ')); });
     try {
       await expect(startFramework(framework(order, { servers: [{ id: 'discord', connected: false }], stopFails: true }), { root, release: '0.11.0' }))
         .rejects.toThrow("The MCPL server discord wasn't connected when this release went to commit");
     } finally {
       log.mockRestore();
     }
-    expect(logged).toEqual(['[update] stopping the framework after its start ended failed too: the stop failed']);
-    expect(order).toEqual([]);
+    expect(logged).toEqual(['[framework] stopping the framework after setup failed: Error: the stop failed']);
+    expect(order).toEqual(['framework stop entered', 'framework stop budget: 5000 ms', 'store closed']);
   });
 });

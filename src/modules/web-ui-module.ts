@@ -18,10 +18,12 @@ import type {
 import { WorkspaceReadError } from '@animalabs/agent-framework';
 import { unknownToolResult } from './unknown-tool.js';
 import { workspaceReadFields } from '../workspace-read-result.js';
+import { VIEWER_SHOWS_MOUNTS, namesOutsideMounts } from '../workspace-mounts.js';
 import { audienceOf, storedInjectionMarkOf } from '@animalabs/agent-framework';
 import { continuesBody } from '@animalabs/context-manager';
 import { storedInjectionLabel } from '../stored-injection.js';
 import { speakerOf } from '../speaker.js';
+import { retractionMarksRows } from '../state/turn-trace.js';
 import type { ServerWebSocket } from 'bun';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -34,10 +36,11 @@ import type { BranchState, CommandResult } from '../commands.js';
 import type { CallLedger } from '../call-ledger.js';
 import type { QuotaMeter } from '../quota-meter.js';
 import type { CredentialMonitor } from '../credential-state.js';
-import { handleCommand } from '../commands.js';
+import { handleCommand, releaseProviderWaitFor } from '../commands.js';
 import {
   PANEL_OPS_THAT_CHANGE_THE_SESSION,
   refusedForAnotherSession,
+  refusedWhileSwitchQuiesced,
   refusedWhileSwitching,
   switchLeftForStop,
   trackOperatorWork,
@@ -73,6 +76,7 @@ import {
   type RequestOperatorLogMessage,
   type OperatorLogEntryWire,
   type UndoneMarksMessage,
+  HISTORY_PAGE_MAX,
 } from '../web/protocol.js';
 import {
   readMcplServersFile,
@@ -107,6 +111,9 @@ import {
   type McplLiveServer,
 } from '../web/panel-data.js';
 import { loadRecipeDetailed } from '../recipe.js';
+import { isSwitchQuiesce } from '../update/contract.js';
+import { hostUpdate } from '../update/update.js';
+import { PAGE_WAYS } from '../web/update-text.js';
 import {
   ObserverRegistry,
   ObserverSessions,
@@ -217,6 +224,10 @@ function refusalReply(
       const text = refusal(message.type);
       return text ? { type: 'error', corrId: message.corrId, message: text } : null;
     }
+    case 'release-provider-wait': {
+      const text = refusal(message.type);
+      return text ? { type: 'command-result', corrId: message.corrId, lines: [{ text, style: 'system' }] } : null;
+    }
     default: {
       if (!PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type)) return null;
       if (isChildScope((message as { scope?: string }).scope)) return null;
@@ -224,6 +235,16 @@ function refusalReply(
       return text ? { type: 'error', message: text } : null;
     }
   }
+}
+
+/** A Release frame's corrId, for an error that refuses the frame before it
+ *  is read (a malformed one, an observer's), so the answer row it sent ends
+ *  on that error rather than waiting for its timeout. Other frames' errors
+ *  stay as they were. */
+export function releaseCorrIdOf(frame: unknown): { corrId?: string } {
+  if (typeof frame !== 'object' || frame === null) return {};
+  const { type, corrId } = frame as { type?: unknown; corrId?: unknown };
+  return type === 'release-provider-wait' && typeof corrId === 'string' ? { corrId } : {};
 }
 
 export function switchRefusalFor(
@@ -234,10 +255,47 @@ export function switchRefusalFor(
   return refusalReply(message, (what) => refusedWhileSwitching(app, what));
 }
 
+export function switchQuiesceRefusalFor(
+  app: { framework: { getHostModeStatus(): { quiesced: boolean; reason?: string } } },
+  message: WebUiClientMessage,
+  underWay: boolean | null = hostUpdate.switchUnderWay(),
+): WebUiServerMessage | null {
+  if (message.type !== 'host-quiesce') return null;
+  const status = app.framework.getHostModeStatus();
+  if (!status.quiesced || !isSwitchQuiesce(status.reason)) return null;
+  if (underWay === false) {
+    return refusalReply(message, (what) => `${what} refused: this host is still quiesced for a switch that isn't ` +
+      'going ahead. A quiesce asked for now would be taken as that switch\'s quiesce, which the host\'s next start ' +
+      `ends. Nothing changed; ${PAGE_WAYS.resume} ends the switch's quiesce, and then quiesce again.`);
+  }
+  if (underWay === null) {
+    return refusalReply(message, (what) => `${what} refused: this host is quiesced for an update's switch. The switch ` +
+      'may still be under way, or it may have ended and left this quiesce behind. A quiesce asked for now would be ' +
+      'taken as the switch\'s quiesce and end with it. Nothing changed. Quiesce again once the switch has gone ahead. ' +
+      'If it has ended and left this quiesce behind, clicking "⏸ quiesced" in the top bar ends that quiesce, and then ' +
+      'quiesce again.');
+  }
+  return refusalReply(message, (what) => `${what} refused: this host is quiesced for an update's switch right now. A ` +
+    'quiesce asked for now would be taken as the switch\'s quiesce and end with it. Nothing changed; quiesce again once ' +
+    'the switch has gone ahead or ended.');
+}
+
+export function releaseQuiesceRefusalFor(
+  app: { framework: { getHostModeStatus(): { quiesced: boolean; reason?: string } } },
+  message: WebUiClientMessage,
+): WebUiServerMessage | null {
+  const changes = message.type === 'rollback' || message.type === 'suppress' || message.type === 'fleet-stop' ||
+    message.type === 'fleet-restart' || message.type === 'release-provider-wait' ||
+    PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type);
+  if (!changes) return null;
+  return refusalReply(message, (what) => refusedWhileSwitchQuiesced(app, what));
+}
+
 const CHANGES_STAMPED_WITH_THEIR_SESSION: ReadonlySet<string> = new Set([
   'rollback',
   'suppress',
   'cancel-subagent',
+  'release-provider-wait',
   ...PANEL_OPS_THAT_CHANGE_THE_SESSION,
 ]);
 
@@ -277,7 +335,6 @@ function panelParamsFromUrl(url: URL): Record<string, unknown> {
 const WELCOME_HISTORY_LIMIT = 200;
 const AUTOSTART_RECORD_WAIT_MS = 1_000;
 const HISTORY_PAGE_DEFAULT = 200;
-const HISTORY_PAGE_MAX = 500;
 const HISTORY_READ_BACK_WINDOWS = 10;
 
 export { buildContextCoverageSnapshot, type ContextCoverageSnapshot } from '../web/panel-data.js';
@@ -816,23 +873,21 @@ export class WebUiModule implements Module {
       });
     }
     // An undo or a redo on the window of the agent whose record the
-    // transcript shows, or a shed from it, which takes rows out as an undone
-    // turn's: the transcript's rows are marked again.
-    if (event.type === 'window:undone' || (event.type === 'presentation:retracted' && (event as { reason?: unknown }).reason === 'shed')) {
-      this.broadcastUndoneMarks((event as { agentName?: unknown }).agentName);
+    // transcript shows, or a retraction that takes rows out as undone.
+    if (event.type === 'window:undone' || (event.type === 'presentation:retracted' && retractionMarksRows(event.reason))) {
+      this.broadcastUndoneMarks(event.agentName);
     }
   }
 
   /** After an undo or a redo on `agentName`'s window (agent-framework #291,
-   *  the `window:undone` trace), or a refusal rewind's or a failed
-   *  inference's shed from it (`presentation:retracted`, reason `shed`),
+   *  the `window:undone` trace), or a retraction that takes rows out as undone,
    *  when that agent's record is the transcript's: every row of the record
    *  now out of its window as undone (UndoneMarksMessage), from index 0. A
    *  page marks each row it holds that the frame names and clears the mark
    *  of each it doesn't, however far back its history reaches: the reply an
    *  undo took out with 200 rows stored after it, which no welcome's tail
    *  holds, and a row a redo put back after it left the tail. It reads the
-   *  record's listing (undoneRowIds) at each undo, redo or shed while a
+   *  record's listing (undoneRowIds) at each such change while a
    *  client the frame goes to (one that holds messages) is connected, and
    *  reads nothing while none is; and once at each welcome of such a
    *  client (welcomeAndJoinStream). */
@@ -1101,7 +1156,15 @@ export class WebUiModule implements Module {
       const app = this.panelApp();
       if (!app) return Response.json({ error: 'app not bound yet' }, { status: 503 });
       try {
-        const snapshot = { ...buildHealthSnapshot(app), agentPhases: sharedServer!.agentPhases.snapshot() };
+        // sessionId: the session this snapshot was read in, which a
+        // provider-wait row's Release button names. An observer without the
+        // ops scope reads it blank (HEALTH_STRINGS doesn't keep it); one with
+        // ops reads it, but has no button either way (observerMaySend).
+        const snapshot = {
+          ...buildHealthSnapshot(app),
+          agentPhases: sharedServer!.agentPhases.snapshot(),
+          sessionId: sharedServer!.app!.frameworkSessionId,
+        };
         return Response.json(keptStrings ? keepNamedStrings(snapshot, keptStrings) : snapshot);
       } catch (err) {
         const status = err instanceof PanelError ? err.status : 500;
@@ -1749,7 +1812,7 @@ export class WebUiModule implements Module {
       return;
     }
     if (!isClientMessage(parsed)) {
-      this.send(client, { type: 'error', message: 'unknown message shape' });
+      this.send(client, { type: 'error', ...releaseCorrIdOf(parsed), message: 'unknown message shape' });
       return;
     }
 
@@ -1763,16 +1826,20 @@ export class WebUiModule implements Module {
     }
     if (client.auth === 'pending') return;
     if (client.auth === 'observer' && !this.observerMaySend(client, parsed.type)) {
-      this.send(client, { type: 'error', message: `forbidden for observer scope (${parsed.type})` });
+      this.send(client, { type: 'error', ...releaseCorrIdOf(parsed), message: `forbidden for observer scope (${parsed.type})` });
       return;
     }
 
     if (!sharedServer?.app) {
-      this.send(client, { type: 'error', message: 'host not ready' });
+      // A Release's not-ready is tied to its frame, so its answer row ends on it.
+      this.send(client, parsed.type === 'release-provider-wait'
+        ? { type: 'error', corrId: parsed.corrId, message: 'host not ready' }
+        : { type: 'error', message: 'host not ready' });
       return;
     }
     const app = sharedServer.app;
-    const refused = switchRefusalFor(app, parsed) ?? sessionRefusalFor(app, parsed);
+    const refused = switchRefusalFor(app, parsed) ?? sessionRefusalFor(app, parsed) ?? switchQuiesceRefusalFor(app, parsed) ??
+      releaseQuiesceRefusalFor(app, parsed);
     if (refused) {
       this.send(client, refused);
       if (parsed.type === 'host-quiesce' || parsed.type === 'host-resume') this.broadcastHostMode();
@@ -1794,7 +1861,19 @@ export class WebUiModule implements Module {
         return;
 
       case 'command': {
-        void this.dispatchCommand(client, parsed.command, parsed.corrId);
+        void this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true);
+        return;
+      }
+
+      case 'release-provider-wait': {
+        // Observers never get here (observerMaySend), and the requester is
+        // this connection's, never the frame's: releaseProviderWaitFor
+        // checks it again, and refuses a release chosen in another session
+        // or during a release switch's quiesce (sessionRefusalFor and
+        // releaseQuiesceRefusalFor above have already).
+        const result = releaseProviderWaitFor(app, { agent: parsed.agent, model: parsed.model, sessionId: parsed.sessionId },
+          this.requesterFor(client));
+        this.send(client, { type: 'command-result', corrId: parsed.corrId, lines: result.lines });
         return;
       }
 
@@ -2294,6 +2373,10 @@ export class WebUiModule implements Module {
     }
     const LINE_LIMIT = 5000;
     const BYTE_LIMIT = 256 * 1024;
+    if (namesOutsideMounts(path)) {
+      this.send(client, { type: 'error', message: `read ${path} failed: ${VIEWER_SHOWS_MOUNTS}` });
+      return;
+    }
     try {
       const result = await mod.handleToolCall({
         name: 'read',
@@ -2511,8 +2594,9 @@ export class WebUiModule implements Module {
           peek(name?: string): Promise<Array<{
             name: string;
             status: string;
-            messageCount: number;
-            lastMessageSnippet: string;
+            messageCount?: number;
+            lastMessageSnippet?: string;
+            contextError?: string;
             currentStream: string;
             pendingToolCalls: Array<{ name: string; input?: unknown }>;
             elapsedMs: number;
@@ -2541,8 +2625,9 @@ export class WebUiModule implements Module {
       peek(name?: string): Promise<Array<{
         name: string;
         status: string;
-        messageCount: number;
-        lastMessageSnippet: string;
+        messageCount?: number;
+        lastMessageSnippet?: string;
+        contextError?: string;
         currentStream: string;
         pendingToolCalls: Array<{ name: string; input?: unknown }>;
         elapsedMs: number;
@@ -2562,7 +2647,7 @@ export class WebUiModule implements Module {
 
     const headerBits: string[] = [
       `status=${snap.status}`,
-      `msgs=${snap.messageCount}`,
+      snap.contextError ?? `msgs=${snap.messageCount}`,
       `elapsed=${Math.round(snap.elapsedMs / 1000)}s`,
     ];
     if (snap.isZombie) headerBits.push('zombie');
@@ -2642,13 +2727,13 @@ export class WebUiModule implements Module {
     sharedServer?.clients.delete(id);
   }
 
-  private async dispatchCommand(client: ClientState, command: string, corrId?: string): Promise<void> {
+  private async dispatchCommand(client: ClientState, command: string, corrId?: string, page = false): Promise<void> {
     if (!sharedServer?.app) return;
     const app = sharedServer.app;
     let result;
     try {
       // The operator log names who typed it, as the surgery dialog's does.
-      result = handleCommand(command, app, { requester: this.requesterFor(client) });
+      result = handleCommand(command, app, { requester: this.requesterFor(client), page });
     } catch (err) {
       this.send(client, {
         type: 'error',

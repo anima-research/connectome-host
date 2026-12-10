@@ -17,7 +17,9 @@
  * its parent opened.  PID lives at {DATA_DIR}/headless.pid for parent-side
  * liveness.
  *
- * One client at a time.  Client disconnect does NOT exit the process —
+ * One client at a time.  `connectome quarantine` uses a socket of its own,
+ * {DATA_DIR}/quarantine.sock (src/quarantine-operator.ts), and never takes
+ * the client's place.  Client disconnect does NOT exit the process —
  * children stay up across parent restarts and accept the next connection.
  *
  * See docs/fleet-protocol.md for the protocol reference.
@@ -27,6 +29,7 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, type WriteStream } from 'node:fs';
 import { sessionMarker } from './session-marker.js';
+import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
@@ -34,14 +37,18 @@ import { type IncomingCommand, matchesSubscription } from './modules/fleet-types
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
 import { takeRecipeWarnings } from './recipe-warnings.js';
 import { workspaceReadFields } from './workspace-read-result.js';
+import { VIEWER_SHOWS_MOUNTS, namesOutsideMounts } from './workspace-mounts.js';
 import { SELF_RESTART_EXIT_CODE, selfRestart } from './self-restart.js';
 import { RESTART_EXIT_CODE } from './update/contract.js';
 import { hostUpdate } from './update/update.js';
 import { traceFollower } from './piped-turns.js';
 import {
-  PANEL_OPS_THAT_CHANGE_THE_SESSION, operatorWorkRunning, refusedWhileSwitching, switchLeftForStop, trackOperatorWork,
+  PANEL_OPS_THAT_CHANGE_THE_SESSION, operatorWorkRunning, refusedWhileSwitchQuiesced, refusedWhileSwitching, switchLeftForStop,
+  trackOperatorWork,
 } from './session-switch.js';
 import { STOPPED_READING_MS, watchForStall } from './client-stall.js';
+import { RELEASE_STOP_WAIT_MS, releasesSettled, releasesSettledWithin, serveQuarantineRequests } from './quarantine-operator.js';
+import { quarantineSocketOf } from './quarantine-socket-path.js';
 
 interface HeadlessOptions {
   socketPath?: string;
@@ -83,7 +90,7 @@ export function endHeadlessLog(): Promise<void> {
   });
 }
 
-export async function runHeadless(app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number } = {}): Promise<void> {
+export async function runHeadless(app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number } = {}): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
   const socketPath = opts.socketPath ?? join(dataDir, 'ipc.sock');
@@ -407,7 +414,10 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
           const { handleCommand } = await import('./commands.js');
           // A fleet parent's fleet--command says so; any other comes from a
           // client of this socket. The operator log names which.
-          const result = handleCommand(cmd.command, app, { requester: { via: cmd.from === 'fleet' ? 'fleet' : 'headless' } });
+          const result = handleCommand(cmd.command, app, {
+            requester: { via: cmd.from === 'fleet' ? 'fleet' : 'headless' },
+            typed: typeof cmd.typed === 'string' ? cmd.typed : undefined,
+          });
           for (const line of result.lines) output(line.text, line.style);
           refused = result.refused === true;
           if (result.asyncWork) {
@@ -522,6 +532,10 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
           return;
         }
         const LIMIT = 5000;
+        if (namesOutsideMounts(cmd.path)) {
+          reply({ type: 'workspace-file-snapshot', corrId: cmd.corrId, path: cmd.path, totalLines: 0, fromLine: 1, toLine: 0, content: '', truncated: false, error: VIEWER_SHOWS_MOUNTS });
+          return;
+        }
         try {
           const result = await mod.handleToolCall({
             name: 'read', input: { path: cmd.path, limit: LIMIT }, id: `headless-read-${Date.now()}`,
@@ -551,7 +565,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       case 'panel-request': {
         const op = typeof cmd.op === 'string' ? cmd.op : '';
         const changes = PANEL_OPS_THAT_CHANGE_THE_SESSION.has(op);
-        const refused = changes ? refusedWhileSwitching(app, op) : null;
+        const refused = changes ? refusedWhileSwitching(app, op) ?? refusedWhileSwitchQuiesced(app, op) : null;
         if (refused) {
           reply({ type: 'panel-response', corrId: cmd.corrId, op, ok: false, error: refused, status: 409 });
           return;
@@ -571,7 +585,9 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
         const answering = import('./update/quiesce.js').then(({ answerSwitchRequest }) => answerSwitchRequest(app.framework, cmd.request));
         try {
           const data = await (asked === 'quiesce' ? trackOperatorWork(app, "the release switch's quiesce", answering) : answering);
-          reply({ type: 'update-response', corrId: cmd.corrId, ok: true, data });
+          const turnWork = data.drained === true && turnWorkInFlight() ? ['turn work'] : [];
+          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns()] : [];
+          reply({ type: 'update-response', corrId: cmd.corrId, ok: true, data: inFlight.length > 0 ? { ...data, inFlight } : data });
         } catch (error) {
           reply({ type: 'update-response', corrId: cmd.corrId, ok: false, error: error instanceof Error ? error.message : String(error) });
         }
@@ -619,11 +635,17 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     return textsProcessing.size > 0 || host.activeTurnAgents.some(own) || host.parkedAdmissions > 0 ||
       host.gatedRequests > 0 || app.framework.getQueueDepth() > 0;
   };
-  const quietButScripts = (): boolean => {
-    if (app.switching || turnWorkInFlight() || operatorWorkRunning(app) || app.credentials?.actionInFlight() === true) return false;
+  const workBesideTurns = (): string[] => {
     const subagents = subagentModule()?.getConcurrencyStatus();
-    return app.framework.getHostModeStatus().drained && (!subagents || (subagents.active === 0 && subagents.queued === 0));
+    return [
+      ...(app.switching ? ['a session switch'] : []),
+      ...(operatorWorkRunning(app) ? ['an operator\'s work'] : []),
+      ...(app.credentials?.actionInFlight() === true ? ['a credential action'] : []),
+      ...(subagents && (subagents.active > 0 || subagents.queued > 0) ? ['subagent runs'] : []),
+    ];
   };
+  const quietButScripts = (): boolean =>
+    !turnWorkInFlight() && workBesideTurns().length === 0 && app.framework.getHostModeStatus().drained;
   const nothingInFlight = (): boolean =>
     quietButScripts() && app.framework.getHostModeStatus().backgroundScripts === 0;
 
@@ -733,6 +755,13 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     log(`server error: ${String(err)}`);
   });
 
+  // connectome quarantine's own socket, asked to listen before ipc.sock: its connections never become currentClient.
+  // A --socket-path naming its path keeps it for ipc.sock, as before there was one.
+  const quarantinePath = quarantineSocketOf(dataDir);
+  const closeQuarantineSocket = resolve(quarantinePath) === resolve(socketPath)
+    ? (log(`quarantine socket not opened: --socket-path ${socketPath} is its path, and ipc.sock keeps it`), () => {})
+    : serveQuarantineRequests(app, quarantinePath, { pid: process.pid, recipe: app.recipe.name }, log, stoppedReadingMs);
+
   await new Promise<void>((resolveListen, rejectListen) => {
     server.listen(socketPath, () => {
       log(`socket listening at ${socketPath}`);
@@ -757,11 +786,22 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       if (app.switching) log('waiting for the session switch under way to settle, so what it made can be stopped');
       if ((await switchUnderWay).madeStopFailed) exitCode = 1;
     }
-    try { await app.framework.stop(); } catch (err) {
+    if (releasesSettled(app)) {
+      // Bounded: a release stuck on the compression-state lock mustn't keep the stop from ever stopping the framework.
+      const releaseStopWaitMs = testing.releaseStopWaitMs ?? RELEASE_STOP_WAIT_MS;
+      log('waiting for the quarantine release under way to answer, so the stop doesn\'t cut it off');
+      if (await releasesSettledWithin(app, releaseStopWaitMs) === 'timed-out') {
+        exitCode = 1;
+        log(`quarantine release failed to answer within ${releaseStopWaitMs / 1000} s of the stop; ` +
+          'stopping anyway, so whether it cleared that generation is unknown');
+      }
+    }
+    try { await stopFramework(app.framework); } catch (err) {
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);
     }
     try { server.close(); } catch (err) { log(`server.close() failed: ${String(err)}`); }
+    closeQuarantineSocket();
     try { if (existsSync(socketPath)) unlinkSync(socketPath); } catch (err) { log(`socket unlink failed: ${String(err)}`); }
     try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
     selfRestart.recordExit(reason, exitCode);
@@ -774,6 +814,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   hostUpdate.attachStop({
     supervised: true,
     stop: (reason, farewell) => { log(farewell); void gracefulShutdown(reason, RESTART_EXIT_CODE); },
+    stopping: () => app.stopping === true,
   });
 
   // `lifecycle:idle` fires once quiet follows an inference:started or a text, so the
@@ -785,13 +826,20 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // nothing at all has been in flight for the same 500 ms.
   {
     const IDLE_CONFIRM_MS = 500;
+    let lastTryLogged = '';
+    const logTry = (since: string, text: string) => {
+      if (`${since} ${text}` !== lastTryLogged) log(`[update] ${text}`);
+      lastTryLogged = `${since} ${text}`;
+    };
     let windowArmed = false;
 
     const idlePoll = setInterval(() => {
       if (app.stopping) { clearInterval(idlePoll); return; }
       const agents = app.framework.getAllAgents();
       const allIdle = agents.every((a) => a.state.status === 'idle');
-      const armed = selfRestart.isArmed();
+      const restartArmed = selfRestart.isArmed();
+      const updateArmed = hostUpdate.armedSwitch() !== null;
+      const armed = restartArmed || updateArmed;
       if (armed) hadAtLeastOneInference = true;
       if (armed !== windowArmed) { windowArmed = armed; idleSince = 0; exitSince = 0; }
       const turnWork = turnWorkInFlight();
@@ -827,9 +875,20 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       }
       if (exitSince === 0) { exitSince = now; return; }
       if (now - exitSince < IDLE_CONFIRM_MS || !idleEmitted) return;
-      if (armed) {
+      if (restartArmed) {
         clearInterval(idlePoll);
         void gracefulShutdown('self-restart', SELF_RESTART_EXIT_CODE);
+        return;
+      }
+      if (updateArmed) {
+        const since = hostUpdate.armedSwitch()?.since ?? '';
+        if (hostUpdate.armedDue()) {
+          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight();
+          void hostUpdate.runArmed(quietNow).then(
+            (answer) => { if (!answer.done) logTry(since, answer.lines.join(' ')); },
+            (err) => { logTry(since, `The armed update's try failed: ${String(err)}`); },
+          );
+        }
         return;
       }
       if (opts.exitWhenIdle) {

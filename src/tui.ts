@@ -21,7 +21,7 @@ import type { SubagentModule, ActiveSubagent } from './modules/subagent-module.j
 import { FleetTreeAggregator } from './state/fleet-tree-aggregator.js';
 import type { AgentNode } from './state/agent-tree-reducer.js';
 import { emptyUsage, foldUsageSample, type UsageCounts, type UsageSample } from './state/stream-usage.js';
-import { STREAM_END_TRACES, TURN_RUNNING_TRACES, traceError } from './state/turn-trace.js';
+import { retractionMarksRows, STREAM_END_TRACES, TURN_RUNNING_TRACES, traceError } from './state/turn-trace.js';
 import { createFailureLines, createTurnFailures, turnEndedLine, type FailureStep } from './state/turn-failures.js';
 import { credentialActionHint, opsAlertLine, opsAlertOf, type OpsAlertEntry } from './state/ops-alerts.js';
 import { failureHint } from './failure-hint.js';
@@ -33,6 +33,7 @@ import { parseFleetRoute } from './modules/fleet-types.js';
 import { handleCommand, resetBranchState } from './commands.js';
 import { refusedWhileSwitching, trackOperatorWork } from './session-switch.js';
 import { formatQuotaReadout } from './quota-meter.js';
+import { consoleMethods, routeConsoleToLog } from './tui-console-log.js';
 import { recipeModel } from './recipe.js';
 import { takeRecipeWarnings } from './recipe-warnings.js';
 import { bunFloorNotice } from './bun-floor-check.js';
@@ -41,6 +42,7 @@ import { effectiveContextBudgetTokens } from './recipe-fit.js';
 import { audienceOf, storedInjectionMarkOf } from '@animalabs/agent-framework';
 import { storedInjectionLabel } from './stored-injection.js';
 import { speakerOf, type Speaker } from './speaker.js';
+import { stopFramework } from './stop-framework.js';
 
 export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
@@ -197,6 +199,15 @@ export function formatWireEvent(evt: WireEvent): { text: string; color: string }
     }
     case 'inference:started': return { text: `─ inference started (${get('agentName') ?? '?'}) ─`, color: DIM_GRAY };
     case 'inference:completed': return { text: `─ inference completed ─`, color: DIM_GRAY };
+    case 'inference:held':
+      return { text: `─ ${get('agentName') ?? '?'}: turn waiting for compression ─`, color: YELLOW };
+    case 'inference:hold_ended': {
+      const outcome = get('outcome');
+      const detail = outcome === 'released' ? 'turn queued again'
+        : outcome === 'stopped' ? 'waiting turn stopped'
+        : outcome === 'removed' ? 'waiting turn removed' : 'compression wait ended';
+      return { text: `─ ${get('agentName') ?? '?'}: ${detail} ─`, color: DIM_GRAY };
+    }
     case 'inference:turn_ended':
     case 'inference:aborted':
     case 'inference:failed':
@@ -348,7 +359,10 @@ export async function runTui(app: AppContext): Promise<void> {
     return true;
   }) as typeof process.stderr.write;
 
+  const consoleBeforeRenderer = consoleMethods();
   const renderer = await createCliRenderer({ exitOnCtrlC: false });
+  // After the renderer, which reassigns the console methods itself (#670).
+  const restoreConsole = routeConsoleToLog(logStream, consoleBeforeRenderer);
 
   let stopping = false;
 
@@ -1798,7 +1812,8 @@ export async function runTui(app: AppContext): Promise<void> {
 
     if (procPeekUnsub) { procPeekUnsub(); procPeekUnsub = null; }
     procPeekUnsub = fleetMod.onChildEvent(name, (_childName, evt) => {
-      procPeekLastEvent.set(key, evt);
+      const held = fleetMod?.getChildren().get(name)?.events;
+      if (held && held[held.length - 1] === evt) procPeekLastEvent.set(key, evt);
       if (!matches(evt)) return;
       const type = typeof evt.type === 'string' ? evt.type : '';
       const active = state.viewMode === 'peek-proc'
@@ -2180,6 +2195,13 @@ export async function runTui(app: AppContext): Promise<void> {
         break;
       }
 
+      case 'inference:held':
+      case 'inference:hold_ended': {
+        const line = formatWireEvent(event as WireEvent);
+        if (line) addEvent(line.text, line.color);
+        break;
+      }
+
       case 'inference:failed': {
         if (agent !== rootAgentName) {
           if (agent) {
@@ -2336,10 +2358,9 @@ export async function runTui(app: AppContext): Promise<void> {
       }
 
       case 'presentation:retracted': {
-        // A refusal rewind's or a failed inference's shed from the root
-        // agent's window takes its rows out as an undone turn's, with no
-        // window:undone: the history marks them, as the Web UI's marks do.
-        if (agent === rootAgentName && event.reason === 'shed') remarkHistory();
+        // A shed or a held turn's unsent injections leave the window as
+        // undone without a window:undone event, so mark them in the history.
+        if (agent === rootAgentName && retractionMarksRows(event.reason)) remarkHistory();
         break;
       }
 
@@ -3081,6 +3102,7 @@ export async function runTui(app: AppContext): Promise<void> {
     step('closing the fleet peek', cleanupPeekProc);
     step('destroying the renderer', () => renderer.destroy());
     step('resetting the title', () => { process.stdout.write('\x1b]0;\x07'); });
+    restoreConsole();
     process.stderr.write = origStderrWrite;
     const settled = async (): Promise<void> => {
       logEnded = true;
@@ -3096,7 +3118,7 @@ export async function runTui(app: AppContext): Promise<void> {
     // agent-framework's stop() gives a later call the stop under way, or the
     // one that finished, and after a failed stop whose storage is still open it
     // starts the teardown again.
-    Promise.resolve().then(() => app.framework.stop()).then(async () => {
+    Promise.resolve().then(() => stopFramework(app.framework)).then(async () => {
       await settled();
       resolveExit?.();
     }, async (error) => {

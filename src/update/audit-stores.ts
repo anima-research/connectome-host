@@ -28,16 +28,19 @@ import { JsStore } from '@animalabs/chronicle';
 import { ContextManager, StoreTopologyError } from '@animalabs/context-manager';
 import type { Membrane } from '@animalabs/membrane';
 import { resolveAgentName } from '../agent-name.js';
+import { HOST_PACKAGE_JSON } from '../bun-floor-check.js';
 import { AUDIT_POINTER, loadRepairAlert, loadRepairLines, type LoadRepairReport } from '../web/load-repair-alert.js';
 import { loadExtensions, type ExtensionRegistry } from '../extensions.js';
 import { buildFrameworkStrategy } from '../framework-strategy.js';
 import { fleetChildDataDir, fleetChildEnv, spawnErrorText } from '../modules/fleet-module.js';
-import { DEFAULT_RECIPE, loadRecipeDetailed, loadSavedRecipe, recipeModel, savedRecipePath, type Recipe } from '../recipe.js';
+import { checkOwnSettings, type OperatorRecipe } from '../own-settings.js';
+import { DEFAULT_RECIPE, envText, loadRecipeDetailed, loadSavedRecipeDetailed, recipeModel, savedRecipePath, type Recipe } from '../recipe.js';
 import { SessionManager } from '../session-manager.js';
 import {
   childrenFilePath, isChildEntry, ITEM_UPDATE_DIR, readRecord, realOrResolved, writeJsonAtomic, type ChildrenFile,
 } from './contract.js';
 import { StartRefusal } from './host.js';
+import { hostVersionOf } from './update.js';
 
 /** The flag that runs the audit in place of a host: `<entry> --audit-stores
  *  [--recipe <recipe>] <data directory>…`, by hand after a copy. */
@@ -201,10 +204,10 @@ export async function auditBeforeCommit(
   });
   if (failures.length === 0) return;
   throw new StartRefusal(
-    `This release couldn't open every store it would open only after its commit, so it starts none of its ` +
+    `This release couldn't open every store that it opens only after its commit. So it starts none of its ` +
     `agents, and the next start goes back to ${committed}:\n${failures.join('\n')}\n` +
-    `To take this release, repair each refused store as AGENT-ONBOARDING.md §11.8 says, or correct what a line ` +
-    `names, and update again; or stay on ${committed} until a release opens them.`,
+    `To take this release, do what each line says and correct each failure it names, then update again; ` +
+    `or stay on ${committed} until a release opens every store.`,
   );
 }
 
@@ -502,7 +505,7 @@ async function auditStore(path: string, resident: Resident): Promise<Outcome> {
   endIfOrphaned();
   let store: JsStore;
   try {
-    store = JsStore.openOrCreate({ path });
+    store = JsStore.open({ path });
   } catch (error) {
     return { refused: refusal(error) };
   }
@@ -594,8 +597,9 @@ const MODEL_CALLED = 'its strategy called a model while opening it, and the audi
 
 type RecipeRead = { recipe: Recipe | null } | { error: unknown };
 
-/** The recipe the directory's start would load: `source`, or the one saved
- *  in it. A refusal names the file, which for a saved recipe is a hidden
+/** The recipe the directory's start would run: `source`, or the one saved
+ *  in it, with the resident's own settings that the start applies
+ *  (checkOwnSettings, which writes nothing). A refusal names the file, which for a saved recipe is a hidden
  *  one (.recipe.json), unless its own words name it already: resolved (a
  *  missing or unparsable file), as given in quotes (substituteEnvVars'
  *  `Recipe "<source>" references …`), or as given with a directory (a URL
@@ -603,9 +607,14 @@ type RecipeRead = { recipe: Recipe | null } | { error: unknown };
  *  it can be one of the refusal's words ("Recipe", "tuneOut.enabled"). */
 async function readRecipe(dataDir: string, source: string | undefined): Promise<RecipeRead> {
   try {
-    return source !== undefined
-      ? { recipe: (await loadRecipeDetailed(source, { fetchSystemPrompt: false })).recipe }
-      : { recipe: await loadSavedRecipe(dataDir, { fetchSystemPrompt: false }) };
+    let operator: OperatorRecipe | null;
+    if (source !== undefined) {
+      const loaded = await loadRecipeDetailed(source, { fetchSystemPrompt: false });
+      operator = { recipe: loaded.recipe, origin: { kind: 'authored', document: loaded.persistable } };
+    } else {
+      operator = await loadSavedRecipeDetailed(dataDir, { fetchSystemPrompt: false });
+    }
+    return { recipe: operator === null ? null : checkOwnSettings(operator, dataDir).recipe };
   } catch (error) {
     const path = source ?? savedRecipePath(dataDir);
     const said = oneLine(error);
@@ -642,7 +651,7 @@ function fleetEntries(recipe: Recipe | null): FleetEntry[] {
     name: entry.name,
     dataDir: fleetChildDataDir(entry),
     recipe: entry.recipe,
-    ...(entry.env !== undefined ? { env: entry.env } : {}),
+    ...(entry.env !== undefined ? { env: envText(entry.env) } : {}),
     timeZone,
   }));
 }
@@ -971,13 +980,16 @@ function topologyRefused(error: unknown): boolean {
 /** context-manager's StoreTopologyError, from any copy of the library, ends
  *  "Repair the store or set topologyPolicy: 'report' to open it for
  *  inspection.", an option the host's built-in strategies take from no
- *  recipe, so the line names §11.8 in its place. */
+ *  recipe, so the line names the host's own repair section in its place. */
 function refusal(error: unknown): string {
   const line = oneLine(error);
   if (!topologyRefused(error)) return line;
   const remedy = line.lastIndexOf(' Repair the store');
-  return `${remedy >= 0 ? line.slice(0, remedy) : line} AGENT-ONBOARDING.md §11.8 says what a store with crossed summaries needs.`;
+  return `${remedy >= 0 ? line.slice(0, remedy) : line} ${REPAIR_SECTION} says what a store with crossed summaries needs.`;
 }
+
+const REPAIR_SECTION = `docs/DEPLOYMENTS.md's "Crossed summaries: auditing and repairing a store" in connectome-host ` +
+  hostVersionOf(HOST_PACKAGE_JSON);
 
 function oneLine(error: unknown): string {
   return flat(error instanceof Error ? error.message : String(error));
