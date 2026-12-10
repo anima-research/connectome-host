@@ -7,11 +7,12 @@
   Inference completion can close a matching hard-down or context-maintenance
   failure. No turn closes the process-wide off-path refusal: it is keyed
   apart from every agent subject and shown as `subject=host`, repeats count
-  on one incident, and it stays tracked, with no recovery post, until an
-  explicit clear, eviction, restart or session switch. An ended agent's tracked incidents close with a `subject-ended` record each,
-  not a recovery. Alerts arriving after the
-  agent ends can stay tracked, and an ending child can close a same-named
-  unknown-kind server incident; `mcpl-down` incidents stay open.
+  on one incident, and it stays tracked until an explicit clear, eviction,
+  restart or session switch, with no recovery post otherwise. An ended
+  agent's tracked incidents close with a `subject-ended` record each, not a
+  recovery. Alerts arriving after the agent ends can stay tracked, and an
+  ending child can close a same-named unknown-kind server incident;
+  `mcpl-down` incidents stay open.
   Framework-wide incidents are keyed apart from every agent and
   survive agent turns and ends, even for an agent named `framework`; so does
   the `host` off-path refusal, even for an agent named `host`.

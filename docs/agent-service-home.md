@@ -150,8 +150,9 @@ policy before a pilot. No live qualification/activation is part of this slice.
   process-wide refusal apart from every agent subject (it displays as
   `subject=host`). A turn is no evidence that a background call now
   succeeds, and AF emits `inference:completed` for a refused main turn too.
-  A repeated off-path refusal counts on the same incident (no new post);
-  the incident leaves tracking only through an explicit
+  A repeated off-path refusal counts on the same incident (no new post,
+  once its post was dispatched); the incident leaves tracking only through
+  an explicit
   `refusal-offpath-clear` for `host`, eviction, restart or session switch,
   and no recovery is posted for it otherwise. (Legacy notices treat the
   process-wide `host` off-path refusal as a report, not an outage: they end
@@ -449,10 +450,11 @@ No other connector implementation is claimed.
 * **The process-wide off-path refusal has no automatic close.** After a
   `refusal-offpath` incident for `host`, the operator sees its ID stay under
   `Tracked incidents` in later status posts even once background calls
-  succeed again, with no `recovery-observed` post; repeats raise its count
-  without a new post. It stays until an explicit `refusal-offpath-clear` for
-  `host` (nothing in the host emits one today), eviction from the 64 tracked
-  incidents, or a host restart or session switch.
+  succeed again, with no `recovery-observed` post; once its post was
+  dispatched, repeats raise its count without a new post. It stays until an
+  explicit `refusal-offpath-clear` for `host` (nothing in the host emits one
+  today), eviction from the 64 tracked incidents, or a host restart or
+  session switch.
 
 Future owner-authenticated preemptive controls must be a separate authority
 path, not interpreted from this data. Context rewind would not undo external

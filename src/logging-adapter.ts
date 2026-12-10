@@ -429,7 +429,9 @@ export interface OffPathRefusal {
 
 /**
  * The shared adapter has no caller identity of its own. This alert names the
- * process, with optional attribution supplied by the actual request path.
+ * process. `caller` is only set by a request path that knows it is running the
+ * summarizer; the adapter never sets it, as Agent Framework has no caller
+ * contract yet.
  * Model, message count and input tokens help operators identify the call size.
  */
 export function offPathRefusalAlert(info: OffPathRefusal): {
