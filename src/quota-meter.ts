@@ -273,6 +273,17 @@ export function parseAnthropicUsage(body: unknown): QuotaWindow[] {
   return windows;
 }
 
+/**
+ * True for the 403 the usage endpoint gives a token that is valid but lacks
+ * its scope, such as an inference-only token from `claude setup-token`.
+ * Consumes the body of a 403; any other response is left unread.
+ */
+export async function lacksUsageScope(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  const body = await res.json().catch(() => null) as { error?: { details?: { error_code?: unknown } } } | null;
+  return body?.error?.details?.error_code === 'oauth_scope_insufficient';
+}
+
 export interface AnthropicOAuthQuotaSourceConfig {
   authToken: string | (() => string);
   baseURL?: string;
@@ -293,6 +304,9 @@ export class AnthropicOAuthQuotaSource implements QuotaSource {
       },
       signal: AbortSignal.timeout(15_000),
     });
+    if (await lacksUsageScope(res)) {
+      throw new Error('usage endpoint answered HTTP 403: this token lacks the scope to read quota (an inference-only token, e.g. from `claude setup-token`)');
+    }
     if (!res.ok) throw new Error(`usage endpoint answered HTTP ${res.status}`);
     return parseAnthropicUsage(await res.json());
   }
