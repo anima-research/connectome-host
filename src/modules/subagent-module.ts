@@ -478,6 +478,8 @@ export interface SubagentLaunch {
     recentWindowTokens: number;
     maxMessageTokens: number;
     compressionModel: string;
+    /** A fork's context budget: its parent's at the call. Absent: agent-framework's default. */
+    contextBudgetTokens?: number;
   };
   proseRouting?: LaunchProseRouting;
   tools: {
@@ -2274,7 +2276,15 @@ export class SubagentModule implements Module {
       systemPromptSource,
       maxTokens: this.resolveMaxTokens(input.maxTokens, callerAgentName),
       maxStreamTokens: SUBAGENT_STREAM_TOKENS,
-      strategy: { ...SUBAGENT_STRATEGY, compressionModel: model },
+      // A fork carries its parent's context: at the defaults, a parent's tail over 100k can't be compiled for it.
+      strategy: {
+        ...SUBAGENT_STRATEGY,
+        compressionModel: model,
+        ...(kind === 'fork' && parentRuntime ? { contextBudgetTokens: parentRuntime.effectiveContextBudgetTokens } : {}),
+        ...(kind === 'fork' && parentRuntime?.tailTokens !== undefined
+          ? { recentWindowTokens: Math.max(SUBAGENT_STRATEGY.recentWindowTokens, parentRuntime.tailTokens) }
+          : {}),
+      },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
       tools: {
         allowed: allowed === 'all' ? 'all' : [...allowed],
@@ -3139,6 +3149,7 @@ export class SubagentModule implements Module {
       systemPrompt: systemPromptFor(launch.systemPrompt),
       maxTokens: launch.maxTokens,
       maxStreamTokens: launch.maxStreamTokens,
+      ...(launch.strategy.contextBudgetTokens !== undefined ? { contextBudgetTokens: launch.strategy.contextBudgetTokens } : {}),
       // A stored launch never runs locked: a subagent has no lock of its own.
       ...(launch.proseRouting !== undefined ? { proseRouting: subagentProseRouting(launch.proseRouting) } : {}),
       ...thinkingBindingSettings(launch.model, this.config.provider),
@@ -3559,8 +3570,12 @@ export class SubagentModule implements Module {
             // parent's fold state and queues no compression on its behalf.
             // Under adaptive resolution it refuses a plan over the budget, as
             // a real one does.
+            const parentBudget = {
+              maxTokens: parentAgent.getRuntimeSettings().effectiveContextBudgetTokens,
+              reserveForResponse: parentAgent.maxTokens,
+            };
             const compiled = compiledWithoutStoredInjections(await Promise.race([
-              parentCM.compile(undefined, undefined, { dryRun: true }),
+              parentCM.compile(parentBudget, undefined, { dryRun: true }),
               cancel.promise,
             ]));
             const cutAtCall = orient({ kind: 'cut-at-call' });
@@ -3642,7 +3657,11 @@ export class SubagentModule implements Module {
 
           // A real compile, as a spawn's is, so an over-budget first context is
           // refused here, before the run starts.
-          const { messages } = await Promise.race([contextManager.compile(), cancel.promise]);
+          const forkBudget = launch.strategy.contextBudgetTokens;
+          const { messages } = await Promise.race([
+            contextManager.compile(forkBudget !== undefined ? { maxTokens: forkBudget, reserveForResponse: agent.maxTokens } : undefined),
+            cancel.promise,
+          ]);
           cancel.throwIfFired();
           const cut = undeliveredLaunchParts(messages, delivery);
           if (cut.length > 0) throw this.launchRefusal('fork', cut, delivery, canSpawn);
