@@ -76,7 +76,7 @@ export interface FleetModuleConfig {
   autoStart?: AutoStartChild[];
   allowedRecipes?: string[];
   childrenFile?: string;
-  /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window is measured on it. */
+  /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window and the reopen window are measured on it. */
   monotonic?: () => number;
 }
 

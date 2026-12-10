@@ -169,7 +169,7 @@ export class HostUpdate {
   private timer: ReturnType<typeof setInterval> | null = null;
   private serviceLine = false;
   private armed: ArmedSwitch | null = null;
-  /** The monotonic reading when the armed switch was last tried: a floor under the wall clock's elapsed time. */
+  /** The monotonic reading when the armed switch was last tried, which the retry interval counts from. */
   private lastTryMono: number | null = null;
   private armedDropped: UpdateStatus['armedDropped'] = null;
   private trying = false;

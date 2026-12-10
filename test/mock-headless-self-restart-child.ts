@@ -6,7 +6,7 @@ import { hostUpdate } from '../src/update/update.ts';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const MODES = ['self-restart', 'sigterm-first', 'exit-when-idle', 'held', 'cancel-in-wait', 'arm-after-idle', 'late-arm-gap', 'unseen-turn',
+const MODES = ['self-restart', 'sigterm-first', 'exit-when-idle', 'held', 'cancel-in-wait', 'arm-after-idle', 'arm-step-back', 'late-arm-gap', 'unseen-turn',
   'quiet-exit', 'quiet-idle', 'text-exit'];
 const HOLDS = ['turn', 'gated', 'parked', 'script', 'late-script', 'script-until-released', 'queue', 'subagent-active', 'subagent-queued', 'subagent-streaming', 'wake-gap',
   'command', 'credential'];
@@ -113,7 +113,7 @@ const whenWritten = (name: string, then: () => void) => {
 const startTurn = () => {
   agent.state.status = 'inferring';
   if (mode !== 'unseen-turn') trace({ type: 'inference:started', agentName: 'fixture' });
-  if (mode !== 'arm-after-idle' && mode !== 'late-arm-gap' && !quiet) arm();
+  if (mode !== 'arm-after-idle' && mode !== 'arm-step-back' && mode !== 'late-arm-gap' && !quiet) arm();
   if (mode === 'sigterm-first') return;
   setTimeout(() => {
     agent.state.status = 'idle';
@@ -145,6 +145,11 @@ const startTurn = () => {
     }
     if (mode === 'cancel-in-wait') setTimeout(() => selfRestart.cancel(), 800);
     if (mode === 'arm-after-idle') setTimeout(arm, 1500);
+    if (mode === 'arm-step-back') {
+      // Armed after idle, as above; then the wall clock steps back an hour 250 ms into the 500 ms exit confirm.
+      setTimeout(arm, 1500);
+      setTimeout(() => { const real = Date.now; Date.now = () => real() - 3_600_000; }, 1750);
+    }
     if (mode === 'late-arm-gap') setTimeout(() => { heldFrom = Date.now(); heldUntil = heldFrom + 800; arm(); }, 1500);
   }, 300);
 };

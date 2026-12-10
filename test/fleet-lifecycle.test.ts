@@ -678,8 +678,9 @@ describe('FleetModule lifecycle', () => {
     const clock = controlRestarts(fleet);
     expect((await internal(fleet).handleLaunch({ ...input, autoRestart: true }, { viaAutoStart: true })).success).toBe(true);
     const child = fleet.getChildren().get('leaf')!;
-    // Three crashes in the hour before: 50, 40 and 30 minutes of uptime ago.
-    child.restartAttempts.push(mono - 50 * 60_000, mono - 40 * 60_000, mono - 30 * 60_000);
+    // Three restarts within a minute, half an hour of uptime ago: the most a history can hold, since the
+    // module prunes before it counts, so anything older than 60 s is already gone.
+    child.restartAttempts.push(mono - 30 * 60_000 - 40_000, mono - 30 * 60_000 - 20_000, mono - 30 * 60_000);
     // The wall clock then steps back two hours; the monotonic clock doesn't move.
     const realNow = Date.now;
     Date.now = () => realNow() - 2 * 60 * 60_000;
@@ -687,7 +688,7 @@ describe('FleetModule lifecycle', () => {
       await crash(fleet, child);
     } finally { Date.now = realNow; }
     // A fourth crash: the three expired attempts are pruned, so this is a first attempt with the first delay,
-    // not a stop at the cap (on the wall clock, the step kept all three in the window, and the child stayed down).
+    // not a stop at the cap (on the wall clock, the step kept all three "within 60s", and the child stayed down).
     expect(child.autoRestartStopped).toBeUndefined();
     expect(clock.pending).toHaveLength(1);
     expect(clock.pending[0]!.delay).toBeGreaterThanOrEqual(1_000);
