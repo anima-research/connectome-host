@@ -126,6 +126,8 @@ import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupport
 import { probeAccountBinding } from './thinking-binding-probe.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
+import { externalContentOption, externalContentUnsupported } from './external-content-option.js';
+import * as agentFrameworkExports from '@animalabs/agent-framework';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
 import { AUDIT_STORES_FLAG, auditStoresFromEntry, checkActiveStore, placesOnTrial } from './update/audit-stores.js';
 import { ownSettingsMount, workspaceConfig } from './workspace-mounts.js';
@@ -557,6 +559,9 @@ async function createFramework(
     warnServerBoundModules(recipe, mcplServers.map((server) => server.id));
   }
 
+  const externalContentRefusal = externalContentUnsupported(recipe, agentFrameworkExports);
+  if (externalContentRefusal) throw new StartRefusal(externalContentRefusal);
+
   const framework = await AgentFramework.create({
     storePath,
     membrane,
@@ -580,6 +585,8 @@ agents: [agentConfig],
     // the one field a recipe cannot state.
     ...dendriteCreateOptions(recipe, model, timeZone, extensionRegistry),
     ...(toolClassConfig(recipe) as object),
+    // agent-framework#1084 (a start without it stops above).
+    ...externalContentOption(recipe, storePath),
     maintenanceIntervalMs: recipe.maintenanceIntervalMs,
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,

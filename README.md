@@ -241,6 +241,43 @@ are in that option's doc in agent-framework's types, which its package ships
 an install). A value that isn't a finite number of at least 1000,
 agent-framework's own minimum, stops the load, naming it.
 
+`externalContent`, at the recipe's top level, marks text third parties
+wrote as outside content, passed to agent-framework as its
+`FrameworkConfig.externalContent`: each channel message or push from a
+server in `sources`, and each result of a tool on a server in
+`toolServers` (a browser, a web fetch), arrives in a block
+`<<external src="…" from="…" signed="no" n="<nonce>">> … <</external n="<nonce>">>`,
+so the model can tell it from the host's and operator's own lines.
+
+```json
+"externalContent": {
+  "sources": ["discord", "mail"],
+  "labels": { "discord": "chat" },
+  "signed": ["mail"],
+  "hostLinePattern": "\\[host\\b|operator:",
+  "exemptTags": ["operator"],
+  "cap": {},
+  "flood": { "exemptAuthors": ["lead"] },
+  "capToolResults": ["web"],
+  "toolServers": ["browser", "web"]
+}
+```
+
+`labels` names a server in `src`; `signed` lists servers that verify the
+author themselves; a body line matching `hostLinePattern` (a regular
+expression) gets a leading `\`; a message carrying a tag in `exemptTags`
+passes untouched. `cap` (a body over `maxChars`, default 8000, arrives as a
+`previewChars` preview, default 3000, and a file path), `flood` (past
+`maxMessages`, default 30, or `maxChars`, default 60000, from one sender in
+`windowMs`, default 10 minutes, a message is held on disk and doesn't wake
+the agent; `exemptAuthors` lists author ids it never holds) and
+`capToolResults` (the cap for those servers' tool results) write under
+`spillDir`, which defaults to `external-content/` in the session's store
+directory. The marking itself is agent-framework's, described in the
+"External content marking" section of its README. It needs an
+agent-framework with that option; with an older one, a start stops, naming
+it, rather than run with outside content unmarked.
+
 ### Prose routing
 
 Plain assistant text (anything the model writes that is not a tool call) is
