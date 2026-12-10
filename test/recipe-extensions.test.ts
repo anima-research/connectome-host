@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { loadRecipe, validateRecipe, type Recipe } from '../src/recipe.js';
 import {
   loadExtensions,
+  instantiateExtensionModules,
   emptyExtensionRegistry,
   isBuiltinStrategyType,
 } from '../src/extensions.js';
@@ -141,6 +142,29 @@ describe('loadExtensions', () => {
     expect(registry.modules.length).toBe(1);
     expect(registry.modules[0]!.extensionName).toBe('zk');
     expect(registry.modules[0]!.config).toEqual({ marker: 'hello' });
+  });
+
+  test("a module factory gets the agent's name and a factory for its strategy", async () => {
+    const path = writeExtension('forker.mjs', `
+      export function register(api) {
+        api.registerModule((ctx) => ({ name: 'forker', ctx }));
+      }
+    `);
+    const recipe = validateRecipe(baseRecipe({
+      agent: { systemPrompt: 'x', strategy: { type: 'passthrough' } },
+      extensions: { f: { kind: 'module', path, config: { n: 1 } } },
+    }));
+    const registry = await loadExtensions(recipe);
+    const strategyFactory = () => buildFrameworkStrategy(recipe, 'claude-sonnet-4-5', 'UTC', registry, 'scout');
+    const [module] = instantiateExtensionModules(registry, {
+      timeZone: 'UTC', storePath: '/tmp/store', model: 'claude-sonnet-4-5', agentName: 'scout', strategyFactory,
+    }) as unknown as Array<{ ctx: { agentName: string; config: unknown; strategyFactory: () => unknown } }>;
+    expect(module!.ctx.agentName).toBe('scout');
+    expect(module!.ctx.config).toEqual({ n: 1 });
+    const a = module!.ctx.strategyFactory();
+    const b = module!.ctx.strategyFactory();
+    expect(a).not.toBe(b);
+    expect(a!.constructor).toBe(strategyFactory()!.constructor);
   });
 
   test('accepts a default-export register function', async () => {

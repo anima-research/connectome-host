@@ -62,7 +62,20 @@ export interface ModuleFactoryContext {
   model: string;
   /** The declaring extension entry's `config` blob, verbatim. */
   config: Record<string, unknown>;
+  /** The name the framework runs the recipe's agent under. */
+  agentName: string;
+  /** A new instance of the recipe's own context strategy, built as the
+   *  agent's is (custom types through the extension registry, the agent as
+   *  summary participant). For a module that forks the agent
+   *  (`deriveAgent`) and must give the fork the agent's folding, as the
+   *  host does for its conversation and reader forks. Each call returns a
+   *  new instance: a strategy holds state and is never shared. */
+  strategyFactory: () => ContextStrategy;
 }
+
+/** What the host knows when it instantiates extension modules; each gets
+ *  this plus its own entry's `config`. */
+export type ExtensionModuleHost = Omit<ModuleFactoryContext, 'config'>;
 
 export type ModuleFactory = (ctx: ModuleFactoryContext) => Module;
 
@@ -94,6 +107,11 @@ export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'front
 
 export function isBuiltinStrategyType(type: string): boolean {
   return (BUILTIN_STRATEGY_TYPES as readonly string[]).includes(type);
+}
+
+/** One instance of every registered module factory, in registration order. */
+export function instantiateExtensionModules(registry: ExtensionRegistry, host: ExtensionModuleHost): Module[] {
+  return registry.modules.map((entry) => entry.factory({ ...host, config: entry.config }));
 }
 
 export function emptyExtensionRegistry(): ExtensionRegistry {

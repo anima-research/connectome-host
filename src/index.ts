@@ -134,7 +134,7 @@ import { changesSettings } from './own-settings-table.js';
 import { quarantineAlarm, type QuarantineStatus } from './web/quarantine-alert.js';
 import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
-import { loadExtensions, type ExtensionRegistry } from './extensions.js';
+import { instantiateExtensionModules, loadExtensions, type ExtensionRegistry } from './extensions.js';
 import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
 import { failureHint } from './failure-hint.js';
@@ -507,8 +507,10 @@ async function createFramework(
   }
 
   const extensionModules: Module[] = [];
-  for (const entry of extensionRegistry.modules) {
-    const instance = entry.factory({ timeZone, storePath, model, config: entry.config });
+  for (const instance of instantiateExtensionModules(extensionRegistry, {
+    timeZone, storePath, model, agentName,
+    strategyFactory: () => buildFrameworkStrategy(recipe, model, timeZone, extensionRegistry, agentName),
+  })) {
     extensionModules.push(instance);
     moduleInstances.push(instance);
   }
