@@ -1221,6 +1221,25 @@ describe('WebUiModule observer flow (e2e)', () => {
     const errFrame = await got('error');
     expect(String(errFrame.message)).toContain('forbidden');
 
+    // Neither way to lift a provider wait reaches an observer's requester.
+    const refusalOf = (type: string) => new Promise<Record<string, unknown>>((resolvePromise, reject) => {
+      const t = setTimeout(() => reject(new Error(`timeout waiting for ${type} refusal`)), 5000);
+      const check = () => {
+        const f = frames.find((m) => m.type === 'error' && String(m.message).includes(`(${type})`));
+        if (f) { clearTimeout(t); resolvePromise(f); return true; }
+        return false;
+      };
+      if (check()) return;
+      ws.addEventListener('message', () => { check(); });
+    });
+    ws.send(JSON.stringify({ type: 'release-provider-wait', agent: 'main', model: 'm', sessionId: 's1', corrId: 'obs-r' }));
+    const forbiddenRelease = await refusalOf('release-provider-wait');
+    expect(String(forbiddenRelease.message)).toContain('forbidden');
+    // The refusal carries the frame's corrId, so a Release's answer row ends on it.
+    expect(forbiddenRelease.corrId).toBe('obs-r');
+    ws.send(JSON.stringify({ type: 'command', command: '/release-provider-wait main m' }));
+    expect(String((await refusalOf('command')).message)).toContain('forbidden');
+
     ws.send(JSON.stringify({ type: 'request-branches' }));
     const branchErr = await new Promise<Record<string, unknown>>((resolvePromise, reject) => {
       const t = setTimeout(() => reject(new Error('timeout waiting for request-branches refusal')), 5000);

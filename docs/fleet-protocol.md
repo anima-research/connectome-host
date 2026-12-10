@@ -42,6 +42,7 @@ the recipe.
 | File | Purpose |
 |---|---|
 | `ipc.sock` | The Unix socket. A leftover socket is unlinked unconditionally at startup (no liveness check), so run one instance per data dir. A fleet parent won't launch into a dataDir that still has one, or that another of its children is starting or ready in (§4.3). |
+| `quarantine.sock` | `connectome quarantine`'s own Unix socket (§1.1), in `DATA_DIR` whatever `--socket-path` says. Only its owner can connect (mode 0600): the host binds it in a private `.q-*` directory beside it and links it into place, without waiting for it, just before `ipc.sock` listens. A leftover socket that nothing listens on is unlinked. A live socket, or anything that isn't a socket, is left as it is, and so is the path when `--socket-path` names it; the host then runs without this socket, and `headless.log` says why. (With that `--socket-path`, `connectome quarantine` would reach `ipc.sock` and take the client's place, so don't give it.) Graceful shutdown removes it only while it is still the socket this host made. |
 | `headless.log` | Append-only. Once the child has loaded its recipe and built its framework, the headless runtime redirects `process.stdout.write` and `process.stderr.write` here, before it logs anything itself, so **nothing structured goes to stdout** — the socket is the only protocol channel. It holds the runtime's own lines (its start, recipe warnings, socket events, shutdown), written through a stream that a fast exit can cut short. Bun's `console.*` doesn't go through those methods, so a fleet child's console lines go to `startup.log` instead. |
 | `headless.pid` | The child's PID; removed on graceful shutdown. Adoption uses the PID persisted in the parent's own state; the parent reads this file only to confirm a leftover belongs to the dead child it tracks before removing it (§4.3). |
 | `self-restart.json`, `self-restart.last.json` | With `modules.selfRestart`: a pending `lifecycle--restart` request (stamped with how the process exited), and the last completed one, which the cooldown is measured from. The next process's lifecycle module moves the first to the second at start. |
@@ -91,6 +92,54 @@ ended goes to its stderr too; Bun's `console.*` writes to its stdout and
 stderr directly, before and after. `graceful: false` only changes the
 reason string.
 
+
+### 1.1 Quarantine socket
+
+`connectome quarantine` (src/cli/quarantine.ts) talks to `quarantine.sock`,
+not to `ipc.sock`, so it never takes the interactive client's place, changes
+no subscription and hears neither the boot replay nor live events. Any number
+of connections may be open. Each hears `lifecycle:ready` (`pid`, `recipe`), and
+then only the answers to its own requests. The wire format is JSON Lines, as in
+§2. A line over 64 KiB closes the connection, and a connection that stops
+reading is closed as §1 describes.
+
+A request is `{type: 'quarantine-request', request, corrId}`, and its answer
+is a `quarantine-response` with the same `corrId` (src/quarantine-operator.ts).
+A line with another `type` and a `corrId` is answered `status: "refused"`; one
+without a `corrId` is logged and dropped.
+
+- `request.agent` names the agent, and only that agent's loaded strategy is
+  asked. The answer is `status: "refused"` with `reason`, and the strategy
+  isn't asked, when the agent isn't loaded, when its strategy has no keyed
+  compression quarantine (context-manager's
+  `isKeyedCompressionQuarantineStrategy`), when another agent's context
+  manager holds the same manager or strategy, or when the agent's record has
+  no namespace. context-manager's binding names a load, not an agent, so this
+  is how the host knows the strategy is that agent's.
+- `{op: 'inspect', agent, key?, limit?}` answers context-manager's
+  `inspectCompressionRefusalQuarantine` as it returns it: the records'
+  metadata and the `binding` of the load it read, with no write or provider
+  call. A binding whose namespace isn't the agent's is answered `refused`,
+  without the records.
+- `{op: 'release', agent, key, expectedGeneration, expectedBinding}` answers
+  its `releaseCompressionRefusalQuarantine`. An `expectedBinding` naming
+  another namespace than the agent's is refused first. The strategy clears
+  that one generation of that key only while `expectedBinding` is still its
+  current load, and otherwise answers `stale`, `not-held` or another status of
+  its own, changing nothing. A release is refused while the host is stopping,
+  a session switch is under way or the host is quiesced for a release switch.
+  While it runs it counts as an operator's work that changes the session:
+  `/session switch` isn't started, and the host's stop waits up to 10 s for
+  its answer before it stops the framework. A release still unanswered then
+  is logged as having failed to answer, and the stop goes on, exiting 1.
+- A read that throws is answered `status: "failed"`, and `headless.log` keeps
+  its text. A release that throws may have written, and is answered
+  `status: "uncertain"`. The host never retries a release. A release sent
+  again is a new request: while that generation is still held at that load, it
+  can answer `released`.
+- `released` says only that the record is gone: it starts no summary, and says
+  nothing of whether the span is compressed or its debt paid.
+
 ---
 
 ## 2. Wire protocol
@@ -116,7 +165,7 @@ Types live in `IncomingCommand` (`src/modules/fleet-types.ts`).
 |---|---|---|
 | `subscribe` | `events: string[]` | **Replaces** the filter (not additive; `[]` blocks every non-exempt event). No reply. |
 | `text` | `content`, `from?` | Pushes an `external-message`, which requests inference; a recipe's wake gate may decline it, and then no turn starts. Without `from`, its `source` is `'headless'`, and the agent is told the message has no channel locus, so a plain-prose reply won't reach a chat surface. With `from: "console"`, as `connectome send` sends it, its `source` is `'cli'`, as batch mode's lines are, with no such note. A received text counts as activity, and stays in flight until a framework has processed it: the next `lifecycle:turn-work-done` and `lifecycle:idle` cover it (their `texts`). In a session switch, a text the replaced framework hadn't taken from its queue, and one the stopped framework refuses, goes to the new session's framework when the host follows the switch. If the switch fails, no framework runs, so those texts stay in flight, neither comes, and an `--exit-when-idle` host doesn't exit on its own. While a switch is under way the host isn't quiet, and a second switch is refused until it has finished, before any session is made or made active. |
-| `command` | `command` (e.g. `"/status"`), `corrId?`, `from?` | Runs through the slash-command handler (`src/commands.ts`). With `from: "fleet"`, as `fleet--command` sends it, the operator log records the move, rollback, undo, redo or nudge the command makes as the fleet's; without it, as the headless socket's. Each output line comes back as a `command-output` event. With a `corrId`, each line carries it and a `command-done` ends the answer, after any follow-up the command awaits; without one, nothing marks the last line. `/quit` triggers shutdown, after the `command-done`. |
+| `command` | `command` (e.g. `"/status"`), `corrId?`, `from?` | Runs through the slash-command handler (`src/commands.ts`). With `from: "fleet"`, as `fleet--command` sends it, the operator log records the move, rollback, undo, redo or nudge the command makes as the fleet's; without it, as the headless socket's. `from` is the frame's own word, so it grants nothing: a command refused to the socket's clients is refused whatever `from` says. `/release-provider-wait` is such a command: refused with `from: "fleet"` and without it (see the README's slash commands for who may give it). Each output line comes back as a `command-output` event. With a `corrId`, each line carries it and a `command-done` ends the answer, after any follow-up the command awaits; without one, nothing marks the last line. `/quit` triggers shutdown, after the `command-done`. |
 | `shutdown` | `graceful?` | See Shutdown above. |
 | `describe` | `corrId?` | → `snapshot` |
 | `request-lessons` | `corrId?` | → `lessons-snapshot` |

@@ -28,13 +28,15 @@
  * the exports the host imports fails the host's load, and membrane's range
  * starts at 0.10.4, the release the stack's lockfiles and suites run on,
  * within what agent-framework and context-manager admit. Each range is also
- * asked to admit the release the host needs first (agent-framework 0.36.0;
- * chronicle 0.8.0; context-manager 0.29.0), which no install layout
+ * asked to admit the release the host needs first (agent-framework 0.37.2;
+ * chronicle 0.8.0; context-manager 0.30.0), which no install layout
  * changes. context-manager's floor is above its presentation release,
- * 0.25.0: 0.29.0 is the release agent-framework 0.36.0 takes, so a lower one
- * of the host's own would be a second copy, and the first that admits
- * chronicle 0.8.0; 0.28.0 was the first with what a recipe's
- * `compressionFallbackModel` and `carryStrandedSummaries` set.
+ * 0.25.0: 0.30.0 is the release the stack's lockfiles and suites run on,
+ * and the first that handles a provider's policy block of a compression
+ * request as a refusal; agent-framework 0.37.2 admits it, so the install
+ * holds one copy. 0.29.0 was the first that admits chronicle 0.8.0, and
+ * 0.28.0 the first with what a recipe's `compressionFallbackModel` and
+ * `carryStrandedSummaries` set.
  * agent-framework's floor is above its presentation release, 0.33.0.
  * 0.34.0 is the first release with `inference:held`, `inference:hold_ended`
  * and the failed ephemeral turn's framework-written rejection with its
@@ -46,7 +48,10 @@
  * first whose workspace takes `outsideMounts`, which a recipe's key of that
  * name sets; 0.36.0 is the first that takes context-manager 0.29.0 and
  * admits chronicle 0.8.0, so a lower one would be a second copy of each
- * beside the host's. chronicle's floor is above its presentation release,
+ * beside the host's; 0.37.2 is the first published 0.37 release that
+ * admits context-manager 0.30.0 (0.37.0 was tagged and never published, and
+ * 0.37.1 takes only 0.29, so beside the host's 0.30.0 npm nests a 0.29.0
+ * under it). chronicle's floor is above its presentation release,
  * 0.6.0: 0.8.0 is the first whose write retries a failed fsync of the log on
  * the same open store, whose branch call undoes its change when its
  * checkpoint fails, and whose open refuses a used store that has lost its
@@ -103,18 +108,18 @@ const within = (inner: string, outer: string): boolean =>
   Bun.semver.satisfies(floorOf(inner), outer) && Bun.semver.satisfies(topOf(inner), outer);
 
 describe("the host's dependency ranges (#291's release set)", () => {
-  test("takes agent-framework from 0.36.0, the first that takes context-manager 0.29.0 and admits chronicle 0.8.0: not 0.35.4, nor 0.35.3, the first whose workspace takes outsideMounts, nor 0.35.2, the first whose listMcplServers rows carry each server's serverInfo, nor 0.35.1, the first whose sameRoundSkipReplyTextPolicy 'ask' holds text on the XML tool path and which agent_settings switches, nor 0.35.0, the first with sendSilencing and primaryWaitsForAuxiliary", () => {
+  test("takes agent-framework from 0.37.2, the first that admits context-manager 0.30.0: not 0.37.1, which takes only 0.29, nor 0.36.0, the first that takes context-manager 0.29.0 and admits chronicle 0.8.0, nor 0.35.4, nor 0.35.3, the first whose workspace takes outsideMounts, nor 0.35.2, the first whose listMcplServers rows carry each server's serverInfo, nor 0.35.1, the first whose sameRoundSkipReplyTextPolicy 'ask' holds text on the XML tool path and which agent_settings switches, nor 0.35.0, the first with sendSilencing and primaryWaitsForAuxiliary", () => {
     const range = ours.dependencies?.['@animalabs/agent-framework'];
-    for (const published of ['0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.33.1', '0.33.2', '0.33.3', '0.34.0', '0.35.0', '0.35.1', '0.35.2', '0.35.3', '0.35.4']) expect(Bun.semver.satisfies(published, range!)).toBe(false);
-    expect(floorOf(range!)).toBe('0.36.0');
-    admitsRelease('@animalabs/agent-framework', range!, '0.36.0');
+    for (const published of ['0.29.0', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.33.1', '0.33.2', '0.33.3', '0.34.0', '0.35.0', '0.35.1', '0.35.2', '0.35.3', '0.35.4', '0.36.0', '0.37.1']) expect(Bun.semver.satisfies(published, range!)).toBe(false);
+    expect(floorOf(range!)).toBe('0.37.2');
+    admitsRelease('@animalabs/agent-framework', range!, '0.37.2');
     admitsInstalled('@animalabs/agent-framework', range!);
   });
 
-  test("takes context-manager from 0.29.0, the release agent-framework 0.36.0 takes and the first that admits chronicle 0.8.0: not main's 0.23.0 or 0.24.0, which have no window APIs, nor 0.25.0 to 0.28.0, which would be a second copy beside the framework's", () => {
+  test("takes context-manager from 0.30.0, the release the stack runs on, which agent-framework 0.37.2 admits: not main's 0.23.0 or 0.24.0, which have no window APIs, nor 0.25.0 to 0.28.0, which would be a second copy beside the framework's, nor 0.29.0, the release before it", () => {
     const range = ours.dependencies?.['@animalabs/context-manager'];
-    for (const published of ['0.23.0', '0.24.0', '0.25.0', '0.25.1', '0.25.2', '0.25.3', '0.26.0', '0.27.0', '0.28.0']) expect(Bun.semver.satisfies(published, range!)).toBe(false);
-    admitsRelease('@animalabs/context-manager', range!, '0.29.0');
+    for (const published of ['0.23.0', '0.24.0', '0.25.0', '0.25.1', '0.25.2', '0.25.3', '0.26.0', '0.27.0', '0.28.0', '0.29.0']) expect(Bun.semver.satisfies(published, range!)).toBe(false);
+    admitsRelease('@animalabs/context-manager', range!, '0.30.0');
     // agent-framework's create() refuses a ContextManager without presentRows.
     const proto = ContextManager.prototype as unknown as Record<string, unknown>;
     for (const method of ['windowStatusOf', 'retractRows', 'getPresentedMessages']) {
