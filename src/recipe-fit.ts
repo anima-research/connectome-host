@@ -1,10 +1,11 @@
 import { DEFAULT_AUTOBIOGRAPHICAL_CONFIG, defaultTokenEstimator } from '@animalabs/context-manager';
+import { memoryDefaults } from './memory-defaults.js';
 import { getDefaultModelLimits, type ModelLimits } from './model-limits.js';
 import { resolveProvider, type Recipe } from './recipe.js';
 
-const DEFAULT_CONTEXT_BUDGET_TOKENS = 300_000;
-
-const DEFAULT_MAX_TOKENS = 16_384;
+/** The budget where the host can't check the fit against a window: the
+ *  smaller of the two sets' budgets (memory-defaults.ts), whatever the model. */
+const UNCHECKED_BUDGET_TOKENS = 300_000;
 
 const TOOLS_ROOM_TOKENS = 32_000;
 
@@ -12,8 +13,14 @@ const DEFAULT_HEAD_WINDOW_TOKENS = 4000;
 
 const DEFAULT_RECENT_WINDOW_RATIO = 0.4;
 
-export function effectiveMaxTokens(recipe: Recipe): number {
-  return recipe.agent.maxTokens ?? DEFAULT_MAX_TOKENS;
+/** The reply's max_tokens for a recipe that sets a budget of its own and no
+ *  maxTokens, whatever the model: what such a recipe got before the sets
+ *  differed, so its budget keeps the compile room it was sized with. */
+const OWN_BUDGET_MAX_TOKENS = 16_384;
+
+export function effectiveMaxTokens(recipe: Recipe, model: string): number {
+  const ownBudget = recipe.agent.contextBudgetTokens !== undefined && recipe.agent.contextBudgetTokens !== null;
+  return recipe.agent.maxTokens ?? (ownBudget ? OWN_BUDGET_MAX_TOKENS : memoryDefaults(model).maxTokens);
 }
 
 const unreadableMaxTokens = (recipe: Recipe): boolean => recipe.agent.maxTokens !== undefined && recipe.agent.maxTokens <= 0;
@@ -38,12 +45,12 @@ export function effectiveContextBudgetTokens(recipe: Recipe, model: string): num
     return recipe.agent.contextBudgetTokens;
   }
   const window = fittedWindow(recipe, model);
-  if (!window) return DEFAULT_CONTEXT_BUDGET_TOKENS;
-  return defaultBudget(window.maxContextTokens, systemPromptTokens(recipe));
+  if (!window) return UNCHECKED_BUDGET_TOKENS;
+  return defaultBudget(memoryDefaults(model).budgetTokens, window.maxContextTokens, systemPromptTokens(recipe));
 }
 
-function defaultBudget(window: number, system: number): number {
-  return Math.min(DEFAULT_CONTEXT_BUDGET_TOKENS, window - system - TOOLS_ROOM_TOKENS);
+function defaultBudget(most: number, window: number, system: number): number {
+  return Math.min(most, window - system - TOOLS_ROOM_TOKENS);
 }
 
 export function headWindowTokens(recipe: Recipe): number {
@@ -59,17 +66,22 @@ type Numbers = {
   ownHead: boolean;
   tail: number | undefined;
   grace: number;
+  /** The model's set (memory-defaults.ts): the budget a recipe without one
+   *  gets before the window holds it lower, and the most its tail comes to. */
+  mostBudget: number;
+  tailCap: number;
 };
 
-function readNumbers(recipe: Recipe): Numbers | string {
+function readNumbers(recipe: Recipe, model: string): Numbers | string {
   if (unreadableMaxTokens(recipe)) return `agent.maxTokens is ${recipe.agent.maxTokens}, not a positive number of tokens.`;
   const strategy = recipe.agent.strategy;
   const type = strategy?.type ?? 'autobiographical';
   const tail = strategy?.recentWindowTokens;
   const grace = strategy?.overBudgetGraceRatio;
   const thinking = thinkingOf(recipe);
+  const defaults = memoryDefaults(model);
   return {
-    reply: effectiveMaxTokens(recipe),
+    reply: effectiveMaxTokens(recipe, model),
     replyFloor: thinking === undefined ? 1 : Math.floor(thinking) + 1,
     budget: recipe.agent.contextBudgetTokens ?? undefined,
     raw: type === 'autobiographical' || type === 'frontdesk',
@@ -77,23 +89,29 @@ function readNumbers(recipe: Recipe): Numbers | string {
     ownHead: strategy?.headWindowTokens !== undefined,
     tail: tail === undefined ? undefined : Math.max(0, tail),
     grace: grace === undefined ? (DEFAULT_AUTOBIOGRAPHICAL_CONFIG.overBudgetGraceRatio ?? 0) : Math.max(0, grace),
+    mostBudget: defaults.budgetTokens,
+    tailCap: defaults.tailCapTokens,
   };
 }
 
 const limitOf = (x: Numbers, room: number) => Math.floor(room * (1 + x.grace));
 
+const tailShare = (of: number, cap: number) => Math.min(Math.round(of * DEFAULT_RECENT_WINDOW_RATIO), cap);
+
+const holdsWholeTail = (x: Numbers, budget: number) =>
+  x.head + tailShare(budget, x.tailCap) <= limitOf(x, budget - x.reply);
+
 function tailOf(x: Numbers, budget: number): number {
   if (x.tail !== undefined) return x.tail;
-  const tail = Math.round(budget * DEFAULT_RECENT_WINDOW_RATIO);
-  return x.head + tail > limitOf(x, budget - x.reply)
-    ? Math.round(Math.max(0, budget - x.reply) * DEFAULT_RECENT_WINDOW_RATIO)
-    : tail;
+  return holdsWholeTail(x, budget)
+    ? tailShare(budget, x.tailCap)
+    : tailShare(Math.max(0, budget - x.reply), x.tailCap);
 }
 
 export function defaultRecentWindowTokens(recipe: Recipe, model: string): number {
   const budget = effectiveContextBudgetTokens(recipe, model);
-  const x = readNumbers(recipe);
-  if (typeof x === 'string') return Math.round(budget * DEFAULT_RECENT_WINDOW_RATIO);
+  const x = readNumbers(recipe, model);
+  if (typeof x === 'string') return tailShare(budget, memoryDefaults(model).tailCapTokens);
   return tailOf({ ...x, tail: undefined }, budget);
 }
 
@@ -101,7 +119,7 @@ type Fit = Numbers & { window: number; maxOutput: number; system: number };
 
 type Problem = 'output' | 'system' | 'room' | 'window';
 
-const budgetOf = (f: Fit) => f.budget ?? defaultBudget(f.window, f.system);
+const budgetOf = (f: Fit) => f.budget ?? defaultBudget(f.mostBudget, f.window, f.system);
 
 const windowsOf = (f: Fit, budget: number) => (f.raw ? f.head + tailOf(f, budget) : 0);
 
@@ -147,10 +165,7 @@ function least(lo: number, hi: number, ok: (value: number) => boolean): number |
   return lo;
 }
 
-const uncapped = (f: Fit) => {
-  const budget = budgetOf(f);
-  return f.head + Math.round(budget * DEFAULT_RECENT_WINDOW_RATIO) <= limitOf(f, budget - f.reply);
-};
+const uncapped = (f: Fit) => holdsWholeTail(f, budgetOf(f));
 
 function nearestRange(below: number, at: (value: number) => Fit): [number, number] | undefined {
   const hi = Math.ceil(below) - 1;
@@ -292,7 +307,7 @@ export function recipeFit(recipe: Recipe, model: string): RecipeFit {
         `agent.maxTokens above it, so agent.maxTokens can't come within the maximum until the thinking budget is ` +
         `below ${n(window.maxOutputTokens)}.`
       : '');
-  const numbers = readNumbers(recipe);
+  const numbers = readNumbers(recipe, model);
   if (typeof numbers === 'string') return notChecked(numbers);
   const f: Fit = {
     ...numbers, window: window.maxContextTokens, maxOutput: window.maxOutputTokens, system: systemPromptTokens(recipe),

@@ -1116,23 +1116,26 @@ export async function buildContextMakeup(app: PanelAppRef, agentName: string): P
   let exactTotalTokens: number | null = null;
   // COUNT_TOKENS_MODEL, when set, is the model counted against in place of
   // the agent's own.
-  const countModel = process.env.COUNT_TOKENS_MODEL
-    || anthropicCountModel((agent as { model?: string }).model);
+  const countModel = nonBlank(process.env.COUNT_TOKENS_MODEL)
+    ?? anthropicCountModel((agent as { model?: string }).model);
   let countSource = 'count_tokens';
   if (!countModel) {
     return { agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource: 'count_tokens_unsupported_model' };
   }
+  const route = countRoute(app);
+  const target = route.base + '/v1/messages/count_tokens';
+  const address = urlOf(target);
+  if (route.auth === null && address?.hostname.replace(/\.$/, '') === 'api.anthropic.com') {
+    return { agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource: 'count_tokens_no_credential' };
+  }
+  const countHost = address?.host;
   try {
-    const base = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
-    const res = await fetch(base + '/v1/messages/count_tokens', {
+    const res = await fetch(target, {
       method: 'POST',
       headers: {
-        ...((app.credentials?.bearer() ?? process.env.ANTHROPIC_AUTH_TOKEN)
-          ? {
-              authorization: `Bearer ${app.credentials?.bearer() ?? process.env.ANTHROPIC_AUTH_TOKEN}`,
-              'anthropic-beta': 'oauth-2025-04-20',
-            }
-          : { 'x-api-key': process.env.ANTHROPIC_API_KEY ?? '' }),
+        ...(route.auth !== null && 'bearer' in route.auth
+          ? { authorization: `Bearer ${route.auth.bearer}`, 'anthropic-beta': 'oauth-2025-04-20' }
+          : { 'x-api-key': route.auth?.key ?? '' }),
         'anthropic-version': '2023-06-01',
         'content-type': 'application/json',
         'user-agent': 'conhost/1.0',
@@ -1140,8 +1143,9 @@ export async function buildContextMakeup(app: PanelAppRef, agentName: string): P
       body: JSON.stringify({ model: countModel, ...payload }),
     });
     if (res.ok) {
-      const j = (await res.json()) as { input_tokens?: number };
-      exactTotalTokens = j.input_tokens ?? null;
+      const answer: unknown = await res.json();
+      const counted = typeof answer === 'object' && answer !== null && 'input_tokens' in answer ? answer.input_tokens : undefined;
+      exactTotalTokens = typeof counted === 'number' && Number.isSafeInteger(counted) && counted >= 0 ? counted : null;
     } else {
       countSource = `count_tokens_failed_${res.status}`;
     }
@@ -1149,7 +1153,37 @@ export async function buildContextMakeup(app: PanelAppRef, agentName: string): P
     countSource = 'count_tokens_error';
   }
 
-  return { agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource };
+  return {
+    agent: agentName, stats, statsKept, exactTotalTokens, lastBilledInputTokens, countModel, countSource,
+    ...(countHost !== undefined ? { countHost } : {}),
+  };
+}
+
+type CountRoute = { base: string; auth: { bearer: string } | { key: string } | null };
+
+function nonBlank(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function countRoute(app: PanelAppRef): CountRoute {
+  const base = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/+$/, '');
+  const login = app.credentials?.bearer();
+  if (login !== undefined) {
+    const bearer = nonBlank(login);
+    return { base, auth: bearer !== undefined ? { bearer } : null };
+  }
+  const bearer = nonBlank(process.env.ANTHROPIC_AUTH_TOKEN);
+  const key = nonBlank(process.env.ANTHROPIC_API_KEY);
+  return { base, auth: bearer !== undefined ? { bearer } : key !== undefined ? { key } : null };
+}
+
+function urlOf(base: string): URL | undefined {
+  try {
+    return new URL(base);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -1235,10 +1269,11 @@ function curveVerdict(
  * cooldown isn't applied. A dry run commits no fold resolutions, queues no
  * compression, and leaves the hot settings, calibration and render stats
  * as the last committing compile left them; as any compile does, it
- * releases a compression hold whose deadline has passed. It skips only
- * context-manager's post-pick check, so a plan over budget there is
- * plotted beside the verdict, while a budget the context can't fit at all
- * still throws. No inference of its own, no message writes.
+ * releases a compression hold whose deadline has passed. Under adaptive
+ * resolution it meets context-manager's plan check as a committing compile
+ * does, so a plan over the budget throws, as does a budget the context
+ * can't fit at all. No inference of its own, no message
+ * writes.
  */
 export async function buildContextCurve(app: PanelAppRef, agentName: string): Promise<Record<string, unknown>> {
   requireAgent(app, agentName);
@@ -1254,7 +1289,7 @@ export async function buildContextCurve(app: PanelAppRef, agentName: string): Pr
     if (typeof live === 'number' && live > 0) maxTokens = live;
     transition = settings?.transition;
   } catch { }
-  const reserveForResponse = effectiveMaxTokens(app.recipe);
+  const reserveForResponse = effectiveMaxTokens(app.recipe, recipeModel(app.recipe, process.env.MODEL));
   // A dry run: a committing compile on every render would persist its fold
   // resolutions and queue compression from its plan, mid-stream included.
   const compiled = await cm.compile({ maxTokens, reserveForResponse }, undefined, { dryRun: true });
@@ -1386,8 +1421,9 @@ function projectDryEntries(result: unknown): unknown {
 
 /**
  * The /debug/context/preview answer: the fold plan at a hypothetical budget
- * and tail, committing nothing. A budget that can't work is reported in the
- * diagnostics, not as an error.
+ * and tail, committing nothing. Under adaptive resolution, an over-budget
+ * plan can report a refusal without rendered entries or stats, even with
+ * render requested.
  *
  * params: { budget: number; tail?: number; render?: boolean }
  */
@@ -1450,7 +1486,7 @@ export function runContextPreview(
           + 'or the active strategy has no fold plan (non-adaptive)', 501,
       );
     }
-    const reserve = effectiveMaxTokens(app.recipe);
+    const reserve = effectiveMaxTokens(app.recipe, recipeModel(app.recipe, process.env.MODEL));
     return {
       agent: agentName,
       budget,

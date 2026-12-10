@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { planHealthAlerts } from './health-alerts';
+import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, planHealthAlerts, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -47,6 +47,7 @@ import {
   type BranchRow,
   type HostModeSnapshot,
   type SurgeryResultMessage,
+  type ReleaseProviderWaitMessage,
   type OperatorLogEntryWire,
   HISTORY_PAGE_MAX,
 } from '@conhost/web/protocol';
@@ -168,20 +169,32 @@ export function App() {
   const alertList = createMemo(() =>
     [...opsAlerts().values()].sort((a, b) => b.at - a.at));
 
-  const upsertOpsAlert = (kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[]): void => {
+  /** `planned`: a health read wrote the row's words (a provider-wait row
+   *  of its own); any other upsert (agent-framework's alert) marks the row
+   *  as not the planner's, and a read then keeps its words. `more.model`:
+   *  the model agent-framework's provider-wait trace names (a read keeps
+   *  it); `more.keepAt`: only the buttons changed, so the row keeps its
+   *  place in the strip. */
+  const upsertOpsAlert = (
+    kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false,
+    more: { model?: string; keepAt?: boolean } = {},
+  ): void => {
     const key = `${agent}:${kind}`;
     setOpsAlerts((prev) => {
       const next = new Map(prev);
       const existing = next.get(key);
+      const model = planned ? undefined : more.model ?? (bump ? undefined : existing?.model);
       next.set(key, {
         key,
         kind,
         agent,
         message,
-        at: Date.now(),
+        at: more.keepAt && existing ? existing.at : Date.now(),
         count: existing ? existing.count + (bump ? 1 : 0) : 1,
         scope: 'local',
         ...(actions ? { actions } : existing?.actions ? { actions: existing.actions } : {}),
+        ...(planned ? { planned: true } : {}),
+        ...(model !== undefined ? { model } : {}),
       });
       return next;
     });
@@ -203,7 +216,14 @@ export function App() {
       removeOpsAlert(`${agent}:${kind.slice(0, -'-clear'.length)}`);
       return;
     }
-    upsertOpsAlert(kind, agent, message, true, readActions((e.data as { actions?: unknown } | undefined)?.actions));
+    // A provider-wait trace rewrites the row's words for a wait the planned
+    // Release buttons may not name: they go until the next health read.
+    // Its model is kept: a read offers that model's waits, and those that
+    // alert on their own, on this row.
+    const data = e.data as { actions?: unknown; model?: unknown } | undefined;
+    const actions = readActions(data?.actions);
+    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined), false,
+      kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {});
   };
 
   const readActions = (raw: unknown): CredentialAction[] | undefined => {
@@ -257,25 +277,97 @@ export function App() {
     wire.send({ type: 'credential-action', scope, action: actionId });
   };
 
+  /** A provider-wait row's Release: the agent and model as the row has them,
+   *  in a frame of their own (never a command line, which would split a
+   *  model with a space in it), with the session the row was read in, so the
+   *  host refuses it once another is open. The host answers as it does a
+   *  command, and the answer (a release or a refusal) also goes on a strip
+   *  row of its own, so it shows with chat hidden. That row says the Release
+   *  is waiting from the click on, and ends on this frame's answer or error
+   *  reply, or (a closed socket, no answer in time) as unanswered; only the
+   *  agent's latest click writes it. The next health read
+   *  replans the provider-wait row from the waits still held (a row of the
+   *  planner's own is gone if none is, as after a release that lifted them
+   *  all; agent-framework's own row stays until dismissed, without the
+   *  buttons of waits that no longer hold). A client not known to be
+   *  full-authority now has no button (withReleaseGated), and sends nothing,
+   *  asked again after the confirmation. `unreadableRecords`: the wait reads
+   *  like agent-framework's hold for unreadable records, and the question
+   *  says a restart brings that hold back, if it is that hold. The chat
+   *  leaves out the answer to a click made before the page last showed
+   *  another session (answersEarlierSession). */
+  const RELEASE_TIMEOUT_MS = 15_000;
+  const latestReleases = new LatestReleases();
+  const releaseProviderWait = (frame: ReleaseProviderWaitMessage, unreadableRecords: boolean): void => {
+    if (!wire.fullAuthority()) return;
+    if (!window.confirm(releaseConfirmation(frame, unreadableRecords))) return;
+    if (!wire.fullAuthority()) return;
+    // The row is replaced at once, and an earlier click's answer for this
+    // agent is not written over it; it ends on this frame's answer or error,
+    // the socket closing or a timeout, and each drops the listener.
+    const corrId = latestReleases.begin(frame.agent);
+    upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, RELEASE_PENDING, false);
+    let done = false;
+    const finish = (answer: string): void => {
+      if (done) return;
+      done = true;
+      offMessage();
+      clearTimeout(timer);
+      disposeWatch();
+      if (latestReleases.isLatest(frame.agent, corrId)) upsertOpsAlert(PROVIDER_WAIT_RELEASED, frame.agent, answer, false);
+    };
+    const offMessage = wire.onMessage((msg) => {
+      const answer = releaseAnswer(msg, corrId);
+      if (answer !== null) finish(answer);
+    });
+    const timer = setTimeout(() => finish(RELEASE_UNANSWERED), RELEASE_TIMEOUT_MS);
+    const disposeWatch = createRoot((dispose) => {
+      createEffect(on(wire.status, (s) => { if (s !== 'open') finish(RELEASE_UNANSWERED); }, { defer: true }));
+      return dispose;
+    });
+    wire.send({ ...frame, corrId });
+    if (wire.status() !== 'open') finish(RELEASE_UNANSWERED);
+  };
+
+  /** Another session is shown: the provider-wait rows and Release answers
+   *  were the last session's (their Release buttons name it, and an agent
+   *  this session lacks would keep its row), so they go, and no earlier
+   *  click's answer writes a row; the next health read plans this one's. */
+  const dropProviderWaitRows = (): void => {
+    latestReleases.forget();
+    setOpsAlerts((prev) => {
+      const next = new Map([...prev].filter(([, a]) => a.kind !== PROVIDER_WAIT && a.kind !== PROVIDER_WAIT_RELEASED));
+      return next.size === prev.size ? prev : next;
+    });
+  };
+
   const [health, setHealth] = createSignal<HealthSnapshot | null>(null);
   const [healthErr, setHealthErr] = createSignal<string | null>(null);
   const healthReads = new HealthReads();
+  /** How many welcomes have come: a health read compares the count when it
+   *  was asked with the count when it is answered (planHealthAlerts'
+   *  welcomedSinceAsked), as a read without a session stamp asked before a
+   *  welcome may be the last session's. */
+  let welcomes = 0;
 
-  const reconcileHealthAlerts = (h: HealthSnapshot): void => {
+  const reconcileHealthAlerts = (h: HealthSnapshot, welcomesWhenAsked: number): void => {
     applyCredentialState(h.credential, 'local');
-    const plan = planHealthAlerts(h, opsAlerts());
+    const plan = planHealthAlerts(h, opsAlerts(), {
+      canRelease: wire.fullAuthority(), shownSession: shownSession(), welcomedSinceAsked: welcomes !== welcomesWhenAsked,
+    });
     for (const key of plan.remove) removeOpsAlert(key);
     for (const u of plan.upsert) {
-      upsertOpsAlert(u.kind, u.agent, u.message, false);
+      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions, u.planned === true, { keepAt: u.keepAt });
     }
   };
 
   const loadHealth = async (force = false): Promise<void> => {
     if (healthReads.denied && !force) return;
-    if (force) healthReads.denied = false;
+    if (force) healthReads.cleared();
     const scope = panelScope();
     const frameSeqAtStart = credentialFrameSeq;
     const asked = healthReads.ask();
+    const welcomesWhenAsked = welcomes;
     try {
       const res = await fetch(`/healthz${scopeQuery()}`, { credentials: 'same-origin' });
       if (!passedGrant(res.status)) {
@@ -293,7 +385,7 @@ export function App() {
       setHealth(h);
       setHealthErr(null);
       if (scope === 'local') {
-        reconcileHealthAlerts(h);
+        reconcileHealthAlerts(h, welcomesWhenAsked);
         takeLocalUpdate(h.update ?? null);
       }
       else if (h.credential && credentialFrameSeq === frameSeqAtStart) applyCredentialState(h.credential, scope, 'health');
@@ -306,13 +398,14 @@ export function App() {
   const reconcileLocalAlerts = async (): Promise<void> => {
     if (healthReads.denied) return;
     const asked = healthReads.ask();
+    const welcomesWhenAsked = welcomes;
     try {
       const res = await fetch('/healthz', { credentials: 'same-origin' });
       if (passedGrant(res.status)) healthReads.answered(asked);
       if (!res.ok) return;
       const h = (await res.json()) as HealthSnapshot;
       if (!healthReads.takeLocal(asked)) return;
-      reconcileHealthAlerts(h);
+      reconcileHealthAlerts(h, welcomesWhenAsked);
       takeLocalUpdate(h.update ?? null);
     } catch { }
   };
@@ -346,6 +439,15 @@ export function App() {
   createEffect(on(() => wire.observerState(), (state) => {
     if (state === 'observer') void loadHealth(true);
   }));
+  // Whether this client may release a provider wait is known only once the
+  // host has welcomed it: the local alerts are planned again then (and when
+  // it stops being so), so the Release buttons follow what the host will take.
+  // A full client's reads are granted: a denial an observer's read left is
+  // no longer this client's word, so it doesn't stop that read.
+  createEffect(on(() => wire.fullAuthority(), (full) => {
+    if (full) healthReads.cleared();
+    refreshLocalUpdate();
+  }, { defer: true }));
 
   const [branches, setBranches] = createSignal<BranchRow[]>([]);
   const [branchesCurrentId, setBranchesCurrentId] = createSignal<string | null>(null);
@@ -796,17 +898,25 @@ export function App() {
       return;
     }
     setProtoMismatch(null);
+    welcomes++;
     setWelcome(msg);
     if (panelScope() !== 'local' && !msg.childTrees.some((c) => c.name === panelScope())) {
       changePanelScope('local');
     }
-    if (shownSession() !== null && msg.session.id !== shownSession()) {
+    const firstWelcome = shownSession() === null;
+    const otherSession = !firstWelcome && msg.session.id !== shownSession();
+    if (otherSession) {
       clearMcpl();
       if (sidebarTab() === 'mcp') refreshMcpl();
       closePanel();
+      dropProviderWaitRows();
     }
     if (msg.session.id !== shownSession()) dropWhatWasPrepared();
     setShownSession(msg.session.id);
+    // The provider-wait rows were dropped with the last session's, or (the
+    // first welcome) none was planned yet, as a read answered before it may
+    // be another session's: read the waits that hold this one's agents now.
+    if (otherSession || firstWelcome) refreshLocalUpdate();
     const key = `${msg.session.id}/${msg.branch.id}`;
     const entries = msg.messages.map(entryToMessage);
 
@@ -1212,6 +1322,7 @@ export function App() {
         setOperatorLog: (entries, path) => { setOpLog(entries); setOpLogPath(path); setOpLogLoading(false); },
         onOperatorAction: () => { if (panelMode() === 'branches') refreshOpLog(); },
         onCommandAnswer: refreshLocalUpdate,
+        answersEarlierSession: (corrId) => latestReleases.answersEarlierSession(corrId),
         shownPanels,
         readPanels: readWindowPanels,
         askPanelsAgent: () => { refreshPins(); refreshSettings(); },
@@ -1332,9 +1443,13 @@ export function App() {
       </Show>
       <ReconnectBanner status={wire.status()} />
       <OpsAlertStrip
-        alerts={alertList()}
+        alerts={withReleaseGated(alertList(), wire.fullAuthority())}
         onDismiss={removeOpsAlert}
-        onAction={(alert, id) => runCredentialAction(id, alert.scope ?? 'local')}
+        onAction={(alert, id) => {
+          const release = providerWaitRelease(alert, id);
+          if (release) releaseProviderWait(release, releasesUnreadableRecordsHold(id));
+          else runCredentialAction(id, alert.scope ?? 'local');
+        }}
       />
       <UpdateBanner
         status={localUpdate()}
@@ -1738,6 +1853,10 @@ interface HandlerHooks {
   setOperatorLog: (entries: OperatorLogEntryWire[], path?: string) => void;
   onOperatorAction: () => void;
   onCommandAnswer: () => void;
+  /** Whether a reply answers a Release clicked before the page last showed
+   *  another session: the chat leaves it out, as the strip dropped that
+   *  session's rows. */
+  answersEarlierSession: (corrId: string | undefined) => boolean;
   /** The panels' scope and the agent they answer for (WindowFrames). */
   shownPanels: () => ShownPanels;
   /** An undo, a redo or a shed on the shown agent's window: the panels built from it read again. */
@@ -1798,6 +1917,7 @@ function handleServerMessage(
       applyStreamEnded(msg.agentName, hooks, hooks.conversationAgent());
       return;
     case 'command-result': {
+      if (hooks.answersEarlierSession(msg.corrId)) return;
       hooks.appendMessage({
         id: nextMessageId(),
         participant: 'command',
@@ -1871,6 +1991,7 @@ function handleServerMessage(
       return;
     case 'error':
       console.warn('[server error]', msg.message);
+      if (hooks.answersEarlierSession(msg.corrId)) return;
       hooks.appendMessage({
         id: nextMessageId(),
         participant: 'system',
@@ -2433,6 +2554,7 @@ const COMMANDS: CommandHint[] = [
   { name: '/mcp', blurb: 'list/add/remove/env MCPL servers' },
   { name: '/tools', blurb: 'each tool\'s effective class and its source' },
   { name: '/fleet', blurb: 'list/peek/stop/restart fleet children' },
+  { name: '/release-provider-wait', blurb: 'lift a provider\'s stated retry-after wait: [agent] [model|*]' },
   { name: '/clear', blurb: 'clear conversation display' },
   { name: '/quit', blurb: 'export lessons + exit' },
 ];

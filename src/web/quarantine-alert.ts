@@ -12,6 +12,10 @@ export interface QuarantineStatus {
   count: number;
   keys: string[];
   spans?: readonly unknown[];
+  /** context-manager's reason, on the all-clear only. Neither says the spans were compressed or their debt paid, and
+   *  `operator-waiver-requested` says only that a release was asked in the episode: its write may have failed, and
+   *  something else may have emptied the quarantine. */
+  clearReason?: 'quarantine-empty' | 'operator-waiver-requested';
 }
 
 export function quarantineSpans(q: QuarantineCounts): number | undefined {
@@ -40,13 +44,21 @@ export function quarantineAlarmMessage(q: QuarantineCounts): string {
  *  alarm interval, and once with none when an episode it alarmed for in this
  *  process ends (an episode alarmed before a restart gets no all-clear). The
  *  all-clear goes under a kind of its own, so agent-framework's webhook
- *  cooldown for the alarm's kind can't swallow it. */
+ *  cooldown for the alarm's kind can't swallow it. Its `clearReason`, which
+ *  context-manager 0.29.0 gives, passes on when it is one it names. */
 export function quarantineAlarm(status: QuarantineStatus): { kind: string; message: string; data: Record<string, unknown> } {
   if (status.count === 0) {
+    // A release was asked in this episode (connectome quarantine). Whether it wrote, or what emptied the quarantine,
+    // context-manager doesn't say, so neither does the alert.
+    const waived = status.clearReason === 'operator-waiver-requested';
+    const known = waived || status.clearReason === 'quarantine-empty';
     return {
       kind: 'compression-quarantine-clear',
-      message: 'compression quarantine EMPTY — all debt paid; alarm stands down.',
-      data: { count: 0 },
+      message: waived
+        ? 'compression quarantine EMPTY; an operator\'s waiver was requested during this episode, which says neither ' +
+          'that it emptied the quarantine nor that anything was compressed; alarm stands down.'
+        : 'compression quarantine EMPTY; alarm stands down.',
+      data: { count: 0, ...(known ? { clearReason: status.clearReason } : {}) },
     };
   }
   return {

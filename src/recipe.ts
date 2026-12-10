@@ -17,7 +17,7 @@ import type { ClockConfig } from '@animalabs/agent-framework';
 import { ENV_REFERENCE, readRecipeDocument, substituteEnvVars, type RecipeDocument, type RecipeSourceBase } from './recipe-document.js';
 export { readRecipeDocument, substituteEnvVars, type RecipeDocument } from './recipe-document.js';
 import { recipeFit, type RecipeFit } from './recipe-fit.js';
-import { validateRecipe, type Recipe, type RecipeAgent, type RecipeConversations, type RecipeModules } from './recipe-schema.js';
+import { validateRecipe, type Recipe, type RecipeAgent, type RecipeConversations, type RecipeModules, type RecipeOrigin } from './recipe-schema.js';
 export {
   unknownRecipeKeys, validateRecipe, type Recipe, type RecipeAgent, type RecipeAutoContinue, type RecipeCodeExecution,
   type RecipeConversations, type RecipeCredentialFile, type RecipeCredentialFileField, type RecipeDendrite, type RecipeExtension,
@@ -37,6 +37,21 @@ export function deprecatedSurfaceNotices(modules: RecipeModules | undefined): st
   if (typeof modules?.webui === 'object' && modules.webui.observersSurface !== undefined) {
     notices.push('modules.webui.observersSurface is no longer read: the observer tools are in agent-framework\'s built-in ' +
       '"settings" toolset, or in the tool list of an agent that may not call both toolsets--open and toolsets--act.');
+  }
+  // Deprecated in 0.25.0. The cost only "beforeUser" has is the split: it is
+  // placed before the newest user-role message, and agent-framework stores a
+  // tool result as one. The cache miss on a newer user message, and the
+  // thinking lost after the moved block on a model that binds it, it shares
+  // with "afterUser"; "system" stays put, and an edit to the file misses the
+  // cache from the system prompt on. Said at start, where the two keys above
+  // are, and not only in the README and the changelog.
+  if (typeof modules?.instructions === 'object' && modules.instructions.position === 'beforeUser') {
+    notices.push('modules.instructions.position "beforeUser" is deprecated (anima-research/agent-framework#171): it is ' +
+      'placed before the newest user-role message, and a tool result is one, so a request rebuilt mid-turn (a retry) ' +
+      'can put it between a tool call and its result. "afterUser" avoids that but moves the same way: whenever a ' +
+      'newer user message arrives, requests miss the prompt cache from its old place on, and on a model that binds ' +
+      'thinking, the replies after that place lose their thinking. "system" (the default) stays put; an edit to the ' +
+      'file misses the cache from the system prompt on, for every agent.');
   }
   return notices;
 }
@@ -246,6 +261,12 @@ export function savedRecipeDirectory(dataDir: string): string | null {
 }
 
 export async function loadSavedRecipe(dataDir: string, options: { fetchSystemPrompt?: boolean } = {}): Promise<Recipe | null> {
+  return (await loadSavedRecipeDetailed(dataDir, options))?.recipe ?? null;
+}
+
+/** The saved recipe with the origin of its values: its author's document, or a legacy snapshot's. */
+export async function loadSavedRecipeDetailed(dataDir: string, options: { fetchSystemPrompt?: boolean } = {}):
+  Promise<{ recipe: Recipe; origin: RecipeOrigin } | null> {
   const path = savedRecipePath(dataDir);
   let text: string;
   try {
@@ -273,14 +294,16 @@ export async function loadSavedRecipe(dataDir: string, options: { fetchSystemPro
   }
 
   if (!(SAVED_RECIPE_UNRESOLVED_KEY in raw)) {
-    const legacy = validateRecipe(raw, { kind: 'resolved' });
-    return options.fetchSystemPrompt === false ? legacy : refuseUnfit(legacy);
+    const origin: RecipeOrigin = { kind: 'resolved' };
+    const legacy = validateRecipe(raw, origin);
+    return { recipe: options.fetchSystemPrompt === false ? legacy : refuseUnfit(legacy), origin };
   }
 
   const { [SAVED_RECIPE_UNRESOLVED_KEY]: _marker, ...unresolved } = raw as Record<string, unknown>;
   const substituted = substituteEnvVars(unresolved, path);
-  const recipe = validateRecipe(substituted, { kind: 'authored', document: unresolved });
-  return options.fetchSystemPrompt === false ? recipe : refuseUnfit(await resolveSystemPrompt(recipe));
+  const origin: RecipeOrigin = { kind: 'authored', document: unresolved };
+  const recipe = validateRecipe(substituted, origin);
+  return { recipe: options.fetchSystemPrompt === false ? recipe : refuseUnfit(await resolveSystemPrompt(recipe)), origin };
 }
 
 /**
