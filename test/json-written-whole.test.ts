@@ -6,7 +6,7 @@
  * names a file written once, into a place of its own, with the reason here.
  */
 import { describe, expect, test } from 'bun:test';
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { writeJsonWhole } from '../src/write-json-whole.js';
@@ -37,17 +37,18 @@ describe('JSON the host rewrites is written whole', () => {
     for (const [file, reason] of Object.entries(WRITTEN_ONCE)) expect(reason, file).not.toBe('');
   });
 
-  test('writeJsonWhole leaves the file and nothing beside it, follows a link to its target, and gives the mode on overwrite too', () => {
+  test('writeJsonWhole leaves the file and nothing beside it, follows a link to its target, and keeps an existing file its mode', () => {
     const dir = mkdtempSync(join(tmpdir(), 'json-whole-'));
     try {
       const path = join(dir, 'a.json');
       writeJsonWhole(path, { n: 1 });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": 1\n}\n');
       expect(readdirSync(dir)).toEqual(['a.json']);
-      // Overwrite with a mode: the renamed file is new, so the mode holds without a chmod.
+      // Overwrite with a mode: the file that exists keeps its own (an operator may have widened it), whatever is asked.
+      chmodSync(path, 0o640);
       writeJsonWhole(path, { n: 2 }, { mode: 0o600 });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": 2\n}\n');
-      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(statSync(path).mode & 0o777).toBe(0o640);
       // A replacer is JSON.stringify's.
       writeJsonWhole(path, { n: Infinity }, { replacer: (_k, v) => (v === Infinity ? '1e309' : v) });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": "1e309"\n}\n');
