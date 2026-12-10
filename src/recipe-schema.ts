@@ -385,6 +385,10 @@ const kvUnifiedShape = {
   /** How producible merges are measured against the live cut
    * (context-manager ≥ 0.17): `joint` unless set to `individual`. */
   latentDemandMode: oneOf(['individual', 'joint']).optional(),
+  /** When no cut fits the nominal budget, how many merge what-ifs a pick may
+   * evaluate to lower the token floor (context-manager ≥ 0.30): 16 unless
+   * set, and 0 turns pressure merges off. */
+  pressureMergeMaxCandidates: nonNegativeSafeInteger().optional(),
 };
 const kvUnified: z.ZodType<Exact<typeof kvUnifiedShape>> = z.looseObject(kvUnifiedShape, takes('a complete object (omit it for the standard block)'))
   .check(rule<Exact<typeof kvUnifiedShape>>(['treeifyNonContiguousSummaries', 'preserveGapBearingSummaries'], (k) =>
