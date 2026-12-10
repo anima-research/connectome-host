@@ -968,6 +968,27 @@ describe("a resumed run's launch, and a registry stop of a live run", () => {
     } finally { await h.cleanup(); }
   }, 30_000);
 
+  test("a resumed run's stored reply size over its model's output is held to it on the way through subagent--resume", async () => {
+    let seen: number | undefined;
+    let h: Awaited<ReturnType<typeof harness>> | undefined;
+    // On provider 'anthropic', where the host knows the models' outputs; the record is one an earlier release wrote, unheld.
+    h = await harness({
+      responseGenerator: (r) => {
+        if (r.model === 'claude-sonnet-4-5') seen = h!.framework.getAgent('spawn-old-1')!.maxTokens;
+        return 'ok';
+      },
+    }, { provider: 'anthropic' });
+    try {
+      const internals = h.framework as unknown as Internals;
+      internals.registry.register(workerSpec('spawn-old-1', { spawnedBy: 'parent', metadata: { subagent: 'old-1', task: 'again', launch: { kind: 'spawn', model: 'claude-sonnet-4-5', systemPrompt: 'p', maxTokens: 100_000, allowedTools: 'all', strategy: {} } } }));
+      internals.registry.end('spawn-old-1', 'failed', 'test');
+      const resumed = await h.call('resume', { name: 'old-1' });
+      expect(resumed.success).toBe(true);
+      await h.until(() => seen !== undefined, "the resumed run's request");
+      expect(seen).toBe(64_000);
+    } finally { await h.cleanup(); }
+  }, 30_000);
+
   test('a stored launch that says locked resumes disabled, since a subagent has no lock of its own', async () => {
     let seen: string | undefined;
     let h: Awaited<ReturnType<typeof harness>> | undefined;

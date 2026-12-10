@@ -2313,7 +2313,7 @@ export class SubagentModule implements Module {
       kind: launch.kind,
       model: launch.model,
       systemPrompt: launch.systemPrompt,
-      maxTokens: launch.maxTokens,
+      maxTokens: heldToOutput(launch.maxTokens, launch.model, this.config.provider),
       maxStreamTokens: launch.maxStreamTokens,
       ...(launch.proseRouting !== undefined ? { proseRouting: launch.proseRouting } : {}),
       allowedTools: launch.tools.allowed === 'all' ? 'all' : [...launch.tools.allowed],
@@ -3183,7 +3183,8 @@ export class SubagentModule implements Module {
       let created: Awaited<ReturnType<AgentFramework['resumeAgent']>>;
       try {
         // A resume runs as it was launched, which its orientation in the
-        // context it resumes from describes (agentConfig never runs locked).
+        // context it resumes from describes, but for a stored reply size over
+        // the model's output, which agentConfig holds (it never runs locked).
         resuming = framework.resumeAgent(record.name, this.agentConfig(launch, record.name));
         created = await Promise.race([resuming, cancel.promise]);
       } catch (err) {
