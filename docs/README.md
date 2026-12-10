@@ -10,6 +10,7 @@ A map of the guides, by who they are for. The top-level
 |---|---|
 | [AGENT-ONBOARDING.md](./AGENT-ONBOARDING.md) | Setting up a new resident with the person it's for, after `connectome setup discord`: who it is, Discord, a history to import, the recipe, the service and its checks, `SETUP.md`. Written for the host's setup agent, which reads it a section at a time, and for any other agent doing the same. |
 | [DEPLOYMENTS.md](./DEPLOYMENTS.md) | Day-to-day operations: supervision, logs, a resident's memory (sizing, the folding solver, repairing a store), updates, wake gating, known gaps. |
+| [agent-service-home.md](./agent-service-home.md) | Opt-in no-LLM Zulip status/incidents, explicit trust limits, bounded journal and later-pilot preconditions. |
 | [DEV-ENVIRONMENT.md](./DEV-ENVIRONMENT.md) | Working on the libraries themselves: sibling checkouts wired to one shared instance of each. |
 | [webui-deployment.md](./webui-deployment.md) | Serving the web console behind a proxy; auth and observers. |
 | [webui-live-surgery.md](./webui-live-surgery.md) | Rolling back, suppressing messages, quiescing — from the web console. |
@@ -44,6 +45,7 @@ than reassuring. Point an agent at them, or mount them in its workspace.
 | [../recipes/SETUP.md](../recipes/SETUP.md) | The knowledge-miner recipe on its own. |
 | [../recipes/TRIUMVIRATE-SETUP.md](../recipes/TRIUMVIRATE-SETUP.md) | Miner, reviewer and clerk as one fleet under a conductor. |
 | [LIBRARY-PIPELINE.md](./LIBRARY-PIPELINE.md) | How those three agents hand work to each other through files. |
+| [compression-instructions.md](./compression-instructions.md) | Autobiographical summarizer templates, strategy boundaries and dependency compatibility. |
 
 ## Contributing
 

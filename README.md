@@ -156,21 +156,36 @@ them through its merged view.
 **Memory defaults**: `agent.strategy` may be omitted entirely. The default is
 the autobiographical memory strategy with adaptive resolution, **kv-unified
 folding** (a cost-aware solver that weighs budget fit, prompt-cache cost and
-continuity), a context budget with a verbatim tail of 40% of it, compression by
+continuity), a context budget with a verbatim tail, compression by
 the agent's own model, and summaries voiced as the agent itself
 (`summaryParticipant` defaults to the agent's name), each introduced by
 context-manager's default label unless a recipe sets its own
-(`summaryContextLabel`). On a model the host knows a
+(`summaryContextLabel`). The sizes come in two sets, and the model picks one
+(`src/memory-defaults.ts`). A model that binds a reply's thinking to its
+request (Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, the Mythos
+models, and a Claude model the host doesn't list) loses the thinking behind
+every reply after a fold's first change, on an account that enforces the
+binding. So its set folds seldom, and far each
+time: a budget of 830k, a tail of 40% of the budget up to 100k, 32,000 for
+`maxTokens` where the recipe leaves the budget out too (beside a budget of its
+own it is 16,384, so that budget keeps the room it had), and a solver block
+that holds the layout while recent thinking is
+live and then folds to 60-71% of the budget. Every other model (OpenAI's and
+Gemini's, and Claude up to Fable 5 and Opus 5) keeps its thinking across a
+fold, so its set folds a little at a time: a budget of 300k, a tail of 40% of
+the budget, and 16,384 for `maxTokens`. On a model the host knows a
 window for (Claude from 4.5 on, on Anthropic's API), with an `agent.maxTokens`
 that is unset or a positive number, the budget is the smaller
-of 300k and the window less the system prompt and 32k for the tools: 300k (a
-120k tail) on a 1M-window model with a system prompt under 668k tokens, and on
+of its set's budget and the window less the system prompt and 32k for the
+tools. On a 1M-window model that is 830k (a 100k tail) with a system prompt
+under 138k tokens, or 300k (a 120k tail) with one under 668k, and on
 a 200k-window model 168k less the system prompt, so a compile that keeps to
-the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Otherwise it's 300k, so set
+the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Otherwise it's 300k in either set, so set
 `agent.contextBudgetTokens` yourself. Where the
-head and a tail of 40% of the budget wouldn't fit in the budget less
+head and that tail wouldn't fit in the budget less
 `maxTokens` (with context-manager's over-budget grace), the tail is 40% of the
-budget less `maxTokens`. On Anthropic's API
+budget less `maxTokens`, and on a model that binds, no more than the same
+100k. On Anthropic's API
 a recipe load that resolves the system prompt refuses a `maxTokens` over the
 model's maximum output, a budget that leaves the conversation too little room
 for the head and the tail once `maxTokens` is kept for the reply, or a budget
@@ -799,10 +814,15 @@ unknown-key warning, like those at the other levels.
 
 **Keeping one agent alive**
 
+- **Service home** (`modules.notices.home`, opt-in) — host-only Zulip status
+  and incident notices without a model turn. Fixed operator-attested binding,
+  bounded private journal and no retry of ambiguous delivery; see
+  [trust limits and later-pilot preconditions](docs/agent-service-home.md).
 - **Autobiographical memory** — context-manager folds older history into
-  memories the agent writes in its own voice, fitted to a context budget the
-  agent and operator can change at runtime (`agent_settings`, WebUI
-  Settings); nothing is deleted from Chronicle
+  memories the agent writes in its own voice by default (see
+  [compression instructions](docs/compression-instructions.md)). The memories
+  are fitted to a context budget the agent and operator can change at runtime
+  (`agent_settings`, WebUI Settings); nothing is deleted from Chronicle
 - **Prompt-cache economics** — cache-stable folding, a 1-hour cache by
   default (`agent.cacheTtl`), and `agent.cacheKeepalive` (on by default for
   `anthropic`) refreshing an idle agent's cache before it expires
@@ -871,7 +891,13 @@ unknown-key warning, like those at the other levels.
 - **Shared instructions** (opt-in, `modules.instructions`) — see below
 - **Identity** (opt-in, `modules.identity`) — the agent's own key-based
   identity, used to obtain access to services without credentials entering
-  its context
+  its context. `home` names its home node (`id.animalabs.ai` unless set) and
+  `homes` lists further ones, each with a key and a registration of its own.
+  A home is a host name as it stands in `https://<home>/`: no scheme, path
+  or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and a
+  service's name are of `home` unless they name another home, as
+  `"<name>@<home>"`: what follows the last `@` is the home, so a name can
+  hold an `@` only to say that
 - **Conversations** (top-level `conversations` — **deprecated, not
   recommended**) — per-channel conversation forks spawned from a dormant trunk
   agent. Being retired
@@ -1073,10 +1099,12 @@ raises the alert instead.
   thinking to everything before it, every reply after its old place loses its
   thinking.
 - `"beforeUser"` is deprecated
-  ([agent-framework#171](https://github.com/anima-research/agent-framework/issues/171)).
-  It's spliced in again before the newest user message at every compile, so
-  it moves, at `afterUser`'s cost, and it can split a tool call from its
-  result. Use `"afterUser"` or `"system"`.
+  ([anima-research/agent-framework#171](https://github.com/anima-research/agent-framework/issues/171)).
+  It is placed before the newest user-role message, and a tool result is one,
+  so a request rebuilt mid-turn (a retry) can put it between a tool call and
+  its result. It moves as `"afterUser"` does, missing the prompt cache from
+  its old place whenever a newer user message arrives, and losing the replies'
+  thinking after that place on a model that binds it.
 
 Compared to **lessons** (`modules.lessons`): lessons are a
 structured, confidence-scored store with model-driven retrieval; instructions
@@ -1104,6 +1132,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `ANTHROPIC_OAUTH_CREDENTIALS_FILE` | — | JSON credentials file (`accessToken` + `refreshToken` + `expiresAt`, Claude Code's shape or flat); a refresh token makes the credential host-rotatable. Use a COPY, never `~/.claude/.credentials.json` itself |
 | `ANTHROPIC_OAUTH_AUTO_REFRESH` | off | `1`/`true`: rotate on a 401 without an operator action |
 | `ANTHROPIC_BASE_URL` | Anthropic API | Route Anthropic calls through a gateway |
+| `MODEL_FACTS` | on; off behind `ANTHROPIC_BASE_URL` | `off`: neither read the Models API for the recipe's models nor load `data/model-facts.json`; `on`: read it behind a gateway too, if the gateway serves `/v1/models` |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | — | `openai-responses` recipes |
 | `OPENAI_COMPATIBLE_API_KEY` | — | Key for `openai-compatible` recipes (no `OPENAI_API_KEY` fallback by design); omit for local servers |
 | `OPENROUTER_API_KEY` | — | `openrouter` recipes |
@@ -1121,7 +1150,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `AGENT_TIMEZONE` | process timezone | Agent-facing clock when the recipe sets no `agent.timezone` |
 | `SLEEP_PRIVILEGED_FILE` | `./sleep-privileged.json` | Who may wake the agent during `sleep` |
 | `OBSERVERS_FILE` | `$DATA_DIR/observers.json` | Web UI observer grants |
-| `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity` |
+| `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity`: the key file and `home`, a host name as it stands in `https://<home>/`. The registration's record is beside the key (`identity-key.json`) and names its home. That pair stays that home's whichever home the recipe makes the default; every other home's key and record are beside it, named for the home (`identity-key.<home>.pem`, `.json`) |
 | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
 | `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |
 | `LLM_CALLS_FULL_PAYLOADS` | off | `1`/`true`: keep the full request on every llm-calls log entry (large; a line over 16 MiB drops it) |
@@ -1209,7 +1238,15 @@ locally running host.
 ## Slash commands
 
 The same commands work in the TUI, readline mode, the web UI and over the
-headless socket.
+headless socket, except `/release-provider-wait`: of the host's own
+surfaces, only its console (TUI, readline, piped) and a full Web UI client
+can give it, and a headless socket's client, a fleet parent and an observer
+are refused. agent-framework's own ways in stay open as agent-framework
+sets them: its API's `host.releaseProviderWait` (behind its `adminToken`
+when one is configured), and the `release-provider-wait` host command of any
+MCPL server the recipe gives `allowHostCommands: true` (as a Discord server
+with admins gets). Those call the framework's release directly, without the
+host's session-switch and release-switch refusals.
 
 | Command | Effect |
 |---------|--------|
@@ -1243,6 +1280,7 @@ headless socket.
 | `/auth [status\|refresh\|login\|recheck\|token <tok>]` | Subscription credential state and operator actions (see docs/subscription-transport.md) |
 | `/session [list\|new\|switch\|rename\|delete]` | Session management; `delete` requires `--confirm` |
 | `/fleet [list\|status\|view\|peek\|stop\|restart]` | Fleet children (see [`docs/fleet-protocol.md`](docs/fleet-protocol.md)) |
+| `/release-provider-wait [agent] [model\|*]` | Lift a provider's stated retry-after wait (agent-framework records one for any provider error that states a retry-after: a usage limit, or an ordinary 429/529) as an operator override, and list what was lifted. No agent: the host's agent; no model, or `*`: every model's (a lone `*` is every model of the host's agent). Host console and full Web UI client only (the Web UI's alert row has a Release button) |
 | `/update [check\|install\|restart [wait\|now\|resume\|<version>]\|back [(keep\|restore) [<version>]]]` | Whether a newer release is out and what it costs (`check`, or `/update` alone); on an install set up to update itself, install it, restart onto it, or go back. A version, as the Web UI sends it, makes Restart or Go back refuse unless that's still the release it would act on ("Updating an install" in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md)) |
 
 The commands that move the head (`/checkout`, `/restore`, `/branchto`) and
@@ -1282,11 +1320,14 @@ the window again.
 While a session switch is under way, these are refused, each saying
 nothing changed: `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`,
 `/nudge`, `/puppet`, `/session new`, `/session switch`, `/session rename`,
-`/session delete`, `/fleet stop` and `/fleet restart`, and `/checkpoint`, `/restore` and `/budget` given a name or
+`/session delete`, `/fleet stop` and `/fleet restart`, `/release-provider-wait`, and `/checkpoint`, `/restore` and `/budget` given a name or
 a value. The forms of those three that only list or show answer as they do
 without a switch. The same goes for the fleet view's stop and restart keys,
 and for the Web UI's rollback, suppress, fleet stop and restart, host
-quiesce and resume, and pin and settings changes. A pin or settings change
+quiesce and resume, provider-wait Release, and pin and settings changes.
+`/release-provider-wait` and the Web UI's Release are also refused while the
+host is quiesced for a release switch, since that switch's stop can cut a
+release off. A pin or settings change
 made for a fleet child is passed on to it. The child refuses it while
 its own session is switching, and while it is quiesced for a release
 switch. Once the switch has stopped the old
