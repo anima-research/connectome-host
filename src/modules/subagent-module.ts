@@ -2274,14 +2274,16 @@ export class SubagentModule implements Module {
       systemPromptSource,
       maxTokens: this.resolveMaxTokens(input.maxTokens, callerAgentName),
       maxStreamTokens: SUBAGENT_STREAM_TOKENS,
-      // A fork carries its parent's context, so it gets the parent's budget
-      // and recent window: at the defaults, a parent's tail over 100k could
-      // not be compiled for it.
+      // A fork carries its parent's context, so it gets the parent's budget,
+      // and a recent window no smaller than the parent's: at the defaults, a
+      // parent's tail over 100k could not be compiled for it.
       strategy: {
         ...SUBAGENT_STRATEGY,
         compressionModel: model,
         ...(kind === 'fork' && parentRuntime ? { contextBudgetTokens: parentRuntime.effectiveContextBudgetTokens } : {}),
-        ...(kind === 'fork' && parentRuntime?.tailTokens !== undefined ? { recentWindowTokens: parentRuntime.tailTokens } : {}),
+        ...(kind === 'fork' && parentRuntime?.tailTokens !== undefined
+          ? { recentWindowTokens: Math.max(SUBAGENT_STRATEGY.recentWindowTokens, parentRuntime.tailTokens) }
+          : {}),
       },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
       tools: {
