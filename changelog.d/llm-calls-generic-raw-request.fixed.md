@@ -1,10 +1,10 @@
 - The generic provider wrapper's llm-calls records (OpenAI, Codex, OpenRouter,
   the compatible lane, mock) no longer keep the raw request on every call: they
-  keep it on a failure (every attempt, a cancelled call excepted), on a
-  refusal, on an anomalous response (its row carries `anomaly`: a client
+  keep it on a failure (every attempt, within the 16 MiB a line may take; a
+  cancelled call excepted), on a refusal, on an anomalous response (its row carries `anomaly`: a client
   `tool_use` under another stop reason, a tool call in a Responses response
-  with status `incomplete`, or one whose arguments didn't parse as an object,
-  on any provider), and on every call, cancellations included, with
+  with status `incomplete` (`tool_use_cut_off`), or one whose arguments didn't
+  parse as an object, on any provider (`tool_use_unparseable_input`)), and on every call, cancellations included, with
   `LLM_CALLS_FULL_PAYLOADS=1` (#341, the core of #83). Unlike the Anthropic
   writer, the wrapper keeps no run of failures per lineage, dedups nothing by
   hash and has no copy budget, so a host whose calls fail repeatedly still
