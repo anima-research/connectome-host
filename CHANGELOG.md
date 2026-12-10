@@ -6,6 +6,475 @@ release time — see [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## Unreleased
 
+## 0.31.0 — 2026-12-10
+
+### Breaking
+
+- **Operators and recipe authors whose identity home (`modules.identity.home`, `homes` or `IDENTITY_HOME`) isn't spelled as a host name, or whose `modules.identity.audience` or an MCPL server's `access` is `"@<home>"`:** the host now refuses to start on such a value, naming it and what it takes, where before it started and the identity calls or the dials failed later. A home is a host name as it stands in `https://<home>/`: a URL, a path, an `@`, upper case, a default `:443` or a Unicode domain is refused (for upper case, `:443` and a Unicode name the refusal says what the spelling reaches); an audience or access of `"@<home>"` names no service. Before, an empty home wrote a key pair for a home that doesn't exist and sent the agent's registration to `https:///enroll`, and a URL-shaped home sent it to `https://https://<home>/enroll`, each telling the agent to call again; a home with an `@` could never be addressed. An empty `IDENTITY_HOME` now takes the default, `id.animalabs.ai`; before, it was taken as the home `""`. `mcpl_deploy` refuses an `access` of `"@<home>"` when called, and an access saved by an earlier `mcpl_deploy` is named by a `[mcpl]` line at start. **Migration:** spell the home as the refusal names it; a registration recorded under the old spelling stays with that spelling, so after changing it, enrol again with a new invitation. Give an access or audience its service name before the `@`. **Unchanged:** a host name as `https://<home>/` gives it back (a port other than 443 included), every registration recorded under such a spelling, `""` as an access or audience (none), and every access or audience with a name before its `@`.
+
+- **Operators of a resident on a Claude model that binds its thinking (Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, the Mythos models, or a Claude model the host doesn't list), whose recipe leaves memory settings out:** the host's defaults for those models changed, to the settings that such residents run. On an account that enforces the binding, such a model loses the thinking behind every reply after a fold's first change, so the new defaults fold seldom, and far each time. Each applies only where the recipe doesn't set the value itself:
+  - `agent.contextBudgetTokens` is 830k (was 300k) where the host knows the model's window, on Anthropic's API, held under the window less the system prompt and 32k for the tools as before. Elsewhere it stays 300k. So once the conversation is that long, a request carries about 800k tokens of it, with the system prompt and the tools on top. With prompt caching on, nearly all of that is read from the cache. `agent.maxStreamTokens`, which is the budget plus 20k when the budget is left out too, follows it.
+  - `agent.maxTokens` is 32,000 (was 16,384) where the recipe leaves `agent.contextBudgetTokens` out too. Beside a budget of its own it stays 16,384, so that budget keeps the room it had. A subagent launched with no `maxTokens`, under a recipe with no `modules.subagents.defaultMaxTokens`, takes its parent's, so it gets the 32,000 too, whatever its own model.
+  - `agent.strategy.recentWindowTokens` is 40% of the budget up to 100k (was 40% of the budget, 120k at 300k).
+  - The standard `kvUnified` block has `policy.budgetHighRatio` 0.71 (was 0.85), `policy.budgetOverLambda` 16,000 (was 4,000), `adoptEpsilon` 12,000 (was 3,000) and `thinkingLambda` 4 (was unset). The layout holds while recent thinking is live, and a fold lands at 60-71% of the budget.
+  A resident's layout can change at its first compile after the upgrade, which writes its prompt cache once. To keep what it had, set `"contextBudgetTokens": 300000` and `"maxStreamTokens": 320000` under `agent`, `"recentWindowTokens": 120000` under `agent.strategy`, and a whole `kvUnified` block there: every field as `standardKvUnifiedConfig` in `src/framework-strategy.ts` gives it for the model, with those four set back and no `thinkingLambda`. With the budget set, `maxTokens` is 16,384 again, and the stream ceiling needs its own line since its default beside a set budget is 150k. Every other model's defaults are unchanged: OpenAI's and Gemini's, and Claude up to Fable 5 and Opus 5.
+
+### Added
+
+- **`/release-provider-wait [agent] [model|*]`** lifts a provider wait (a
+  lone `*` is every model of the host's agent): the
+  stated retry-after agent-framework records for any provider error that
+  states one (a usage limit, or an ordinary 429/529 retry-after) and keeps
+  across restarts. It calls the framework's release, which records the
+  override, the same release agent-framework's `host.releaseProviderWait` and
+  `release-provider-wait` host command make. It lists what the release
+  lifted. agent-framework also offers the release to the agent's compression
+  lane, whose pause is most often its cached copy of the framework's own
+  wait; when the lane lifts it, the answer says its pause was lifted too,
+  without counting it as another wait, and a release that lifted only the
+  lane's pause doesn't read as "nothing was released". If the lane's method
+  can't be read or wrapped (a read-only method on the strategy), or throws,
+  the release still goes ahead and says the lane's part is unknown. It is refused while a session switch
+  is under way or the host is quiesced for a release switch. Only the host's console (TUI, readline, piped)
+  and a full Web UI client can give it. A headless socket's client, a fleet
+  parent and a read-only observer are refused, whatever their frame carries.
+  A Web UI on loopback with no `basicAuth` is a full client without
+  credentials, as it already is for every other command. agent-framework's
+  own ways in are unchanged: its API's `host.releaseProviderWait`, and its
+  `release-provider-wait` host command for an MCPL server the recipe gives
+  `allowHostCommands: true`; those skip the host's switch refusals (#760).
+- **Web UI:** agent-framework's `provider-wait` alert row now has Release
+  buttons, and keeps agent-framework's words, including its alert on a run of
+  short waits, until it is dismissed. It offers only the waits now holding
+  the agent on the model its alert named, and any that agent-framework would
+  alert on itself; each button names its model, and a change of buttons
+  alone keeps the row's place in the strip. Where no such row has come (a page
+  loaded after the alert), a wait agent-framework would alert on itself, one
+  held until released or for more than an hour, gets a row of its own: the
+  model, until when, and when it was set, read from the health snapshot. A
+  shorter wait, a provider's ordinary retry-after, gets no row. That row
+  goes once the snapshot lists no such wait for the agent. While the
+  recorded waits can't be read, agent-framework holds every model, listed as
+  a wait on `*`. agent-framework takes `*` as every model, so a wait on `*`
+  has a "Release all models" button whose confirmation says every model.
+  agent-framework marks that hold only by its words (held until released,
+  and a reason starting "recorded provider waits could not be read (…"),
+  and a provider's own error text can read the same, so the row quotes the
+  wait's reason rather than saying the records can't be read. For a wait
+  that reads so, the confirmation says that if it is that hold, the
+  release lasts only until the host restarts, and that the host's answer
+  tells which it was ("in-process override" for that hold, "recorded" for
+  a recorded wait, or "pending", which a restart may undo, when the
+  release's record has not landed yet).
+  Provider-wait rows and Release answers are dropped when another session is
+  shown, and the new session's are read at once. No provider-wait row is
+  planned before the page's first welcome (the page reads health before the
+  socket is welcomed, and that read may be another session's); the first
+  welcome reads them. A health read without a session stamp (an observer
+  without the `ops` scope reads `sessionId` blank) that was in flight when
+  a welcome came plans no provider-wait row either; the next read does. The snapshot lists
+  only agent-framework's own waits, not one that only the agent's
+  compression lane holds; `/release-provider-wait` lifts that one too. A row for an agent the snapshot no
+  longer lists (a disposed fork) keeps its words but has no Release button. A client the host has welcomed as
+  full-authority gets a Release button on the row. The strip shows it only
+  while the client is full-authority, so a page that has just loaded, or one
+  that reconnected as an observer, shows none. The button sends the agent
+  and model as recorded, so a model with a space in its name is released as
+  itself. It also sends the session the row was read in (`/healthz` now
+  carries `sessionId`; a `?scope=<child>` answer doesn't), and the host
+  refuses it once another session is open. The host's answer, a release or
+  a refusal, shows on a row of its own in the alert strip, so it is seen
+  with chat hidden. There is one such row for each agent, and the agent's
+  latest Release writes it: a Release of another of its models replaces
+  it. If no answer comes within
+  15 s, or the socket closes first, the row reads "No answer from the host
+  yet; check the wait" rather than a refusal, since the host may still have
+  released. An answer that comes later isn't written to the strip; it shows
+  in the transcript as any command answer or error does, and the next health
+  read shows whether the wait is still held. An answer to a Release clicked
+  before the page last showed another session goes to neither, however
+  many Releases came since. Every row of the alert strip,
+  not just this one, now wraps a long message onto further lines instead of
+  cutting it off. Its buttons, and the credential buttons in the Health
+  panel, wrap too.
+
+- Add opt-in `modules.notices.home`: fixed Zulip status/incident topics through
+  the existing authenticated MCP connection, without model turns or locus/open
+  changes. Includes explicit operator-attested/unverified realm and self-echo
+  preflight declarations, bounded private delivery state and per-record no-retry
+  uncertainty. New observations queue during delivery, including possible
+  connector echoes; overload drops only newly arriving work while at capacity.
+  Inference completion can close a matching hard-down or context-maintenance
+  failure. No turn closes the process-wide off-path refusal: it is keyed
+  apart from every agent subject and shown as `subject=host`, repeats count
+  on one incident, and it stays tracked until an explicit clear, eviction,
+  restart or session switch, with no recovery post otherwise. An ended
+  agent's tracked incidents close with a `subject-ended` record each, not a
+  recovery. Alerts arriving after the agent ends can stay tracked, and an
+  ending child can close a same-named unknown-kind server incident;
+  `mcpl-down` incidents stay open.
+  Framework-wide incidents are keyed apart from every agent and
+  survive agent turns and ends, even for an agent named `framework`; so does
+  the `host` off-path refusal, even for an agent named `host`.
+  Status reports tracked incidents, including after delayed incident delivery
+  or an uncertain status, not routine turns.
+  The host gives accepted work a bounded drain before framework teardown, while
+  the connector is still open. Sends share five seconds; if the drain is still
+  pending after about six seconds, framework teardown starts and closes MCP
+  connections in parallel with module stops. The timeout does not cancel
+  a pending write or send. Stopping an installed framework waits for pending
+  journal I/O. Failed setup or an abandoned switch gives the new home the
+  same drain, then uses a five-second budget for each of the framework's
+  teardown waits and the store cleanup from [#715](https://github.com/anima-research/connectome-host/pull/715).
+  Incident tracking and delivery evidence use finite retention windows;
+  long subject labels repeated in status snapshots can
+  push a save over the 2 MiB cap and disable home delivery for the run. Host
+  startup and session switch rename existing journal and staging entries aside
+  without following symlinks or reading journal contents. Incident IDs start fresh:
+  an incident may be reported again, and its later clear may not match.
+  The journal, Zulip display and attachment use only fixed labels, dates, IDs
+  and counts, never diagnostic free text, plus subject labels; the one
+  exception is a refusal post's text, which passes the provider's refusal
+  category through verbatim when it is at most 64 characters of
+  `[A-Za-z0-9._-]` (not in the journal or attachment). That category shows
+  in a code span, so no autolink or mention can form; any other value reads
+  "invalid or too long", and a missing one "No provider category supplied.".
+  A main-turn `refusal` whose category is `unknown` adds "(older Agent
+  Framework releases also send this when none was supplied)". Off-path
+  refusals read "Background model request refused.". The configured
+  host agent name and known MCP server IDs can appear verbatim, including
+  agent-deployed server IDs loaded from the runtime MCP overlay after a
+  restart. Framework-wide incidents and a child named `framework` both
+  show as `subject=framework`
+  but have distinct incident keys. Missing subjects show as `none`; other
+  names show as `unlisted-` and a 12-hex-digit incident-key prefix. Status
+  lists each tracked incident's kind and subject. A receipt whose attachment
+  URLs are not on `declaredRealm` is recorded uncertain. Supported connectors:
+  upstream `anima-research/zulip_mcp` `main` at `bd500ba8`, and the
+  `theaspirational/zulip_mcp` fork at `61298a12` (nullable schemas and tagged
+  receipt IDs). Legacy notices are unchanged when home is omitted;
+  live connector/realm/echo qualification and activation remain operator work.
+  Known limits: on macOS 26, the drain's five-second send budget can exhaust
+  launchd's five-second service exit window, so SIGKILL can land before
+  framework teardown begins. A connector that reconnects while handling every
+  home send, with every send uncertain, repeats status sends with no retry limit (the
+  status topic can show repeated posts and stderr logs each uncertain send) until a
+  status is acknowledged, the reconnects stop or the host stops. A `refusal` or
+  `context-refusal` incident is not closed by `inference:completed` alone, as
+  it is in legacy notices; it stays in the tracked incident IDs of later status
+  posts until a matching turn end or clear, eviction, restart or session switch.
+- Recognize home-notice log prefixes in bug reports.
+
+- `connectome quarantine inspect | release | result` reads, and releases one
+  record of, a named agent's keyed L1 compression quarantine on the running
+  headless host, through a new `quarantine-request` on a socket of its own,
+  `quarantine.sock`, so it never takes the place of a connected client. The host
+  asks that agent's own strategy (context-manager 0.29.0's
+  `inspectCompressionRefusalQuarantine` and
+  `releaseCompressionRefusalQuarantine`), which stays the quarantine's only
+  writer. A release clears only the generation it names, and only while the
+  agent's branch is still the load that `inspect` read; it needs
+  `--confirm "waive <key> <generation>"`. It starts no summary and no provider
+  call. A release whose answer doesn't come, or that the host answers
+  `uncertain`, the command never sends again: `result` reads that generation
+  back. An agent whose strategy another agent also holds is refused.
+- The compression-quarantine all-clear alert carries context-manager's
+  `clearReason`. With `operator-waiver-requested`, it says that a waiver was
+  requested during the episode, not that it emptied the quarantine.
+
+- A recipe's `kvUnified` block takes `pressureMergeMaxCandidates`, the
+  context-manager 0.30 cap on the merge what-ifs a pick evaluates when no cut
+  fits the nominal budget: a whole number of 0 or more, 16 unless set, and 0
+  turns pressure merges off.
+
+### Changed
+
+- **Operators and packagers:** the host now depends on
+  `@animalabs/agent-framework` `^0.37.2` (was `^0.36.0`) and
+  `@animalabs/context-manager` `^0.30.0` (was `^0.29.0`). An install holds one
+  copy of each: agent-framework 0.37.2 is the first published 0.37 release
+  that admits context-manager 0.30.0 (0.37.0 was tagged and never published,
+  and 0.37.1 takes only 0.29). Chronicle and membrane ranges are unchanged.
+  The changelogs of agent-framework 0.37.x and context-manager 0.30.0 list
+  what each brings; in context-manager 0.30.0, a provider's policy block of a
+  compression request is handled as a refusal and the work moves to
+  `compressionFallbackModel`.
+
+- Off-path refusal alert messages no longer end with "— likely
+  compression/summarizer": the shared adapter cannot tell which caller made
+  the request. This reaches every host, with or without Service Home, wherever
+  the alert message shows (TUI, Web UI health, `failures.log`, ops webhook).
+
+### Fixed
+
+- Stop the new framework with a five-second shutdown budget when post-create
+  setup fails during a session switch or at boot, including when committing the
+  release at boot fails. If the stop fails or times out, log it and close the
+  store if still open, without hiding the original error (#714).
+
+- The subagent module's persisted state keeps every running subagent but only
+  the 100 most recently ended ones (`SubagentModule.PERSISTED_ENDED_LIMIT`).
+  The state is rewritten whole on every status change, and keeping every
+  subagent ever spawned, with its full task text, made each write grow with
+  the resident's lifetime (2.8 MB per write, 16% of one long-lived resident's
+  record log). The in-memory table and the agent registry are unchanged, so
+  only a restart forgets the older ended entries.
+
+## 0.30.0 — 2026-12-02
+
+### Added
+
+- `modules.identity.homes` lists further home nodes beside `home`, and the
+  agent can register with each: every home has a key and a registration
+  record of its own (`identity-key.<home>.pem` and `.json` beside the first
+  home's). An MCPL server's `access` and an `identity--request` service are
+  of `home` unless they name another home, as `"<name>@<home>"`. With
+  several homes `identity--accept_invite` takes `home`, and
+  `identity--status` shows the agent's standing with each. With one home,
+  the identity tools' descriptions and what they answer are worded as
+  before.
+
+- Add autobiographical-only `compressionInstructions.templates` with shared
+  Context Manager validation; templates need no preset and omitted slots
+  preserve built-ins. Frontdesk and passthrough reject this option. Unrelated
+  strategy keys retain existing admission and retired-field warnings.
+  When this option is present, construction rejects separate host/framework
+  Context Manager classes with a deduplication error rather than silently
+  dropping templates. Custom extension factories keep their own contract.
+  See `docs/compression-instructions.md` for slot usage, scope and dependency
+  compatibility.
+- The agent memory guide keeps its advice for residents on the default
+  instructions and advises residents whose recipes set `compressionInstructions`
+  to read summaries with the recipe's framing in mind. The built-in
+  instructions are unchanged for recipes without templates.
+
+### Changed
+
+- A recipe with `modules.instructions` at `position: "beforeUser"`, deprecated
+  in 0.25.0, gets a `[deprecated]` line at start saying so and what the
+  position costs (a request rebuilt mid-turn can put the block between a tool
+  call and its result; it moves as `"afterUser"` does, missing the prompt cache
+  whenever a newer user message arrives), as `modules.mcplAdmin.surface` and
+  `conversations` do. Until now the README, the changelog and the recipe type
+  said so, but startup didn't.
+
+- An identity registration stays with the home that holds it. The key file
+  (`IDENTITY_KEY_FILE`, or `identity-key.pem` in the data dir) belongs to
+  the home its record names, so a recipe whose `modules.identity.home`
+  changes no longer pairs the old home's key and record with the new home:
+  the new home gets a key of its own and can be registered with, and the
+  old registration is used again once the recipe names its home, as `home`
+  or in `homes`.
+- In an MCPL server's `access`, in `modules.identity.audience` and in an
+  `identity--request` service, what follows the last `@` names the home.
+  A name that held an `@` for another reason was sent whole to the one
+  home, and is now refused unless what follows the `@` is one of the
+  host's homes.
+- Only a host whose home is `id.animalabs.ai` knows the `orrery` and
+  `eidoverse` services before the home's directory answers. A host with
+  another home lists what that home's directory lists, where it used to
+  list those two at their animalabs addresses as well. Where that
+  directory hasn't answered and nothing else is known of the home's
+  services, `identity--request` says its service list couldn't be read,
+  not that there's no such service.
+
+### Fixed
+
+- `/budget` refuses an argument that doesn't come to a whole number of
+  tokens, naming it, as it refused `-5` and `abc`: it takes digits with an
+  optional decimal part, an optional leading `+` and an optional `k`/`m`
+  (`200000`, `150k`, `1.5m`, `.5k`, `200000.0`); exponents (`1e5`), other
+  signs, separators (`200,000`, `200 000`, `200_000`) and trailing words are
+  refused, the whole argument with them. Before, `parseInt` read `1e5` as 1,
+  `200,000` as 200 and `150abc` as 150, and `200 000` lost everything after
+  its first word, and the command set that for every agent, confirming it as
+  a success. The confirmation and the listing show the exact count beside the
+  rounded one where rounding hid it (`1.0k (1,001)`).
+
+- If a subagent's context can't be compiled, peek reports `contextError`
+  instead of an empty message count and snippet. The Web UI marks retained
+  context previews stale after a failed refresh and disables rollback from a
+  stale context document until it refreshes successfully.
+
+- **A model's window and maximum output are read from Anthropic's Models API
+  at start**, once per model the recipe names (the resident's, the subagents'
+  default, retrieval's), and kept in `data/model-facts.json`. The recipe loads
+  against the host's own table alone; then the kept facts are loaded, this
+  start's read replaces what it could read, and the fit is decided once, on
+  those: a recipe whose budget passes the model's window is refused at that
+  start, and where the refusal rests on the kept file rather than this
+  start's read, the line names the file, the read's date and `MODEL_FACTS=off`
+  as the way to start without it. So the `[fit]` check and the default
+  context budget know a model released after this host from its first start,
+  where before they knew only the models in the host's own table
+  (`model-limits.ts`, with the dates someone read the docs in its comment),
+  and a new model ran with no known window until a row landed (#693). The
+  table stands where the API can't be read: no credential, a gateway that
+  doesn't serve it, a model it doesn't know, or no network, each said once;
+  a kept entry is checked as the API's answer is, so a damaged file doesn't
+  stand in for the table. The read also keeps what the API says of the
+  model's effort levels, thinking types and lifecycle; a model past `active`
+  is said at start with its retirement date. `MODEL_FACTS=off` turns the load
+  and the read off; behind a gateway (`ANTHROPIC_BASE_URL`), which may not
+  serve the endpoint, the read runs only with `MODEL_FACTS=on`.
+
+- A subagent's own requests now carry the recipe's prompt-caching settings
+  as the resident's do: an explicit `agent.promptCaching` reaches every spawn
+  and fork, a Bedrock subagent on a model the caching gate denies sends no
+  `cache_control` on its turns, and `agent.cacheTtl` is forwarded where the
+  provider takes it (#339). Before, spawn and fork built their agent config
+  without either, so agent-framework's default (caching on) applied to
+  subagents under a caching-off recipe. A subagent's compression calls still
+  take the host's one membrane default, set from the resident's model.
+
+- **In TUI mode, `console.error` and `console.warn` lines reach
+  `data/tui-error.log`** (#670), as readline mode's reach
+  `readline-error.log`: the host's recipe and MCPL warnings, agent-framework's
+  `[gate]`, `[framework]` and `[inference-failed]` lines among them, which
+  `/bug` reads from that file. Before, none did: Bun's console writes to the
+  terminal's descriptor itself, past the `process.stderr.write` the TUI
+  redirects, and OpenTUI's renderer then keeps console lines in an in-memory
+  overlay shown only under `SHOW_CONSOLE`. The overlay still gets its copy.
+
+- The Web UI's scrollbars are dark, like the rest of the page. The page set
+  no `color-scheme`, so browsers drew its scrollbars, and the native parts of
+  its inputs and selects, in the light scheme: a white bar beside every
+  scrolling panel. It now declares `color-scheme: dark`, and colours
+  scrollbars from the theme's neutral palette.
+
+## 0.29.0 — 2026-11-28
+
+### Breaking
+
+- **Operators: with chronicle 0.8.0, a session's store that has lost its
+  `records.log` no longer opens.** chronicle refuses to open it, so the host
+  can't start that session, and the store audit before an update refuses it
+  too. In an update, the new release opens the store of each of its sessions,
+  and those of the fleet children that its recipe names, before it commits. So
+  one such store keeps it from taking, and the next start goes back to the
+  release before. A fleet child that the recipe doesn't name isn't opened
+  then. The error names the missing file and says what to restore. A store
+  that an earlier release wrote, with all its files in place, opens with its
+  records. Before, chronicle 0.7 wrote an empty `records.log` and the store
+  opened without its records, or refused with words about a torn tail. A store
+  that an earlier release opened that way holds an empty `records.log`. Where
+  its `state.bin` holds a state head, it is refused as well, with words that
+  call the log empty. **Who needs to act:** an operator whose session store
+  lost its log. `scripts/connectome-doctor` reports a missing `records.log`
+  for the active session's store. It doesn't flag an empty one, and
+  `connectome doctor` checks neither. **Migration:** restore `records.log`
+  from a copy. Where no copy exists, the error says which files to move out of
+  the store so that it starts over without its records and keeps its blobs.
+- **Operators of the Web UI, and residents with a reply judge, forked
+  subagents or conversation forks: with context-manager 0.29.0, a dry compile
+  under adaptive resolution can be refused where it used to pass.** The
+  autobiographical and frontdesk strategies take adaptive resolution unless a
+  recipe turns it off. The refusal happens when the strategy's fold plan
+  doesn't fit the budget while the context that it emits would. A turn's own
+  compile can still recover where a dry compile is refused. **Who needs to
+  act:** nobody has to change a setting. A resident that set `onError` to
+  `skip` stays unwoken by its judge rules while its previews are refused. With
+  `wake`, the default, such a batch is delivered to the resident, as when its
+  judge fails in any other way. These meet the refusal:
+  - the Web UI's views of the agent's context (its debug context, its context
+    makeup and its context curve), which then fail with it;
+  - the Web UI's settings preview, which then shows the plan's figures with no
+    entries;
+  - a surgery's rollback or suppression in the Web UI, which still succeeds
+    but shows no last visible message;
+  - a resident's reply judge, which reads a preview of the context. The gate
+    counts the refusal as a failure of the judge and does what
+    `modules.wake.judge.onError` says: with `skip`, that batch wakes nobody;
+  - a subagent forked with its parent's context, which then doesn't start. The
+    host compiles the parent's context for the fork at context-manager's
+    default budget of 100,000 tokens;
+  - a new conversation fork, which then isn't made. agent-framework compiles
+    its template's context at that default budget too.
+
+### Changed
+
+- The host takes agent-framework `^0.36.0` (was `^0.35.3`), context-manager
+  `^0.29.0` (was `^0.28.0`) and chronicle `^0.8.0` (was `^0.7.0`), with both
+  lockfiles at those releases and one copy of each. Each package's changelog
+  lists its changes: agent-framework's for 0.35.4 and 0.36.0,
+  context-manager's for 0.29.0, and chronicle's for 0.7.1 and 0.8.0.
+  - **Stores:** after a failed fsync of a store's log, the next write of a
+    record or a state retries it on the same open store, so a session can go
+    on without a restart. A call that changes a store's branches or
+    registrations undoes its change on the open store when its checkpoint
+    fails. chronicle 0.8.0 opens a store that 0.7 wrote. The checks that 0.8.0
+    saves in `state.bin` don't keep 0.7 from opening a store, so a host can go
+    back to the release before this one. chronicle 0.7.1's
+    `tools/compact-set-states.py` refuses a `state.bin` that holds those
+    checks.
+  - **What chronicle 0.8.0's checks cost:** in a store that an earlier release
+    wrote, chronicle 0.8.0 reads each list whole once, at the list's first
+    use, to check its count. Each open now fsyncs the log before it returns.
+    On Unix, the first `sync()` or close of each open store also syncs the
+    store's directory, `blobs/` and each shard directory, and the directories
+    that hold the store. The store audit before an update opens and closes
+    each store that it audits, so it meets these costs too. A fleet child's
+    audit stops after 5 minutes, unless `CONNECTOME_FLEET_CHILD_AUDIT_MINUTES`
+    gives another number of minutes. On macOS, chronicle's changelog says that
+    the cost of the directory syncs on a Mac's own disk isn't measured.
+  - **What a resident meets** is in agent-framework's changelog for 0.35.4 and
+    0.36.0. It covers an over-long tool result, which keeps its tail as well
+    as its head, the new `[output-limit]`, `[inference-failed]` and
+    `[no-grant]` notes, held drafts that are set aside, and a failed send in
+    the same round as `skip_reply`. `history--extract` leaves out private
+    thinking that it can recognize.
+  - **Prompt cache:** the new tool descriptions of `drafts` and
+    `history--extract` can cost each resident that has those tools one
+    prompt-cache miss after the update.
+  - **Piped mode** can print two lines for one event: agent-framework 0.36.0
+    writes its own stderr line when a deadline cuts a call that it will retry,
+    and when a stop ends a turn in that wait or cancels its stream.
+  - **Recipes:** the built-in autobiographical and frontdesk strategies don't
+    pass context-manager 0.29.0's `compressionInstructions` on from a recipe.
+    A custom strategy's factory still gets the recipe's strategy keys whole.
+  - **The Web UI's quarantine alert:** when the compression quarantine
+    empties, it now says "compression quarantine EMPTY; alarm stands down." It
+    no longer says that all debt is paid, since context-manager 0.29.0 says
+    that an empty quarantine is not evidence of paid debt.
+
+### Fixed
+
+- Subscription cleanup (`modules.subscriptionGc`) is on by default, and it
+  watches one server: `discord`, unless `serverId` names another (#634). A
+  host can lack that server, as a Portal host does when the recipe leaves
+  `serverId` out. On such a host, cleanup now writes an `[agent-settings]`
+  line for each other server. The line comes at that server's first ambient
+  event with text and a channel, such as a message or a reaction. The line
+  says that cleanup closes nothing there. `agent_settings` answers now carry
+  `channel_idle_server`. Where the host has at least one MCPL server, they
+  also carry a `channel_idle_warning`. The old `set_channel_idle_limit` and
+  `pin_channel_idle_limit` add a sentence to their message.
+  `list_channel_idle_limits` reports `active` and `serverId`. Before, cleanup
+  said nothing.
+- The host now checks two settings at start: `modules.subscriptionGc.serverId`
+  and `modules.ttsRelay.editServerId`. If either names a missing server, the
+  start writes an `[agent-settings]` line.
+- Take a host that has `discord` and another chat server, with `serverId` left
+  out. Cleanup still watches only `discord` there. A line now says so, once
+  for each other server. When `serverId` names `discord`, cleanup works as
+  before, and that line doesn't come.
+- Cleanup no longer counts a message tagged `chat:addressed` toward a
+  channel's idle limit. Such a message is a mention, a reply or a DM. The
+  change matters for a server that sets neither `isMention` nor `isDM`, such
+  as GitHub's server.
+- agent-framework can answer a close with `already closed`. Cleanup then no
+  longer adds an `Auto-closed` notice to the resident's context, and it sends
+  no `subscription-gc-close` ops record. When cleanup closes a channel, the
+  notice and the ops record name the server.
+- With `modules.subscriptionGc: false` and the wake gate on,
+  `set_channel_mode` no longer reports a failed pin step. Before, each call
+  reported a failed pin step (`Module not found: subscription-gc`) after the
+  channel had already opened or closed. Channel mode now skips the pin in one
+  case: the host has no cleanup module, and the recipe leaves
+  `channelMode.gcModuleName` out. A recipe can name a `gcModuleName`. Channel
+  mode then always calls that module, so a wrong name still makes each pin
+  step fail.
+
 ## 0.28.0 — 2026-11-28
 
 ### Breaking
