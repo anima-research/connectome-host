@@ -62,7 +62,14 @@ export interface ModuleFactoryContext {
   model: string;
   /** The declaring extension entry's `config` blob, verbatim. */
   config: Record<string, unknown>;
+  /** The name the framework runs the recipe's agent under. */
+  agentName: string;
+  /** A new instance of the agent's context strategy for each call: a
+   *  strategy holds state and is never shared. */
+  strategyFactory: () => ContextStrategy;
 }
+
+export type ExtensionModuleHost = Omit<ModuleFactoryContext, 'config'>;
 
 export type ModuleFactory = (ctx: ModuleFactoryContext) => Module;
 
@@ -94,6 +101,10 @@ export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'front
 
 export function isBuiltinStrategyType(type: string): boolean {
   return (BUILTIN_STRATEGY_TYPES as readonly string[]).includes(type);
+}
+
+export function instantiateExtensionModules(registry: ExtensionRegistry, host: ExtensionModuleHost): Module[] {
+  return registry.modules.map((entry) => entry.factory({ ...host, config: entry.config }));
 }
 
 export function emptyExtensionRegistry(): ExtensionRegistry {
