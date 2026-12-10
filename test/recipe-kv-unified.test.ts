@@ -167,6 +167,19 @@ describe('kv-unified recipe plumbing', () => {
     }
   });
 
+  test('forwards the context-manager 0.30 pressure-merge cap and rejects what is not a whole number of 0 or more', () => {
+    for (const pressureMergeMaxCandidates of [0, 1, 16, 64]) {
+      const withCap = { ...config(), pressureMergeMaxCandidates };
+      const built = buildFrameworkStrategy(validateRecipe(recipe(withCap)), 'model', 'UTC') as unknown as {
+        config: { kvUnified: RecipeKvUnifiedConfig };
+      };
+      expect(built.config.kvUnified).toEqual(withCap);
+    }
+    for (const cap of [-1, 1.5, Number.NaN, '16', null, true]) {
+      expect(() => validateRecipe(recipe({ ...config(), pressureMergeMaxCandidates: cap }))).toThrow(/pressureMergeMaxCandidates/);
+    }
+  });
+
   test('forwards what a change of layout costs (context-manager 0.25.3) and rejects values it would refuse or read as off', () => {
     const withKeys = {
       ...config(),

@@ -153,7 +153,7 @@ export const HOST_LOG_TAGS = new Set([
   'membrane:content', 'membrane:cost', 'membrane:gemini', 'membrane:normalize-tool-pairs',
   'membrane:openai-responses', 'membrane:openrouter', 'membrane:tool-parser', 'membrane:usage',
   'merge-quarantine', 'merge-topology', 'message-store', 'mint-preimage', 'model-facts', 'nativeformatter', 'notice',
-  'notices', 'nudge', 'openai-codex', 'openaicompletionsadapter', 'operator', 'operator-log', 'ops-alert',
+  'notices', 'notices:home', 'nudge', 'openai-codex', 'openaicompletionsadapter', 'operator', 'operator-log', 'ops-alert',
   'own-settings', 'picker-config-drift', 'picker-dead-ids', 'picker-unrealizable', 'pins', 'plan-vs-actual', 'presentation',
   'process', 'process-response-refused', 'prose', 'provider-admission', 'provider-cooldown',
   'provider-wait', 'puppet', 'push-event-dropped', 'push-event-refused', 'push-event-rejected',

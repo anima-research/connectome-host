@@ -332,3 +332,70 @@ describe('the per-message cap retrieval fits under', () => {
   });
 });
 
+
+describe('memory defaults by whether the model binds its thinking', () => {
+  const BINDS = ['claude-fable-5-1', 'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-mythos-5-2'];
+  const KEEPS = ['claude-fable-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-7', 'claude-3-opus-20240229'];
+  const built = (agent: Record<string, unknown>, model: string) => {
+    const r = recipe(agent);
+    const strategy = buildFrameworkStrategy(r, model, 'UTC');
+    return { config: configView(strategy), agent: buildFrameworkAgentConfig(r, 'agent', model, strategy) };
+  };
+  const solver = (agent: Record<string, unknown>, model: string) => {
+    const block = standardKvUnifiedConfig(recipe(agent), model);
+    return [block.policy.budgetHighRatio, block.policy.budgetOverLambda, block.adoptEpsilon, block.thinkingLambda];
+  };
+
+  test('a model that binds gets the block that folds seldom and far; every other model keeps the standard one', () => {
+    for (const model of BINDS) expect([model, solver({}, model)]).toEqual([model, [0.71, 16_000, 12_000, 4]]);
+    for (const model of KEEPS) expect([model, solver({}, model)]).toEqual([model, [0.85, 4_000, 3_000, undefined]]);
+    expect(solver({ provider: 'openai-codex' }, 'gpt-5.6-sol')).toEqual([0.85, 4_000, 3_000, undefined]);
+    expect(solver({ provider: 'openrouter' }, 'google/gemini-3-pro')).toEqual([0.85, 4_000, 3_000, undefined]);
+    expect(solver({ provider: 'openrouter' }, 'anthropic/claude-fable-5.2')).toEqual([0.71, 16_000, 12_000, 4]);
+    expect(standardKvUnifiedConfig(recipe(), 'claude-opus-4-6')).not.toHaveProperty('thinkingLambda');
+    const { thinkingLambda: _lambda, policy, ...rest } = standardKvUnifiedConfig(recipe(), 'claude-fable-5-2');
+    const plain = standardKvUnifiedConfig(recipe(), 'claude-fable-5');
+    expect({ ...rest, adoptEpsilon: 3_000, policy: { ...policy, budgetHighRatio: 0.85, budgetOverLambda: 4_000, cacheReadPrice: 0.1 } })
+      .toEqual(plain);
+  });
+
+  test('on Anthropic\'s API a binding model with no numbers of its own gets 830k, a 100k tail, 32,000 for the reply and an 850k stream ceiling', () => {
+    for (const model of BINDS) {
+      const { config, agent } = built({ systemPrompt: '' }, model);
+      expect([model, agent.contextBudgetTokens, agent.maxTokens, agent.maxStreamTokens, config.recentWindowTokens])
+        .toEqual([model, 830_000, 32_000, 850_000, 100_000]);
+    }
+    for (const model of KEEPS.slice(0, 4)) {
+      const { config, agent } = built({ systemPrompt: '' }, model);
+      expect([model, agent.contextBudgetTokens, agent.maxTokens, agent.maxStreamTokens, config.recentWindowTokens])
+        .toEqual([model, 300_000, 16_384, 320_000, 120_000]);
+    }
+  });
+
+  test('where the host can\'t check a binding model\'s window, its budget stays 300k, with the 100k tail and 32,000 for the reply', () => {
+    const { config, agent } = built({ provider: 'openrouter' }, 'anthropic/claude-fable-5.2');
+    expect(agent).toMatchObject({ contextBudgetTokens: 300_000, maxTokens: 32_000, maxStreamTokens: 320_000 });
+    expect(config.recentWindowTokens).toBe(100_000);
+  });
+
+  test('beside a budget of its own, a binding model\'s reply stays 16,384, so the budget keeps its compile room', () => {
+    for (const model of BINDS) {
+      expect([model, built({ contextBudgetTokens: 160_000 }, model).agent.maxTokens]).toEqual([model, 16_384]);
+    }
+    expect(built({ contextBudgetTokens: 160_000, maxTokens: 24_000 }, 'claude-opus-5-5').agent.maxTokens).toBe(24_000);
+    expect(built({ contextBudgetTokens: null }, 'claude-opus-5-5').agent).toMatchObject({ contextBudgetTokens: 830_000, maxTokens: 32_000 });
+  });
+
+  test('a binding model\'s tail is 40% of a budget that puts it under 100k, and a recipe\'s own numbers win', () => {
+    expect(built({ contextBudgetTokens: 200_000 }, 'claude-fable-5-2').config.recentWindowTokens).toBe(80_000);
+    expect(built({ contextBudgetTokens: 600_000 }, 'claude-fable-5-2').config.recentWindowTokens).toBe(100_000);
+    const own = built({
+      contextBudgetTokens: 450_000,
+      maxTokens: 16_384,
+      strategy: { type: 'autobiographical', recentWindowTokens: 225_000, kvUnified: standardKvUnifiedConfig(recipe(), 'claude-fable-5') },
+    }, 'claude-fable-5-2');
+    expect(own.agent).toMatchObject({ contextBudgetTokens: 450_000, maxTokens: 16_384 });
+    expect(own.config.recentWindowTokens).toBe(225_000);
+    expect(own.config.kvUnified).toEqual(standardKvUnifiedConfig(recipe(), 'claude-fable-5'));
+  });
+});
