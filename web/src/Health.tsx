@@ -19,6 +19,12 @@ export interface OpsAlert {
   count: number;
   actions?: CredentialAction[];
   scope?: string;
+  /** A provider-wait row whose words a health read wrote (not
+   *  agent-framework's own alert): only such a row is rewritten or taken
+   *  away by a later read. */
+  planned?: boolean;
+  /** agent-framework's provider-wait row: the model its trace named. */
+  model?: string;
 }
 
 export interface CredentialAction {
@@ -59,6 +65,8 @@ export type LedgerRow = CallLedgerRow;
 
 export interface HealthSnapshot {
   at?: string;
+  /** The session the snapshot was read in (blank to an observer without the ops scope). */
+  sessionId?: string;
   credential?: CredentialInfo;
   update?: UpdateStatus;
   contextComposition?: Record<string, ContextComposition>;
@@ -75,6 +83,11 @@ export interface HealthSnapshot {
     /** The turn's wait for its next try, or null (agent-framework with it). */
     retrying?: AgentRetrying | null;
     budgetHold?: AgentBudgetHold | null;
+    /** The provider waits holding the agent now: a provider's stated
+     *  retry-after, which agent-framework keeps across restarts. */
+    providerAdmission?: {
+      providerWaits?: Array<{ model: string; until: string | null; setAt: string; reason?: string }>;
+    } | null;
     consecutiveInferenceFailures?: number;
     lastInference?: {
       startedAt?: number;
@@ -149,7 +162,7 @@ export function CredentialActionButtons(props: {
 }) {
   return (
     <Show when={props.actions && props.actions.length > 0}>
-      <span class="flex items-center gap-1 shrink-0">
+      <span class="flex flex-wrap items-center gap-1 min-w-0">
         <For each={props.actions}>{(act) => (
           <button
             type="button"
@@ -179,7 +192,7 @@ export function OpsAlertStrip(props: {
           <span class={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
           <span class="font-mono font-semibold shrink-0">{a.agent}</span>
           <span class="font-mono text-[10px] uppercase tracking-wider opacity-70 shrink-0">{a.kind}</span>
-          <span class="truncate" title={a.message}>{a.message}</span>
+          <span class="min-w-0 break-words" title={a.message}>{a.message}</span>
           <Show when={props.onAction}>
             <CredentialActionButtons actions={a.actions} onAction={(id) => props.onAction!(a, id)} />
           </Show>
