@@ -288,7 +288,7 @@ export function buildFrameworkAgentConfig(
     ...(recipe.agent.allowedTools !== undefined
       ? { allowedTools: recipe.agent.allowedTools }
       : {}),
-    maxTokens: effectiveMaxTokens(recipe),
+    maxTokens: effectiveMaxTokens(recipe, model),
     maxStreamTokens: recipe.agent.maxStreamTokens
       ?? (recipe.agent.contextBudgetTokens === undefined ? contextBudgetTokens + 20_000 : 150_000),
     contextBudgetTokens,

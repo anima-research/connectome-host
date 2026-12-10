@@ -19,6 +19,7 @@ import { serviceCommand, serviceCommands, serviceLines, unitElsewhere } from './
 import { serviceUnits } from './service-unit.js';
 import { ROOT_IN_WORKDIR, SETUP_RECIPE, SETUP_SUMMARY, SETUP_USAGE, firstLine, setup, setupDirectory } from './setup.js';
 import { shellCommand } from './shell.js';
+import { QUARANTINE_USAGE, quarantine } from './quarantine.js';
 
 export interface CliContext {
   root: string | null;
@@ -92,6 +93,27 @@ export const COMMANDS: CliCommand[] = [
       'for a problem. Exits 1 when a check finds a problem. The host takes one client at a time, so doctor\'s ' +
       'connection to it closes another command\'s.',
     run: async (ctx) => (await import('./doctor.js')).doctor(ctx),
+  },
+  {
+    name: 'quarantine',
+    usage: QUARANTINE_USAGE,
+    summary: 'Reads, or releases one record of, the named agent\'s keyed L1 compression quarantine, through the ' +
+      'running host, which asks that agent\'s own strategy. It prints the host\'s answer as JSON on stdout. Words it ' +
+      'doesn\'t take are a usage error, which exits 2 before any host is looked for. It connects to the host\'s ' +
+      'quarantine socket, not ipc.sock, so it closes no other client\'s connection.',
+    words: [
+      'inspect <agent> [<key>]: the records held, or the one with that key, with each one\'s generation, and the load ' +
+        'they were read from (binding.loadId). Writes nothing. Exits 0 when the read succeeded.',
+      'release <agent> <key> <generation> <load-id> --confirm "waive <key> <generation>": clears that generation of ' +
+        'that record, as long as the agent\'s branch is still the load inspect named and that generation still holds ' +
+        'the key; otherwise it clears nothing and says so. It starts no summary: a released span is not compressed, ' +
+        'and its debt not paid. Exits 0 only when the answer is released. It never sends a release twice: when its ' +
+        'answer doesn\'t come, result says whether that generation is still held. A release you send again is a new ' +
+        'one, and can clear that generation if it is still held.',
+      'result <agent> <key> <generation>: whether that generation still holds the key now. Exits 0 when it doesn\'t, ' +
+        'which doesn\'t tell a release from anything else that clears records.',
+    ],
+    run: quarantine,
   },
 ];
 
