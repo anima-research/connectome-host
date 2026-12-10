@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { serviceNameFault } from './modules/identity-module.js';
 import { resolve, dirname } from 'node:path';
 import { agentOverlayPath } from './update/agent-overlay-path.js';
 import { namesEnvReference, type RecipeToolLifecycle } from './recipe.js';
@@ -323,6 +324,7 @@ export function readOverlayEntry(raw: unknown, opts: { strict?: boolean } = {}):
     for (const k of ['command', 'url', 'token', 'access', 'toolPrefix']) {
       if (e[k] !== undefined && typeof e[k] !== 'string') problems.push(`its ${k} isn't text`);
     }
+    if (typeof e.access === 'string' && serviceNameFault(e.access) !== undefined) problems.push(`its access ${serviceNameFault(e.access)}`);
     if (e.transport !== undefined && e.transport !== 'stdio' && e.transport !== 'websocket') {
       problems.push('its transport is neither stdio nor websocket');
     }
@@ -798,8 +800,15 @@ export function overlayWarnings(
     const read = reading.entry as Record<string, unknown> | undefined;
     const access = read?.disabled === true ? undefined : read?.access;
     const dialled = read !== undefined && openedBy(read as { transport?: unknown; url?: unknown; command?: unknown }) === 'dial';
-    const accessFault = fault !== undefined && dialled && typeof access === 'string' && access !== '' ? fault(access) : undefined;
-    if (accessFault !== undefined) {
+    // The name's own form first; then, for a dialled server, whether its home is one of this host's.
+    const nameFault = typeof access === 'string' ? serviceNameFault(access) : undefined;
+    const accessFault = nameFault === undefined && fault !== undefined && dialled && typeof access === 'string' && access !== '' ? fault(access) : undefined;
+    if (nameFault !== undefined) {
+      lines.push(
+        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${nameFault}, ` +
+        'so it can\'t supply a credential; deploy it again with mcpl_deploy and an access of "<name>" or "<name>@<home>"',
+      );
+    } else if (accessFault !== undefined) {
       lines.push(
         `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${accessFault}, ` +
         'so the identity module refuses its access at every dial and the server is dialled without it (with its token, or none; one with credentialRequired fails); ' +

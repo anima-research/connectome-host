@@ -1023,6 +1023,14 @@ export class SubagentModule implements Module {
 
   private reaperTimer: ReturnType<typeof setInterval> | null = null;
   private static readonly REAPER_INTERVAL_MS = 60_000;
+  /** Ended (completed, failed, cancelled) subagents kept in the persisted
+   * module state, the most recently ended first. Running ones are always kept.
+   * Every status change rewrites the whole state, so keeping every subagent
+   * ever spawned, each with its full task text, made the state O(subagents
+   * ever) per write: 1,603 entries and 2.8 MB per write on a long-lived
+   * resident, 16% of its record log. The in-memory table keeps them all; the
+   * agent registry keeps every subagent's record either way. */
+  static readonly PERSISTED_ENDED_LIMIT = 100;
 
   private maxPromptTokens: number;
 
@@ -1209,7 +1217,15 @@ export class SubagentModule implements Module {
   private persistState(): void {
     if (!this.ctx) return;
     const agents: Record<string, PersistedSubagent> = {};
+    const ended = [...this.activeSubagents].filter(([, sa]) => sa.status !== 'running');
+    const dropped = new Set<string>();
+    if (ended.length > SubagentModule.PERSISTED_ENDED_LIMIT) {
+      const endedAt = (sa: ActiveSubagent) => sa.completedAt ?? sa.lastActivityAt ?? sa.startedAt;
+      ended.sort(([, a], [, b]) => endedAt(b) - endedAt(a));
+      for (const [key] of ended.slice(SubagentModule.PERSISTED_ENDED_LIMIT)) dropped.add(key);
+    }
     for (const [key, sa] of this.activeSubagents) {
+      if (dropped.has(key)) continue;
       agents[key] = {
         name: sa.name,
         type: sa.type,

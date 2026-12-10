@@ -8,12 +8,14 @@ import { shown } from './modules/shown.js';
 import { noteRecipeWarning } from './recipe-warnings.js';
 import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
+import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
 import { buildWorkspaceMounts, workspaceConfig } from './workspace-mounts.js';
 import { OWN_SETTINGS_MOUNT } from './own-settings-table.js';
+import { validateNoticeHome, type NoticeHomeConfig } from './notice-home-config.js';
 
 const takes = (phrase: string) => ({
   error: (issue: { readonly code?: string }) => (issue.code === 'unrecognized_keys' ? undefined : phrase),
@@ -36,6 +38,10 @@ const nonBlankText = (phrase = 'a non-empty string') =>
   z.string(takes(phrase)).refine((s) => s.trim() !== '', takes(phrase));
 const textWhere = (phrase: string, holds: (s: string) => boolean) => z.string(takes(phrase)).refine(holds, takes(phrase));
 const trueOrFalse = (phrase = 'true or false') => z.boolean(takes(phrase));
+/** An identity home: a host name as it stands in https://<home>/ (homeNameFault). */
+const homeName = () => textWhere('a host name, as it stands in https://<home>/', (s) => homeNameFault(s) === undefined);
+/** A service or access name, "<name>" or "<name>@<home>": the name before the @ is not empty. */
+const serviceName = (phrase: string) => textWhere(phrase, (s) => serviceNameFault(s) === undefined);
 const oneOf = <const T extends readonly [string, ...string[]]>(values: T, phrase = listed(values)) =>
   z.enum(values, takes(phrase));
 // JSON's 1e400 parses as Infinity, which zod's number refuses: "a number" alone would not say why.
@@ -1279,7 +1285,7 @@ const mcpServerShape = {
    * "eidoverse"). Requires the `identity` module. The host resolves fresh
    * credentials per dial; neither the recipe nor the agent holds one.
    */
-  access: text().optional(),
+  access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
   /** Namespace for this server's model-facing tool names. Default
    *  `mcpl--<id>`, so tools surface as `mcpl--<id>--<tool>`. */
   toolPrefix: text().optional(),
@@ -1747,13 +1753,27 @@ const activityShape = { channels: textList().optional() };
 const activity: z.ZodType<Exact<typeof activityShape>> = z.looseObject(activityShape, takes('an object'));
 
 const noticeList = () => listOf(nonEmptyText(), 'a list of non-empty strings');
+const noticeHome = z.custom<NoticeHomeConfig>().check(rule<unknown>([''], (value) => {
+  try {
+    validateNoticeHome(value);
+  } catch (error) {
+    const reason = (error as Error).message;
+    return () => `Recipe ${reason}.`;
+  }
+}));
 const notices = z.strictObject({
+  /** Fixed, no-LLM Zulip service home. Mutually exclusive with legacy options. */
+  home: noticeHome.optional(),
   statusChannels: noticeList().optional(),
   reply: z.strictObject({ in: noticeList().optional(), not: noticeList().optional() }, takes('an object ({ in?, not? })')).optional(),
   kinds: mapOf(oneOf(['silent', 'status', 'reply']), 'an object of kind → tier').optional(),
   quietMs: nonNegative('a non-negative number').optional(),
   renotifyMs: nonNegative('a non-negative number').optional(),
-}, takes('true, false or an object'));
+}, takes('true, false or an object'))
+  .check(rule<{ home?: NoticeHomeConfig }>(['home'], (n) =>
+    n.home !== undefined && Object.keys(n).some((key) => key !== 'home')
+      ? ({ at }) => `Recipe ${at('home')} cannot be combined with legacy notice options.`
+      : undefined));
 
 const mcplAdminShape = { surface: oneOf(['tools', 'utilities']).optional() };
 const mcplAdmin: z.ZodType<Exact<typeof mcplAdminShape>> = z.looseObject(mcplAdminShape, takes('an object'));
@@ -1797,9 +1817,9 @@ const history = z.strictObject({
 }, takes('true, false or an object'));
 
 const identityShape = {
-  home: text().optional(),
-  homes: listOf(nonEmptyText(), 'a list of non-empty strings').optional(),
-  audience: text().optional(),
+  home: homeName().optional(),
+  homes: listOf(homeName(), 'a list of host names').optional(),
+  audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
