@@ -83,6 +83,7 @@ export const JAM_ALERT_KINDS: ReadonlySet<string> = new Set([
   'quota-spent',
   'auth-expired',
   'auth-rejected',
+  'account-refused',
   'auth-login-required',
 ]);
 
@@ -111,9 +112,9 @@ export interface AccountRefusal {
 }
 
 const ACCOUNT_HINTS: Readonly<Record<AccountRefusalReason, string>> = Object.freeze({
-  'usage-limit': "Wait for the limit to reset, or raise it in the provider's console, then re-check; another key of the same account is refused the same way.",
-  'low-balance': "Top up the account's balance in the provider's console, then re-check; another key of the same account is refused the same way.",
-  'org-disabled': 'Ask the provider about the organization, and re-check once it says the organization is enabled; another key of the same account is refused the same way.',
+  'usage-limit': "Wait for the limit to reset, or raise it in the provider's console. The next model call tells; a re-check can't see this, and another key of the same account is refused the same way.",
+  'low-balance': "Top up the account's balance in the provider's console. The next model call tells; a re-check can't see this, and another key of the same account is refused the same way.",
+  'org-disabled': "Ask the provider about the organization. The next model call tells; a re-check can't see this, and another key of the same account is refused the same way.",
 });
 
 // The provider refusing the account, not the credential. Membrane types these `auth`, on purpose, so that no
@@ -186,7 +187,7 @@ export class CredentialMonitor {
     const expiresAt = this.expiry();
     return {
       ...state,
-      ...(state.kind === 'auth-login-required' ? {} : { rotatable: this.source.canRefresh() }),
+      ...(state.kind === 'auth-login-required' || state.kind === 'account-refused' ? {} : { rotatable: this.source.canRefresh() }),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
     };
   }
@@ -208,13 +209,13 @@ export class CredentialMonitor {
     return this.state.kind.startsWith('auth-') || this.state.kind === 'account-refused';
   }
 
-  private accountRefused(refusal: AccountRefusal, detail: string, after?: string): PendingState {
+  private accountRefused(refusal: AccountRefusal, detail: string): PendingState {
     const reason = refusal.reason === 'usage-limit'
       ? 'its API usage limit is reached' + (refusal.until !== undefined ? `; access returns ${new Date(refusal.until).toISOString()}` : '')
       : refusal.reason === 'low-balance' ? 'its credit balance is too low' : 'the organization is disabled';
     return {
       kind: 'account-refused',
-      message: `${this.source.provider} refuses the account${after ? `, still, after ${after}` : ''}: ${reason} — not the credential (${trim(detail)})`,
+      message: `${this.source.provider} refuses the account: ${reason} — not the credential (${trim(detail)})`,
       rotatable: false,
       ...(refusal.until !== undefined ? { until: refusal.until } : {}),
       actions: [
@@ -488,6 +489,12 @@ export class CredentialMonitor {
 
   private async settle(what: string, id: CredentialActionId): Promise<[boolean, string, string?]> {
     this.armExpiryTimer();
+    if (this.state.kind === 'account-refused') {
+      // The usage probe can't see a refusal of the account: a 2xx says nothing about it, and a 401/403 from
+      // the usage path names no reason. The next model call is the check, and it isn't made here: it costs,
+      // and may count against the very limit.
+      return [true, `${what}; the usage endpoint can't see a refusal of the account — the next model call will tell`];
+    }
     if (!this.source.probe) {
       if (id === 'recheck') {
         return [true, `${what}; nothing to verify for ${this.source.provider} (no probe) — state unchanged`];
@@ -502,11 +509,6 @@ export class CredentialMonitor {
     } catch (err) {
       if (isAuthFailure(err)) {
         const reason = err instanceof Error ? err.message : String(err);
-        const refusal = accountRefusal(reason);
-        if (refusal) {
-          this.transition(this.accountRefused(refusal, reason, what));
-          return [false, `${what}, but the provider still refuses the account, not the credential`];
-        }
         this.transition({
           kind: 'auth-rejected',
           message: `${this.source.provider} still rejects the credential after ${what} (${trim(reason)})`,

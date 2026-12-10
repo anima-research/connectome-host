@@ -757,6 +757,9 @@ function credentialLines(state: CredentialState): Line[] {
   if (state.until !== undefined && state.kind === 'quota-spent') {
     lines.push({ text: `  resets ${new Date(state.until).toISOString()}`, style: 'system' });
   }
+  if (state.until !== undefined && state.kind === 'account-refused') {
+    lines.push({ text: `  access returns ${new Date(state.until).toISOString()}`, style: 'system' });
+  }
   if (state.login) {
     lines.push({ text: `  login: open ${state.login.verificationUrl} and enter code ${state.login.userCode}`, style: 'system' });
   }

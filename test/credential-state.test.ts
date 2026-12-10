@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { CredentialMonitor, accountRefusal, isAuthFailure, type CredentialSource } from '../src/credential-state.js';
 import { QuotaMeter, type QuotaSource, type QuotaWindow } from '../src/quota-meter.js';
 import { runPanelOp } from '../src/web/panel-data.js';
+import { AnthropicOAuthCredentials } from '../src/anthropic-credentials.js';
 
 const HOUR = 3_600_000;
 
@@ -706,10 +707,12 @@ describe('CredentialMonitor — account refusals', () => {
       expect(s.kind).toBe('account-refused');
       expect(s.message).toBe(`anthropic refuses the account: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z — not the credential (${LIMIT})`);
       expect(s.until).toBe(Date.UTC(2026, 11, 9));
-      // No refresh offered: another credential of the same account is refused the same way.
+      // No refresh offered, and the snapshot agrees with the alert: another credential of the same account is refused the same way.
+      expect(s.rotatable).toBe(false);
       expect(s.actions.map((a) => a.id)).toEqual(['recheck', 'set-token']);
       expect(s.actions[0]!.hint).toContain('raise it');
       expect(alerts.map((a) => a.kind)).toEqual(['account-refused']);
+      expect(alerts[0]!.data.rotatable).toBe(false);
       expect(alerts[0]!.message).not.toContain('rejected the credential');
       expect(alerts[0]!.data.until).toBe(Date.UTC(2026, 11, 9));
       monitor.observeSuccess();
@@ -743,19 +746,22 @@ describe('CredentialMonitor — account refusals', () => {
     } finally { monitor.dispose(); }
   });
 
-  test('a re-check the account still refuses stays account-refused and says so, and one it passes clears it', async () => {
-    let answer: Error | null = typed(LIMIT);
-    const { monitor, alerts } = harness({ source: { probe: async () => { if (answer) throw answer; } } });
-    try {
-      monitor.observeError(typed(LIMIT));
-      const still = await monitor.runAction('recheck');
-      expect(still.kind).toBe('account-refused');
-      expect(still.message).toContain('refuses the account, still, after');
-      expect(still.lastAction).toMatchObject({ id: 'recheck', ok: false, message: expect.stringContaining('still refuses the account, not the credential') });
-      answer = null;
-      await monitor.runAction('recheck');
-      expect(monitor.snapshot().kind).toBe('ok');
-      expect(alerts.at(-1)!.kind).toBe('account-refused-clear');
-    } finally { monitor.dispose(); }
+  test('a re-check while the account is refused leaves the state as it is, whatever the usage endpoint answers', async () => {
+    for (const status of [200, 403]) {
+      const alerts: string[] = [];
+      const source = new AnthropicOAuthCredentials({ token: 'sk-ant-oat01-x', baseURL: 'http://example.invalid', fetchImpl: async () => new Response('{}', { status }) });
+      const monitor = new CredentialMonitor({ source, quotaMeter: null, modelFor: () => 'claude-fable-5-1', alert: (k) => alerts.push(k) });
+      try {
+        monitor.observeError(typed(LIMIT));
+        const after = await monitor.runAction('recheck');
+        expect(after.kind).toBe('account-refused');
+        expect(after.lastAction).toMatchObject({ id: 'recheck', ok: true, message: expect.stringContaining("the usage endpoint can't see a refusal of the account — the next model call will tell") });
+        expect(alerts).toEqual(['account-refused']);
+        // The next model call is what clears it.
+        monitor.observeSuccess();
+        expect(monitor.snapshot().kind).toBe('ok');
+        expect(alerts).toEqual(['account-refused', 'account-refused-clear']);
+      } finally { monitor.dispose(); }
+    }
   });
 });
