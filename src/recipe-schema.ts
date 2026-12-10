@@ -2309,7 +2309,9 @@ const modulesShape = {
    * back.
    *
    * `cooldownMinutes` (default 10) is the least time from one completed
-   * self-restart to the next request; 0 turns the cooldown off. The request
+   * self-restart to the next request, counted from the last return, or from
+   * the host's start if the clock puts that return after it; 0 turns the
+   * cooldown off. The request
    * and the last completed restart live in `DATA_DIR` as `self-restart.json`
    * and `self-restart.last.json`.
    *

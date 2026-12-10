@@ -33,6 +33,8 @@ export interface LifecycleModuleConfig {
   timeZone?: string;
   state?: SelfRestartState;
   now?: () => Date;
+  /** A clock a wall-clock step can't move, in ms; performance.now() unless set. */
+  monotonic?: () => number;
   hostVersion?: string;
   selfRestart?: boolean;
   selfUpdate?: boolean;
@@ -117,6 +119,7 @@ export class LifecycleModule implements Module {
   private readonly timeZone: string;
   private readonly state: SelfRestartState;
   private readonly now: () => Date;
+  private readonly monotonic: () => number;
   private readonly hostVersion: string | undefined;
   private readonly selfRestart: boolean;
   private readonly selfUpdate: boolean;
@@ -131,6 +134,9 @@ export class LifecycleModule implements Module {
     this.timeZone = resolveTimeZone(config.timeZone);
     this.state = config.state ?? processSelfRestart;
     this.now = config.now ?? (() => new Date());
+    this.monotonic = config.monotonic ?? (() => performance.now());
+    // The process's start, read once: a session switch builds a new module on the same state.
+    this.state.startedMono ??= this.monotonic();
     this.hostVersion = 'hostVersion' in config ? config.hostVersion : readHostVersion();
     this.selfRestart = config.selfRestart ?? true;
     this.selfUpdate = config.selfUpdate ?? false;
@@ -253,17 +259,41 @@ export class LifecycleModule implements Module {
 
     const now = this.now();
     const last = this.state.lastCompleted(this.dataDir);
+    // The time since the last return is never less than the time since this
+    // host built its first framework (after its startup probes): the return
+    // happened at or before that. So a clock stepped back after the return (a
+    // first NTP sync, a restored snapshot) can neither drop the cooldown nor
+    // hold it past one cooldown from that reading.
+    let fromStartNote: string | null = null;
     if (last && this.cooldownMs > 0) {
       const back = Date.parse(last.backAt);
-      if (Number.isFinite(back) && now.getTime() - back < this.cooldownMs) {
-        const next = new Date(back + this.cooldownMs);
-        return {
-          success: false,
-          isError: true,
-          error:
-            `Nothing was armed: the host's last self-restart came back at ${this.when(last.backAt)}, and restarts are ` +
-            `at least ${this.cooldownMs / 60_000} minutes apart. The next one can be asked for from ${this.when(next.toISOString())}.`,
-        };
+      if (Number.isFinite(back)) {
+        const wall = now.getTime() - back;
+        const up = this.monotonic() - (this.state.startedMono ?? this.monotonic());
+        const since = Math.max(wall, up);
+        // Worded by which term decides. A host's own return is stamped in
+        // start(), a little after the first module read the start, so on a
+        // steady clock the floor leads the wall difference by that build time;
+        // the floor's wording is for a lead of a minute or more, or a return
+        // recorded after now.
+        const fromStart = wall < 0 || up - wall >= 60_000;
+        const came = fromStart
+          ? `the last self-restart's return is recorded at ${this.when(last.backAt)}${wall < 0 ? ', after now' : ''}, so the cooldown counts from this host's start`
+          : `the host's last self-restart came back at ${this.when(last.backAt)}`;
+        if (since < this.cooldownMs) {
+          const next = new Date(fromStart ? now.getTime() + (this.cooldownMs - since) : back + this.cooldownMs);
+          return {
+            success: false,
+            isError: true,
+            error:
+              `Nothing was armed: ${came}, and restarts are ` +
+              `at least ${this.cooldownMs / 60_000} minutes apart. The next one can be asked for from ${this.when(next.toISOString())}.`,
+          };
+        }
+        if (fromStart && wall < this.cooldownMs) { // the note only where the wall alone would have refused
+          fromStartNote = `The last self-restart's return is recorded at ${this.when(last.backAt)}${wall < 0 ? ', after now' : ''}, so the cooldown ` +
+            'between restarts was counted from this host\'s start, and has passed. ';
+        }
       }
     }
 
@@ -286,6 +316,7 @@ export class LifecycleModule implements Module {
     return {
       success: true,
       data:
+        (fromStartNote ?? '') +
         `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight: ` +
         `the host exits with code ${SELF_RESTART_EXIT_CODE} for whatever supervises it to start it again, and if nothing does, ` +
         'it stays down until someone starts it. With prompt caching on, a restart that picks up changed tools or a ' +
