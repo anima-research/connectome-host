@@ -49,6 +49,9 @@ describe('JSON the host rewrites is written whole', () => {
       writeJsonWhole(path, { n: 2 }, { mode: 0o600 });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": 2\n}\n');
       expect(statSync(path).mode & 0o777).toBe(0o640);
+      // With existing: 'set', the mode is held on every write, as a file that carries secrets is.
+      writeJsonWhole(path, { n: 2 }, { mode: 0o600, existing: 'set' });
+      expect(statSync(path).mode & 0o777).toBe(0o600);
       // A replacer is JSON.stringify's.
       writeJsonWhole(path, { n: Infinity }, { replacer: (_k, v) => (v === Infinity ? '1e309' : v) });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": "1e309"\n}\n');

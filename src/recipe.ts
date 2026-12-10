@@ -239,7 +239,7 @@ export function saveRecipe(dataDir: string, unresolvedRecipe: Record<string, unk
   const path = savedRecipePath(dataDir);
   const withMarker = { [SAVED_RECIPE_UNRESOLVED_KEY]: true, ...unresolvedRecipe };
   // Whole, and 0600 on overwrite too: the renamed file is new (#740).
-  writeJsonWhole(path, withMarker, { mode: 0o600 });
+  writeJsonWhole(path, withMarker, { mode: 0o600, existing: 'set' }); // the snapshot carries secrets: held to 0600 on every write
 }
 
 /**
