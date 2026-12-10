@@ -126,7 +126,9 @@ A recipe is JSON; the full key set is typed and validated by one schema in
 - **One schema gives the recipe's type and its checks** (`src/recipe-schema.ts`,
   zod). Wrong values, impossible combinations (e.g. an instructions path on a
   mount that can't be written) and partial policies are refused at load,
-  naming the key, and one refusal names each fault that the schema finds.
+  naming the key. Built-in compression instructions are checked first; if
+  that check fails, no schema faults are reported until it passes. A schema
+  refusal names each fault that one parse finds.
   The schema's refusal prints no value that came from the environment: it
   names the `${VAR}` reference, or the kind of value where a recipe that an
   older release saved no longer holds the reference. Messages after the
@@ -190,9 +192,10 @@ conditions are required so the headers can never reach a vendor endpoint.
   L1…L8 memory — just enough to fit the context budget, by a solver that
   weighs budget fit, cache cost and continuity. Memories are written by the agent's own model
   (`compressionModel` defaults to `agent.model`) in the agent's own voice
-  (`summaryParticipant` defaults to the agent's name; the label before each
-  summary is context-manager's default unless a recipe sets
-  `summaryContextLabel`). Host defaults:
+  by default; see [compression instructions](docs/compression-instructions.md)
+  for how to change the wording. `summaryParticipant` defaults to the agent's
+  name; the label before each summary is context-manager's default unless a
+  recipe sets `summaryContextLabel`. Host defaults:
   `contextBudgetTokens` 300000, or, on a model the host knows a window for (on
   Anthropic's API) with a `maxTokens` that is unset or a positive number, the
   smaller of 300000 and the window less the system prompt and 32000 for the tools,
@@ -234,7 +237,7 @@ Built in `createFramework()`. Tools are exposed as `<module>--<tool>`.
 |---|---|---|---|
 | `TuiModule` | — | always | Turns external input (TUI, readline, WebUI, headless) into user messages. |
 | `TimeModule` | — | always | `time--now`; session-start timestamp in the agent's timezone. |
-| `SettingsModule` | — | always | Adds reasoning controls to `agent_settings`. |
+| `SettingsModule` | — | always | Adds reasoning controls to `agent_settings`; with `ownSettings`, the utility `settings--own` and the start's note about the resident's file. |
 | EventGate (framework) | `wake` | **on** | Per-session `config/gate.json`; `sleep`/`wake`, `wake_add_rule`/`wake_remove_rule`, `gate_status`, `event_tags`. See [`docs/ATTENTION-AND-GATING.md`](docs/ATTENTION-AND-GATING.md). |
 | `WorkspaceModule` (framework) | `workspace` | **on** | Mounted filesystem backed by Chronicle (`workspace--read/write/edit/ls/glob/grep/…`). Defaults: `input` (read-only `./input`), `products` (read-write `./output`). |
 | `SubscriptionGcModule` | `subscriptionGc` | **on** | Auto-closes channels whose ambient traffic since the agent last ran exceeds a limit (20k chars). |
@@ -419,7 +422,8 @@ Under `$DATA_DIR` (default `./data`):
 | `sessions/<id>.import-source.json` | Provenance sidecar written by the importers. |
 | `llm-calls.<iso>.jsonl` | Provider call log, one per process. |
 | `lessons.json` | Lesson store (shared by every session in the data dir). |
-| `observers.json`, `identity-key.pem` | WebUI observer grants; identity keypair. |
+| `model-facts.json`, `thinking-binding.json` | What Anthropic's Models API said of the recipe's models (window, output, effort levels, thinking types, lifecycle), and what the start-up probe found this account does with a signed thinking block; both read at start, kept for the next. |
+| `observers.json`, `identity-key.pem` | WebUI observer grants; identity keypair, with its registration's record `identity-key.json`, which names the home the pair belongs to. Every other home's pair (`modules.identity.home` and `homes`) is `identity-key.<home>.pem` and `.json`. |
 | `ipc.sock`, `headless.log`, `headless.pid` | Headless mode. |
 | `mcpl-servers.agent.child.json` | A fleet child's own agent overlay, named to it by `MCPL_AGENT_OVERLAY_FILE`. |
 | `tui-error.log` | TUI-mode stderr. |
@@ -452,6 +456,7 @@ Claude Code transcripts are ingested by the procedure in
 | `src/index.ts` | Entry point, provider selection, `createFramework()`, session switching, runtime dispatch. |
 | `src/recipe-schema.ts` | The recipe's schema: its types with their doc comments, and its checks. |
 | `src/recipe.ts` | Recipe defaults, substitution, loading, persistence, CLI parsing. |
+| `src/own-settings-table.ts`, `src/own-settings.ts` | The settings that a recipe's `ownSettings` lets a resident manage; the start's part with the resident's file, the `settings--own` answer and doctor's lines. |
 | `src/framework-strategy.ts`, `src/framework-agent-config.ts` | Recipe → memory strategy / agent config. |
 | `src/extensions.ts`, `src/workspace-mounts.ts`, `src/retrieval-config.ts`, `src/agent-name.ts` | Recipe helpers shared by runtime and validation. |
 | `src/mcpl-config.ts` | Server registry, agent overlay, child env. |

@@ -604,6 +604,23 @@ describe('a recipe that sets no budget', () => {
     expect(agentConfig({}, OPUS)).toMatchObject({ contextBudgetTokens: 300_000, maxStreamTokens: 320_000 });
   });
 
+  test('on a 1M model that binds its thinking, it is 830k with an 850k stream ceiling, 32,000 for the reply and a 100k tail, and a long system prompt holds it under the window', () => {
+    const FABLE = 'claude-fable-5-2';
+    expect(agentConfig({}, FABLE)).toMatchObject({ contextBudgetTokens: 830_000, maxStreamTokens: 850_000, maxTokens: 32_000 });
+    expect(tailOf({}, FABLE)).toBe(100_000);
+    const prompt = promptOfAbout(200_000);
+    const budget = 1_000_000 - 32_000 - defaultTokenEstimator(prompt);
+    expect(budget).toBeLessThan(830_000);
+    expect(agentConfig({ systemPrompt: prompt }, FABLE).contextBudgetTokens).toBe(budget);
+    expect(tailOf({ systemPrompt: prompt }, FABLE)).toBe(100_000);
+    expect(recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: prompt } }), FABLE)).toEqual({ checked: true, fits: true });
+    expect(tailOf({ contextBudgetTokens: 150_000, maxTokens: 64_000 }, FABLE)).toBe(60_000);
+    expect(tailOf({ contextBudgetTokens: 100_000, maxTokens: 64_000 }, FABLE)).toBe(14_400);
+    // The head and the whole 100k tail don't fit, and 40% of the budget less
+    // maxTokens is 120k: the 100k cap holds there too.
+    expect(tailOf({ contextBudgetTokens: 400_000, maxTokens: 100_000, strategy: { type: 'autobiographical', headWindowTokens: 207_000 } }, FABLE)).toBe(100_000);
+  });
+
   test('with a large maxTokens beside a large system prompt, the tail is 40% of the budget less maxTokens, so the head and tail fit', () => {
     const recipe = validateRecipe({ name: 'fit', agent: { systemPrompt: 'the river carried stones. '.repeat(10_000), maxTokens: 64_000 } });
     const budget = effectiveContextBudgetTokens(recipe, HAIKU);

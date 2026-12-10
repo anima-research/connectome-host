@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { quarantineAlarm, quarantineHeld, quarantineSpans, type QuarantineStatus } from '../src/web/quarantine-alert.js';
 
+const WAIVER_REQUESTED = 'compression quarantine EMPTY; an operator\'s waiver was requested during this episode, which ' +
+  'says neither that it emptied the quarantine nor that anything was compressed; alarm stands down.';
+
 function span(n: number, records: number) {
   return {
     chunkSourceHash: `hash-${n}`,
@@ -77,10 +80,30 @@ describe('quarantineAlarm', () => {
   test('none held: the all-clear, under its own kind', () => {
     expect(quarantineAlarm({ count: 0, keys: [] })).toEqual({
       kind: 'compression-quarantine-clear',
-      message: 'compression quarantine EMPTY — all debt paid; alarm stands down.',
+      message: 'compression quarantine EMPTY; alarm stands down.',
       data: { count: 0 },
     });
     expect(quarantineAlarm({ count: 0, keys: [], spans: [] }).kind).toBe('compression-quarantine-clear');
+  });
+
+  test("the all-clear passes on only the clearReasons context-manager names, and doesn't call a waiver request a release", () => {
+    expect(quarantineAlarm({ count: 0, keys: [], clearReason: 'quarantine-empty' })).toEqual({
+      kind: 'compression-quarantine-clear',
+      message: 'compression quarantine EMPTY; alarm stands down.',
+      data: { count: 0, clearReason: 'quarantine-empty' },
+    });
+    expect(quarantineAlarm({ count: 0, keys: [], clearReason: 'operator-waiver-requested' })).toEqual({
+      kind: 'compression-quarantine-clear',
+      message: WAIVER_REQUESTED,
+      data: { count: 0, clearReason: 'operator-waiver-requested' },
+    });
+    for (const clearReason of ['debt-paid', 1, null]) {
+      expect(quarantineAlarm({ count: 0, keys: [], clearReason } as unknown as QuarantineStatus)).toEqual({
+        kind: 'compression-quarantine-clear',
+        message: 'compression quarantine EMPTY; alarm stands down.',
+        data: { count: 0 },
+      });
+    }
   });
 });
 

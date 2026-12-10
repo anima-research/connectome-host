@@ -405,6 +405,9 @@ service.
    instead.
    `CONNECTOME_UPDATE_CHECK=0` keeps the host from asking npm's registry for a newer
    release, as the fleet does for each child that it starts.
+   For a copy on a provider other than `anthropic`, leave `ANTHROPIC_API_KEY=mock` out
+   of the command. Only provider `anthropic` needs an Anthropic key to start. Without
+   that key, the copy doesn't send its compiled request out to be counted (below).
 
    Give the command more variables where the copy needs them:
    - Where the recipe's provider needs a key of its own to start, give that key's name
@@ -445,8 +448,12 @@ service.
    in the check, as `/puppet` would. The observers variable names a file in the new,
    empty directory, and that file doesn't exist. So no observer that the resident
    granted (`observers.json`) gets into the copy's Web UI without the check's password.
-   Where the host asks the API for a count, the count fails. Where it asks for none,
-   there is no live count either. The rest still compiles.
+   When the host asks the API for a count, the API refuses it, as it refuses every
+   request that carries the mock key. The ask still carries the copy's compiled request
+   to the API. A copy with no Anthropic credential and no `ANTHROPIC_BASE_URL` doesn't
+   send its compiled request out to be counted.
+   Where the host asks for no count, there is no live count either. The rest still
+   compiles.
 
    Then call the endpoints with the check's username and password, such as
    `curl -u check http://127.0.0.1:<port>/debug/context`. curl asks for the password
@@ -490,7 +497,8 @@ made all of them but the Web UI.
 - **`contextBudgetTokens`**: choose one of two. Either make it large enough to hold
   the whole seed raw: a 370-message session with heavy tool I/O was ~730k real tokens,
   and a 600k budget on a 1M-window model folded the oldest third at first compile. Or
-  keep the fleet default (300k), and accept that the early conversation folds into
+  leave it out for the host's default (830k on a model that binds its thinking and
+  whose window the host knows, 300k on any other), and accept that what of the early conversation is over it folds into
   first-person summaries before the first wake. Both are fine; decide deliberately.
   `DEPLOYMENTS.md`'s "The context budget and the model's window" has the window
   arithmetic.
@@ -645,8 +653,8 @@ a typo fails at boot rather than silently disabling the rung.
    clear. It is another model writing a memory in the agent's voice, so mention
    it to the user as you would a `compressionModel` that isn't the agent's own
    (AGENT-ONBOARDING's "Compression needs a model that keeps answering"). It
-   takes context-manager 0.28.0, which this host's
-   `@animalabs/context-manager` range starts at.
+   came in context-manager 0.28.0, and this host's
+   `@animalabs/context-manager` range starts above it.
 
 7. **`thinking.display: "summarized"`** — rendered thinking *text* (the 💭 summaries
    some UIs emit) inside the transcript can itself trip refusals; never store it.

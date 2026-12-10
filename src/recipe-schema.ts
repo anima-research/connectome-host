@@ -1,16 +1,21 @@
 import { isAbsolute } from 'node:path';
 import * as z from 'zod';
 import { resolveClockConfig, WorkspaceModule } from '@animalabs/agent-framework';
+import type { CompressionInstructions } from '@animalabs/context-manager';
 import { ENV_REFERENCE } from './recipe-document.js';
+import { validateBuiltinStrategy } from './recipe-strategy.js';
 import { shown } from './modules/shown.js';
 import { noteRecipeWarning } from './recipe-warnings.js';
 import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
+import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
 import { buildWorkspaceMounts, workspaceConfig } from './workspace-mounts.js';
+import { OWN_SETTINGS_MOUNT } from './own-settings-table.js';
+import { validateNoticeHome, type NoticeHomeConfig } from './notice-home-config.js';
 
 const takes = (phrase: string) => ({
   error: (issue: { readonly code?: string }) => (issue.code === 'unrecognized_keys' ? undefined : phrase),
@@ -33,6 +38,10 @@ const nonBlankText = (phrase = 'a non-empty string') =>
   z.string(takes(phrase)).refine((s) => s.trim() !== '', takes(phrase));
 const textWhere = (phrase: string, holds: (s: string) => boolean) => z.string(takes(phrase)).refine(holds, takes(phrase));
 const trueOrFalse = (phrase = 'true or false') => z.boolean(takes(phrase));
+/** An identity home: a host name as it stands in https://<home>/ (homeNameFault). */
+const homeName = () => textWhere('a host name, as it stands in https://<home>/', (s) => homeNameFault(s) === undefined);
+/** A service or access name, "<name>" or "<name>@<home>": the name before the @ is not empty. */
+const serviceName = (phrase: string) => textWhere(phrase, (s) => serviceNameFault(s) === undefined);
 const oneOf = <const T extends readonly [string, ...string[]]>(values: T, phrase = listed(values)) =>
   z.enum(values, takes(phrase));
 // JSON's 1e400 parses as Infinity, which zod's number refuses: "a number" alone would not say why.
@@ -102,23 +111,30 @@ function editDistance(a: string, b: string): number {
   return prev[b.length]!;
 }
 
-function nearestKey(key: string, known: readonly string[]): string | null {
+/** The name in `known` nearest to `key` by edit distance, when it is near enough to be what `key` meant. */
+export function nearestKey(key: string, known: readonly string[]): string | null {
+  const near = Math.max(2, Math.floor(key.length / 3));
+  const lower = key.toLowerCase();
+  if (lower.length - Math.max(0, ...known.map((name) => name.toLowerCase().length)) > near) return null;
   let best: string | null = null;
   let bestDistance = Infinity;
   for (const candidate of known) {
-    const d = editDistance(key.toLowerCase(), candidate.toLowerCase());
+    const d = editDistance(lower, candidate.toLowerCase());
     if (d < bestDistance) { bestDistance = d; best = candidate; }
   }
-  return best !== null && bestDistance <= Math.max(2, Math.floor(key.length / 3)) ? best : null;
+  return best !== null && bestDistance <= near ? best : null;
 }
 
+const UNKNOWN_KEYS_NAMED = 20;
+
 function unknownKeysWords(keys: readonly string[], known: readonly string[], instead: Readonly<Record<string, string>> = {}): string {
-  const named = keys.map((key) => {
+  const named = keys.slice(0, UNKNOWN_KEYS_NAMED).map((key) => {
     const hint = Object.hasOwn(instead, key) ? instead[key] : undefined;
     const near = hint === undefined ? nearestKey(key, known) : null;
     return `${JSON.stringify(key)}${hint !== undefined ? ` (${hint})` : near ? ` (did you mean "${near}"?)` : ''}`;
   });
-  return `has unknown key${keys.length > 1 ? 's' : ''} ${named.join(', ')}; it takes ${inProse(known)}`;
+  const more = keys.length > UNKNOWN_KEYS_NAMED ? `, and ${keys.length - UNKNOWN_KEYS_NAMED} more` : '';
+  return `has unknown key${keys.length > 1 ? 's' : ''} ${named.join(', ')}${more}; it takes ${inProse(known)}`;
 }
 
 const shapeKeys = (inst: unknown): string[] => (inst instanceof z.ZodObject ? Object.keys(inst.shape) : []);
@@ -242,15 +258,16 @@ function leavingOutBreaksARule(root: z.core.$ZodType, input: unknown, paths: rea
 }
 
 /**
- * The refusal's sentences. A null may be left out where its field is
- * optional, and where leaving it out together with each key offered so far
- * (`offered`, in the refusal's order) breaks no rule that reads one of
- * them, so that the offers hold together.
+ * The refusal's sentences, at most `limit` of them. A null may be left out
+ * where its field is optional, and where leaving it out together with each
+ * key offered so far (`offered`, in the refusal's order) breaks no rule that
+ * reads one of them, so that the offers hold together.
  */
 function sentences(issues: readonly z.core.$ZodIssue[], base: readonly PropertyKey[], input: unknown, origin: RecipeOrigin, subject: Subject, root: z.core.$ZodType,
-  offered: PropertyKey[][]): string[] {
+  offered: PropertyKey[][], limit: number): string[] {
   const out: string[] = [];
   for (const issue of issues) {
+    if (out.length >= limit) break;
     const path = [...base, ...issue.path];
     const at = dotted(path);
     const name = subject(at);
@@ -258,7 +275,10 @@ function sentences(issues: readonly z.core.$ZodIssue[], base: readonly PropertyK
     if (issue.code === 'invalid_union') {
       if (issue.errors.length > 0) {
         const meant = issue.errors.filter((arm) => !refusesKind(arm, valueAt(input, path)));
-        if (meant.length === 1) { out.push(...sentences(meant[0]!, path, input, origin, subject, root, offered)); continue; }
+        if (meant.length === 1) {
+          for (const inner of sentences(meant[0]!, path, input, origin, subject, root, offered, limit - out.length)) out.push(inner);
+          continue;
+        }
       } else if (issue.discriminator !== undefined) {
         const options = 'options' in issue ? issue.options ?? [] : [];
         out.push(`${name} must be ${listed(options.filter((o) => o !== null && o !== undefined))}, got ${got()}.`);
@@ -286,10 +306,14 @@ function sentences(issues: readonly z.core.$ZodIssue[], base: readonly PropertyK
   return out;
 }
 
-function faultMessage(issues: readonly z.core.$ZodIssue[], input: unknown, origin: RecipeOrigin, root: z.core.$ZodType, subject: Subject = recipeSubject, whole = 'The recipe'): string {
-  const all = [...new Set(sentences(issues, [], input, origin, subject, root, []))];
+function faultMessage(issues: readonly z.core.$ZodIssue[], input: unknown, origin: RecipeOrigin, root: z.core.$ZodType, subject: Subject = recipeSubject, whole = 'The recipe',
+  limit = Infinity): string {
+  const all = [...new Set(sentences(issues, [], input, origin, subject, root, [], limit + 1))];
+  if (all.length > limit) return `${whole} has more than ${limit} faults. The first ${limit}:\n${all.slice(0, limit).map((s) => `- ${s}`).join('\n')}`;
   return all.length === 1 ? all[0]! : `${whole} has ${all.length} faults:\n${all.map((s) => `- ${s}`).join('\n')}`;
 }
+
+const SETTING_FAULTS_NAMED = 5;
 
 const nonNegative = (phrase = 'a finite number of 0 or more') => numberWhere(phrase, (v) => v >= 0);
 const aboveZero = (phrase = 'a finite number above 0') => numberWhere(phrase, (v) => v > 0);
@@ -387,7 +411,8 @@ const strategyShape = {
   /** Verbatim tail. When unset, 40% of the compile budget (120k of a 300k
    *  budget), or 40% of the budget less agent.maxTokens where the head and
    *  that tail wouldn't fit beside agent.maxTokens with overBudgetGraceRatio's
-   *  grace. */
+   *  grace; on a model that binds its thinking, 100k where either comes to
+   *  more (memory-defaults.ts). */
   recentWindowTokens: number().optional(),
   compressionModel: text().optional(),
   /** Cap compression `max_tokens` at the compression model's OUTPUT ceiling.
@@ -531,6 +556,11 @@ const strategyShape = {
    *  participant surfaces in the compiled prompt as another voice speaking in
    *  first person about the agent. */
   summaryParticipant: text().optional(),
+  /** Per-phase CM summarizer instructions, for the built-in autobiographical
+   * strategy only. Templates need no preset; omitted slots keep built-ins.
+   * The built-in boundary delegates validation to CM; extensions own this key.
+   * See docs/compression-instructions.md. */
+  compressionInstructions: z.custom<CompressionInstructions>().optional(),
   summarySystemPrompt: text().optional(),
   summaryUserPrompt: text().optional(),
   /** The `Context Manager` turn before a summary in the compiled context,
@@ -803,7 +833,9 @@ const agentShape = {
    * This configures tool visibility; dispatch enforcement belongs to the framework. */
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
-  /** The reply's max_tokens; 16,384 when unset. On a model the host knows a
+  /** The reply's max_tokens. When unset, 32,000 on a model that binds its
+   *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
+   *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
    *  window for (on Anthropic's API, recipe-fit.ts), a load that resolves
    *  the system prompt refuses one over the model's maximum output. */
   maxTokens: number().optional(),
@@ -822,8 +854,9 @@ const agentShape = {
   /** Per-agent context compile budget (input tokens), which holds
    *  maxTokens for the reply. When unset: on a model the host knows a window
    *  for (on Anthropic's API, recipe-fit.ts), with a maxTokens that is unset
-   *  or a positive number, the smaller of 300k and the window less the system
-   *  prompt and 32k for the tools; otherwise 300k. Where the host knows the
+   *  or a positive number, the smaller of the model's default (830k where it
+   *  binds its thinking, else 300k: memory-defaults.ts) and the window less
+   *  the system prompt and 32k for the tools; otherwise 300k. Where the host knows the
    *  window and maxTokens is unset or a positive number, a load that
    *  resolves the system prompt refuses a budget that
    *  leaves too little room for the head and the verbatim tail once
@@ -1252,7 +1285,7 @@ const mcpServerShape = {
    * "eidoverse"). Requires the `identity` module. The host resolves fresh
    * credentials per dial; neither the recipe nor the agent holds one.
    */
-  access: text().optional(),
+  access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
   /** Namespace for this server's model-facing tool names. Default
    *  `mcpl--<id>`, so tools surface as `mcpl--<id>--<tool>`. */
   toolPrefix: text().optional(),
@@ -1720,13 +1753,27 @@ const activityShape = { channels: textList().optional() };
 const activity: z.ZodType<Exact<typeof activityShape>> = z.looseObject(activityShape, takes('an object'));
 
 const noticeList = () => listOf(nonEmptyText(), 'a list of non-empty strings');
+const noticeHome = z.custom<NoticeHomeConfig>().check(rule<unknown>([''], (value) => {
+  try {
+    validateNoticeHome(value);
+  } catch (error) {
+    const reason = (error as Error).message;
+    return () => `Recipe ${reason}.`;
+  }
+}));
 const notices = z.strictObject({
+  /** Fixed, no-LLM Zulip service home. Mutually exclusive with legacy options. */
+  home: noticeHome.optional(),
   statusChannels: noticeList().optional(),
   reply: z.strictObject({ in: noticeList().optional(), not: noticeList().optional() }, takes('an object ({ in?, not? })')).optional(),
   kinds: mapOf(oneOf(['silent', 'status', 'reply']), 'an object of kind → tier').optional(),
   quietMs: nonNegative('a non-negative number').optional(),
   renotifyMs: nonNegative('a non-negative number').optional(),
-}, takes('true, false or an object'));
+}, takes('true, false or an object'))
+  .check(rule<{ home?: NoticeHomeConfig }>(['home'], (n) =>
+    n.home !== undefined && Object.keys(n).some((key) => key !== 'home')
+      ? ({ at }) => `Recipe ${at('home')} cannot be combined with legacy notice options.`
+      : undefined));
 
 const mcplAdminShape = { surface: oneOf(['tools', 'utilities']).optional() };
 const mcplAdmin: z.ZodType<Exact<typeof mcplAdminShape>> = z.looseObject(mcplAdminShape, takes('an object'));
@@ -1769,7 +1816,11 @@ const history = z.strictObject({
     .optional(),
 }, takes('true, false or an object'));
 
-const identityShape = { home: text().optional(), audience: text().optional() };
+const identityShape = {
+  home: homeName().optional(),
+  homes: listOf(homeName(), 'a list of host names').optional(),
+  audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
+};
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
 const fleetChildShape = {
@@ -2020,9 +2071,12 @@ const modulesShape = {
    *   request misses the cache from its old place on, and on a model that
    *   binds a reply's thinking to everything before it, every reply after its
    *   old place loses its thinking.
-   * - 'beforeUser' is deprecated (agent-framework#171). It's spliced in again
-   *   before the newest user message at every compile, so it moves, and it
-   *   can split a tool call from its result. Use 'afterUser' or 'system'.
+   * - 'beforeUser' is deprecated (anima-research/agent-framework#171). It is
+   *   placed before the newest user-role message, and a tool result is one,
+   *   so a request rebuilt mid-turn (a retry) can put it between a tool call
+   *   and its result. It moves as 'afterUser' does, missing the prompt cache
+   *   from its old place whenever a newer user message arrives, and losing
+   *   the replies' thinking after that place on a model that binds it.
    */
   instructions: either(instructions, 'true, false or an object').optional(),
   /**
@@ -2122,7 +2176,10 @@ const modulesShape = {
    * ("settings": `toolsets--open {toolset:"settings"}`, then
    * `toolsets--act {tool:"identity--status"}`, or by its own name for an
    * agent that may not call both) — costs no tool slots. `home` defaults to id.animalabs.ai; `audience` is the
-   * default for `token` calls.
+   * default for `token` calls. `homes` lists further home nodes the agent
+   * can enroll at, each with a keypair of its own: an `access` or service
+   * name with no "@" is of `home`, and "<name>@<home>" is of the home it
+   * names.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**
@@ -2184,8 +2241,9 @@ const modulesShape = {
     takes('false or an object ({ url, token, ... })')).optional(),
   /**
    * Auto-unsubscribe noisy ambient channels. On by default. Per subscribed
-   * channel, the host counts ambient (non-mention, non-DM) characters since the
-   * agent's last activation; when a channel crosses its limit before the next
+   * channel, the host counts ambient characters since the agent's last
+   * activation. A mention, a DM and an event tagged `chat:addressed` aren't
+   * ambient. When a channel crosses its limit before the next
    * activation, it's auto-unsubscribed (delivery stops, and the surface starts
    * tracking what's then missed). A channel the agent opened itself stays open
    * unless a limit is configured for it, and a tuned-out channel is left alone.
@@ -2195,17 +2253,25 @@ const modulesShape = {
    * `channel_idle_limits`).
    *
    * `false` disables entirely. `defaultLimitChars` sets the global default
-   * (20000 if omitted). `serverId` names the MCPL server that owns
-   * subscriptions (default `discord`); `toolPrefix` is deprecated and read by
-   * nothing.
+   * (20000 if omitted). `serverId` names the one MCPL server that the module
+   * watches (default `discord`). The module counts that server's ambient
+   * traffic and closes its channels. Use the server's id from `mcpServers` or
+   * `mcpl-servers.json`. A host can lack the server of that id. Then the module
+   * closes nothing, and the host says so in three places. If `serverId` names
+   * the missing id, the host says so at start. The host writes a line at the
+   * first ambient event with text from each other server. And `agent_settings`
+   * carries `channel_idle_warning` on a host with any MCPL server. With
+   * `serverId` left out on a host that has `discord`, the host writes a line
+   * for each other server too. `toolPrefix` is deprecated and read by nothing.
    */
   subscriptionGc: either(subscriptionGc, 'true, false or an object').optional(),
   /**
    * One-step channel attention modes (the `set_channel_mode` tool): flip a
    * channel between mentions-only and every-message-debounced. Debounced mode
    * bundles subscribe + a per-channel ambient debounce gate rule + pinning
-   * subscription-gc off; mentions mode reverses all three. On by default when
-   * the gate (`wake`) is enabled — it only ADDS a tool, inert until called.
+   * subscription-gc off (a host with `subscriptionGc: false` has nothing to
+   * pin, and skips that step); mentions mode reverses all three. On by default
+   * when the gate (`wake`) is enabled — it only ADDS a tool, inert until called.
    * `false` disables. Each call's MCPL server is the prefix of its channel
    * id (`zulip:backend` → `zulip`), which must name a server this host knows;
    * an id without one, or with a `*` in it, is refused. `serverId` is
@@ -2213,7 +2279,11 @@ const modulesShape = {
    * server for every call.
    * `toolPrefix` is deprecated and read by nothing.
    * `defaultDebounceMs` sets the debounced-mode quiet window (180000 if
-   * omitted).
+   * omitted). `gcModuleName` names the cleanup module that the pin step calls
+   * (`subscription-gc` if omitted). Left out, the pin is skipped on a host
+   * without that module. If the recipe names `gcModuleName`, channel mode
+   * always calls that module. So if no module has that name, each pin step
+   * fails.
    */
   channelMode: either(channelMode, 'true, false or an object').optional(),
   /**
@@ -2559,6 +2629,12 @@ const inferenceBounds = z.union([
   }, takes('false or an object')),
 ], takes('false or an object'));
 
+const OWN_SETTINGS_FORMS = '"all", "read" or a non-empty list of setting names';
+const ownSettings = z.union([
+  oneOf(['all', 'read'], OWN_SETTINGS_FORMS),
+  listOf(text('a setting name'), OWN_SETTINGS_FORMS).min(1, takes(OWN_SETTINGS_FORMS)),
+], takes(OWN_SETTINGS_FORMS));
+
 const recipeShape = {
   name: nonEmptyText(),
   description: text().optional(),
@@ -2627,6 +2703,17 @@ const recipeShape = {
    * agent-framework's types.
    */
   toolResultInlineMaxChars: numberWhere('a finite number of at least 1000', (v) => v >= 1000).optional(),
+  /**
+   * The settings of the table in own-settings-table.ts that the resident may
+   * manage with its own file, `own-settings/own.json` in the data directory,
+   * which the host applies at each start: `"all"` lets it read and change
+   * every setting of the table, `"read"` lets it read them and change none,
+   * and a list lets it read and change those it names. A name in the list
+   * that the table doesn't hold grants nothing, and a start's log and doctor
+   * name it. Left out, the host
+   * offers no tool and no mount for them and applies no file.
+   */
+  ownSettings: ownSettings.optional(),
 };
 type RecipeShape = Exact<typeof recipeShape>;
 
@@ -2671,6 +2758,14 @@ const recipeSchema: z.ZodType<RecipeShape> = z.looseObject(recipeShape, takes('a
           'speak in their home channel, as in locus mode, so the lock would not govern their replies. ' +
           'Remove conversations, or choose another proseRouting, removing agent.proseLock if it\'s set, since only "locked" takes it.'
         : undefined),
+    rule<RecipeShape>(['ownSettings', 'modules.workspace'], (r) => {
+      const workspace = r.modules?.workspace;
+      if (r.ownSettings === undefined || typeof workspace !== 'object') return undefined;
+      const i = workspace.mounts.findIndex((m) => m.name === OWN_SETTINGS_MOUNT);
+      return i < 0 ? undefined
+        : ({ at }) => `Recipe ${at(`modules.workspace.mounts.${i}`)} is named "${OWN_SETTINGS_MOUNT}". A recipe with ownSettings keeps that ` +
+          'name for the host\'s mount of the resident\'s settings file, which a grant to change a setting adds. Give this mount another name.';
+    }),
     rule<RecipeShape>(['agent.toolPresentation', 'modules.workspace'], (r) => {
       const tp = r.agent.toolPresentation;
       if (tp === undefined) return undefined;
@@ -2768,23 +2863,93 @@ export function unknownRecipeKeys(raw: unknown): string[] {
   return found;
 }
 
+function checkRecipeStrategy(raw: unknown): void {
+  const strategy = valueAt(raw, ['agent', 'strategy']);
+  if (isPlainObject(strategy)) validateBuiltinStrategy(strategy);
+}
+
 /**
  * The recipe that `raw` holds, as the load gives it: a new object, with
  * `agent.systemPrompt` and `agent.cacheTtl` written where they are left out.
  * It writes one warning line naming the keys that unknownRecipeKeys gives,
  * if it gives any, and notes it for the session's log only where the recipe
- * loads. It throws one error whose message names every fault that one parse
- * can judge, printing values as `origin` allows.
+ * loads. An invalid built-in compression instruction setting is refused
+ * before parsing. Otherwise a schema refusal names every fault that one
+ * parse can judge, printing values as `origin` allows.
  */
 export function validateRecipe(raw: unknown, origin: RecipeOrigin = { kind: 'literal' }): Recipe {
+  // Reject invalid templates before warnings can echo arbitrary recipe keys.
+  checkRecipeStrategy(raw);
   const unknownKeys = unknownRecipeKeys(raw);
   const named = isPlainObject(raw) && raw.name !== undefined && origin.kind !== 'resolved' ? ` ${printed(raw.name, ['name'], origin)}` : '';
   const warning = unknownKeys.length > 0 ? `Recipe${named} has keys the host does not read (ignored): ${unknownKeys.join(', ')}.` : undefined;
   if (warning !== undefined) console.warn(warning);
-  const result = recipeSchema.safeParse(raw, { error: words });
-  if (!result.success) throw new Error(faultMessage(result.error.issues, raw, origin, recipeSchema));
+  const checked = checkRecipeShape(raw, origin);
+  if (!checked.ok) throw new Error(checked.fault);
   if (warning !== undefined) noteRecipeWarning(warning);
-  return result.data;
+  return checked.recipe;
+}
+
+export type RecipeCheck = { readonly ok: true; readonly recipe: Recipe } | { readonly ok: false; readonly fault: string };
+
+/**
+ * validateRecipe's checks of `raw`, with no warning line: the recipe that it
+ * would give, or the message of the error that it would throw.
+ */
+export function checkRecipe(raw: unknown, origin: RecipeOrigin = { kind: 'literal' }): RecipeCheck {
+  try {
+    checkRecipeStrategy(raw);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { ok: false, fault: error.message };
+  }
+  return checkRecipeShape(raw, origin);
+}
+
+function checkRecipeShape(raw: unknown, origin: RecipeOrigin): RecipeCheck {
+  const result = recipeSchema.safeParse(raw, { error: words });
+  return result.success
+    ? { ok: true, recipe: result.data }
+    : { ok: false, fault: faultMessage(result.error.issues, raw, origin, recipeSchema) };
+}
+
+function fieldAt(name: string): z.core.$ZodType | undefined {
+  let schema: z.core.$ZodType = recipeSchema;
+  for (const key of name.split('.')) {
+    const at = bare(schema);
+    const arms = at instanceof z.ZodUnion ? at.options.map((arm) => bare(arm)) : [at];
+    const holder = arms.find((arm) => arm instanceof z.ZodObject && Object.hasOwn(arm.shape, key));
+    if (!(holder instanceof z.ZodObject)) return undefined;
+    schema = holder.shape[key];
+  }
+  return schema;
+}
+
+/** Whether `name`, a recipe path with dots between its keys, is a key of the recipe's schema. */
+export function isRecipeSetting(name: string): boolean {
+  return fieldAt(name) !== undefined;
+}
+
+/**
+ * The message of the schema's check of `value` at the recipe path `name`,
+ * alone, with the path as its subject, or undefined when the check takes the
+ * value. It prints the value as it is.
+ */
+export function settingFault(name: string, value: unknown): string | undefined {
+  const field = fieldAt(name);
+  if (field === undefined) return `${name} is not a key of the recipe.`;
+  const result = z.safeParse(field, value, { error: words });
+  if (result.success) return undefined;
+  const subject: Subject = (at) => (at === '' ? name : at.startsWith('[') ? `${name}${at}` : `${name}.${at}`);
+  return faultMessage(result.error.issues, value, { kind: 'literal' }, field, subject, name, SETTING_FAULTS_NAMED);
+}
+
+/** What the schema takes at the recipe path `name`, in its own words, such as `"locus", "explicit" or "hybrid"`. */
+export function settingTakes(name: string): string | undefined {
+  const field = fieldAt(name);
+  if (field === undefined) return undefined;
+  const result = z.safeParse(field, Symbol('nothing'), { error: words });
+  return result.success ? undefined : result.error.issues[0]?.message;
 }
 
 export function parseToolLifecycle(value: unknown, where: string): RecipeToolLifecycle {
