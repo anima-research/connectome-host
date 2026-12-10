@@ -180,4 +180,15 @@ describe('probe', () => {
     expect(err).toBeInstanceOf(ProbeError);
     expect((err as ProbeError).status).toBe(401);
   });
+
+  test('a 403 for the scope (an inference-only token) is accepted; any other 403 is a ProbeError', async () => {
+    let body: unknown = { type: 'error', error: { type: 'permission_error', details: { error_code: 'oauth_scope_insufficient' } } };
+    const { fetchImpl } = fakeFetch(() => new Response(JSON.stringify(body), { status: 403 }));
+    const creds = new AnthropicOAuthCredentials({ token: 'tok', fetchImpl });
+    await creds.probe();
+    body = { type: 'error', error: { type: 'permission_error', message: 'forbidden' } };
+    const err = await creds.probe().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProbeError);
+    expect((err as ProbeError).status).toBe(403);
+  });
 });
