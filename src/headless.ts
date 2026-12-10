@@ -29,6 +29,7 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, type WriteStream } from 'node:fs';
 import { sessionMarker } from './session-marker.js';
+import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
@@ -795,7 +796,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
           'stopping anyway, so whether it cleared that generation is unknown');
       }
     }
-    try { await app.framework.stop(); } catch (err) {
+    try { await stopFramework(app.framework); } catch (err) {
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);
     }

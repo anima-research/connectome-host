@@ -1,16 +1,22 @@
 import type { AgentFramework } from '@animalabs/agent-framework';
+import { stopFramework, type StoppableFramework } from './stop-framework.js';
 
 const CLEANUP_STOP_BUDGET_MS = 5_000;
 
+export type FailedSetupFramework = StoppableFramework & {
+  getStore(): Pick<ReturnType<AgentFramework['getStore']>, 'isClosed' | 'close'>;
+};
+
 export async function stopAfterFailedSetup(
-  framework: Pick<AgentFramework, 'stop' | 'getStore'>,
+  framework: FailedSetupFramework,
   onFailed?: () => void,
-): Promise<void> {
+  context = 'setup failed',
+): Promise<{ error: unknown } | undefined> {
   try {
-    await framework.stop(CLEANUP_STOP_BUDGET_MS);
+    await stopFramework(framework, CLEANUP_STOP_BUDGET_MS);
   } catch (stopError) {
     onFailed?.();
-    console.error('[framework] stopping the framework after setup failed:', stopError);
+    console.error(`[framework] stopping the framework after ${context}:`, stopError);
     // As in releaseFailedCreate, nobody can retry this stop. Release the store.
     const store = framework.getStore();
     if (!store.isClosed()) {
@@ -20,5 +26,6 @@ export async function stopAfterFailedSetup(
         console.error('[framework] closing its store failed too:', closeError);
       }
     }
+    return { error: stopError };
   }
 }

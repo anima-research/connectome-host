@@ -67,11 +67,13 @@ import { waitToBeListed } from './fleet-begin.js';
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
+import { noticeHomeDirectory } from './modules/notice-home.js';
+import { randomUUID } from 'node:crypto';
 import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule } from './modules/identity-module.js';
+import { IdentityModule, identityHome } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -90,6 +92,7 @@ import { readHostVersions, setCallLogPath, type HostVersions } from './bug-repor
 import { SessionManager, noStoreRefusal } from './session-manager.js';
 import { startFramework } from './start-framework.js';
 import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
+import { stopFramework } from './stop-framework.js';
 import { StartRefusal, currentForStart, releaseHere, type ReleaseHere } from './update/host.js';
 import { installCommandAt } from './update/install-command-name.js';
 import { childrenFilePath, trialPlaces } from './update/contract.js';
@@ -261,6 +264,8 @@ function resolveModel(recipe: Recipe): string {
 }
 
 let noticesRef: NoticesModule | null = null;
+// A process identity, not a fencing token. Single active host per journal in v1.
+const noticesRuntimeInstance = randomUUID();
 let instructionsRef: InstructionsModule | null = null;
 let installHere: ReleaseHere | null = null;
 let terminalAsker: SecretAsker | null = null;
@@ -389,6 +394,11 @@ async function createFramework(
       const noticesConfig = typeof modules.notices === 'object' ? modules.notices : {};
       noticesRef = new NoticesModule({
         agentName,
+        home: noticesConfig.home,
+        homeRuntime: noticesConfig.home ? {
+          directory: noticeHomeDirectory(resolve(config.dataDir), noticesConfig.home.logicalAgent),
+          instanceId: noticesRuntimeInstance,
+        } : undefined,
         statusChannels: noticesConfig.statusChannels,
         replyIn: noticesConfig.reply?.in,
         replyNot: noticesConfig.reply?.not,
@@ -456,12 +466,17 @@ async function createFramework(
 
   if (modules.identity !== undefined && modules.identity !== false) {
     const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
-    identityModule = new IdentityModule({
-      keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-      home: idCfg.home ?? process.env.IDENTITY_HOME ?? 'id.animalabs.ai',
-      ...(idCfg.homes ? { homes: idCfg.homes } : {}),
-      ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
-    });
+    try {
+      identityModule = new IdentityModule({
+        keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
+        home: identityHome(idCfg, process.env),
+        ...(idCfg.homes ? { homes: idCfg.homes } : {}),
+        ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
+      });
+    } catch (err) {
+      // A home from IDENTITY_HOME is refused as a recipe's is: by its message, with no trace.
+      throw new StartRefusal(err instanceof Error ? err.message : String(err));
+    }
     moduleInstances.push(identityModule);
   }
 
@@ -835,7 +850,7 @@ async function runPiped(app: AppContext) {
       await mkdir(dir, { recursive: true }).catch(() => {});
       await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
     }
-    await app.framework.stop();
+    await stopFramework(app.framework);
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
     return;
@@ -899,7 +914,7 @@ async function runPiped(app: AppContext) {
     await new Promise<void>(r => rl.on('close', r));
     app.stopping = true;
     console.log('\nShutting down...');
-    await app.framework.stop();
+    await stopFramework(app.framework);
     if (restarting) {
       await stopWebUiServer().catch((error: unknown) => {
         terminal.say(`[webui] closing the Web UI's server for the restart failed: ${error instanceof Error ? error.message : String(error)}`);

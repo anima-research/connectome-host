@@ -56,6 +56,24 @@ function diskRemedy(error: WorkspaceReadError): string {
   }
 }
 
+/** Why `name` is no home: a home is a host name as it stands in `https://<home>/`, which is where the module reaches it. Undefined where it is one. */
+export function homeNameFault(name: string): string | undefined {
+  if (name.trim() === '') return 'is empty';
+  if (/\s/.test(name)) return 'has whitespace in it';
+  if (name.includes('@')) return 'has an @ in it, which in a service or access name is what sets the service apart from its home';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) return 'is a URL, where a home is the host the module reaches at https://<home>/';
+  if (name.includes('/')) return 'has a path in it, where a home is the host the module reaches at https://<home>/';
+  let host: string;
+  try { host = new URL(`https://${name}`).host; } catch { return "isn't a host name"; }
+  if (host !== name) return `isn't a host name as it stands in https://<home>/, which reaches "${host}"`;
+  return undefined;
+}
+
+/** Why `named` is no service or access name ("<name>" or "<name>@<home>"): nothing before its @. Undefined where it is one. */
+export function serviceNameFault(named: string): string | undefined {
+  return named.lastIndexOf('@') === 0 ? 'names no service before its @' : undefined;
+}
+
 export class IdentityError extends Error {
   constructor(message: string, readonly forAgent: string) {
     super(message);
@@ -172,21 +190,34 @@ const HELD_NOTE =
  */
 function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
   const stem = keyPath.replace(/\.pem$/, '');
-  let recorded: unknown;
-  try {
-    recorded = (JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { home?: unknown } | null)?.home;
-  } catch {
-  }
+  const recorded = recordedHomeAt(stem);
   if (recorded === home) return keyPath;
   // encodeURIComponent leaves a domain as it is and gives no two homes one name.
   const own = `${stem}.${encodeURIComponent(home)}`;
-  const anothers = typeof recorded === 'string' && recorded !== '';
+  const anothers = recorded !== undefined && recorded !== '';
   if (home === defaultHome && !anothers && !existsSync(`${own}.pem`) && !existsSync(`${own}.json`)) return keyPath;
   return `${own}.pem`;
 }
 
+/** The home the record at `<stem>.json` names, where there is one it can read. */
+function recordedHomeAt(stem: string): string | undefined {
+  try {
+    const home = (JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { home?: unknown } | null)?.home;
+    return typeof home === 'string' ? home : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const listOf = (names: string[]): string =>
   names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+/** The default home a host runs with: the recipe's `home`, else `IDENTITY_HOME`
+ *  where it names one, else id.animalabs.ai. An empty `IDENTITY_HOME` is the
+ *  default, not the home `""`. */
+export function identityHome(cfg: { home?: string }, env: Record<string, string | undefined>): string {
+  return cfg.home ?? (env.IDENTITY_HOME || 'id.animalabs.ai');
+}
 
 export class IdentityModule implements Module {
   readonly name = 'identity';
@@ -196,6 +227,17 @@ export class IdentityModule implements Module {
 
   constructor(private readonly config: IdentityModuleConfig) {
     const names = [...new Set([config.home, ...(config.homes ?? [])])];
+    for (const name of names) {
+      const fault = homeNameFault(name);
+      if (fault !== undefined) {
+        throw new Error(
+          `the identity home "${name}" ${fault}; modules.identity.home and homes in the recipe, and IDENTITY_HOME, take a host name ` +
+          `such as id.animalabs.ai${recordedHomeAt(keyPathOf(config.keyPath, name, config.home).replace(/\.pem$/, '')) === name
+            ? `. The registration record beside ${keyPathOf(config.keyPath, name, config.home)} names this spelling, and a registration is held under its home's spelling: after changing the spelling, enrol again with a new invitation`
+            : ''}`,
+        );
+      }
+    }
     for (const name of names) {
       this.homes.set(name, new Home(
         name,
@@ -346,6 +388,13 @@ export class IdentityModule implements Module {
         'this host asked for access without naming a service. It\'s the host\'s to fix: ask your operator',
       );
     }
+    const fault = serviceNameFault(named);
+    if (fault !== undefined) {
+      throw new IdentityError(
+        `access to "${named}" ${fault} (an access name is "<name>" or "<name>@<home>": modules.identity.audience, or the server's access in the recipe or its agent overlay)`,
+        'this host asked for access without naming a service before the @. It\'s the host\'s to fix: ask your operator',
+      );
+    }
     const { name, home } = this.homeOf(named);
     if (!home) {
       const homes = listOf([...this.homes.keys()]);
@@ -443,6 +492,15 @@ export class IdentityModule implements Module {
   }): Promise<ToolResult> {
     const service = typeof input.service === 'string' ? input.service : '';
     const { name, home } = this.homeOf(service);
+    if (home && serviceNameFault(service) !== undefined) {
+      await home.resolveServices();
+      const lead = `Nothing was sent: "${service}" names no service before its @; a service is "<name>" or "<name>@<home>". `;
+      if (!home.directoryRead && Object.keys(home.layerServices()).length === 0) {
+        return fail(lead + `The service list of ${home.home} couldn't be read just now, so its services can't be named. Try again shortly.`);
+      }
+      const known = await this.knownServices(home);
+      return fail(lead + (known ? `The services are ${known}.` : 'No services are listed here.'));
+    }
     const baseOf = (map: Record<string, string>): string | undefined => (Object.hasOwn(map, name) ? map[name] : undefined);
     let base = home ? baseOf(await home.resolveServices()) : undefined;
     if (!base && home && service) base = baseOf(await home.resolveServices({ force: true }));
