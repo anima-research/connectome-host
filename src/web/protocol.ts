@@ -49,6 +49,9 @@ import type { AgentPhase } from '../state/agent-tree-reducer.js';
 
 export const WEB_PROTOCOL_VERSION = 4;
 
+/** The most messages one history request, and one /history result, returns. */
+export const HISTORY_PAGE_MAX = 500;
+
 /** What an observer needs to be sent the agent trees, and so what a page
  *  needs to build and show them: every scope but 'debug'. A tree's nodes
  *  carry a subagent's task, each run's phase and how it ended, failures
@@ -180,13 +183,11 @@ export interface WelcomeMessageEntry {
   text: string;
   /** Epoch-millis timestamp if available. */
   timestamp?: number;
-  /** The row is out of the conversation agent's window as an undone
-   *  turn's (agent-framework #291): an undo (which /redo can reverse until
-   *  the agent's next turn, a branch move or a restart, as agent-framework
-   *  keeps the redo in memory only) or a shed after a refusal or failed
-   *  inference (which it can't). Its next request is built without it,
-   *  and the record, which the transcript shows, keeps it. Absent
-   *  otherwise. */
+  /** An undo, a shed after a refusal or failed inference, or the retraction
+   *  of an unsent injection during a compression hold took the row out of
+   *  the conversation agent's window. /redo can reverse an undo until the
+   *  agent's next turn, a branch move or a restart. The next request omits
+   *  the row, and the transcript keeps it. Absent otherwise. */
   undone?: true;
 }
 
@@ -369,8 +370,8 @@ export interface BranchChangedMessage {
 }
 
 /** After an undo or a redo on the conversation agent's window
- *  (agent-framework #291, the `window:undone` trace), or a shed from it
- *  (`presentation:retracted`, reason `shed`), and right after each welcome:
+ *  (`window:undone`), a retraction that marks rows undone (`shed` or
+ *  `unsent-injection`), and right after each welcome:
  *  which of the transcript's rows from `fromIndex` on are out of that window
  *  as undone (`WelcomeMessageEntry.undone`), by store id. A row from there
  *  that isn't named isn't undone. This host sends `fromIndex` 0, every row
@@ -610,9 +611,10 @@ export interface CredentialStateMessage {
   expiresAt?: number;
   actions?: Array<{ id: string; label: string; hint?: string }>;
   login?: { verificationUrl: string; userCode: string };
-  /** The last operator action. Its `message`, which holds a failed action's
-   *  reason, an observer without 'ops' gets empty. */
-  lastAction?: { id: string; at: number; ok: boolean; message: string };
+  /** The last operator action. An observer without 'ops' gets its `message`,
+   *  which can quote the error that the action met, empty, and its `said`,
+   *  the host's own sentence about the outcome without that error, empty too. */
+  lastAction?: { id: string; at: number; ok: boolean; message: string; said: string };
   /** While the last write of the credential to its file failed: the alert's
    *  text, which an observer without 'ops' gets empty. */
   unsaved?: string;
@@ -1134,6 +1136,24 @@ export interface CredentialActionMessage {
   token?: string;
 }
 
+/**
+ * Lift a provider wait: a provider-wait row's Release button. `agent` and
+ * `model` are the wait's as the health snapshot recorded them, sent as they
+ * are rather than as a command line (a model may have whitespace in it).
+ * `model` omitted, or `*`, is every model's. `sessionId` is the session the
+ * snapshot was read in (its `sessionId`): the host refuses the release once
+ * another session is open, rather than lift the same-named agent's wait
+ * there. The host answers with a `command-result`; only a full-authority
+ * client may send it.
+ */
+export interface ReleaseProviderWaitMessage {
+  type: 'release-provider-wait';
+  agent: string;
+  model?: string;
+  sessionId: string;
+  corrId?: string;
+}
+
 /** Revert named settings to their recipe values (all four when omitted). */
 export interface SettingsResetMessage {
   type: 'settings-reset';
@@ -1302,6 +1322,7 @@ export type WebUiClientMessage =
   | SettingsCancelTransitionMessage
   | RequestCredentialMessage
   | CredentialActionMessage
+  | ReleaseProviderWaitMessage
   | RequestWorkspaceMountsMessage
   | RequestWorkspaceTreeMessage
   | RequestWorkspaceFileMessage
@@ -1432,6 +1453,13 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
       }
       return v.token === undefined;
     }
+    case 'release-provider-wait':
+      // The model's own test is the host's (releaseProviderWaitFor), which
+      // answers a malformed one in words rather than as an unknown frame.
+      return isNonEmptyString(v.agent)
+        && isNonEmptyString(v.sessionId)
+        && (v.model === undefined || typeof v.model === 'string')
+        && (v.corrId === undefined || typeof v.corrId === 'string');
     case 'request-workspace-mounts':
       return v.scope === undefined || typeof v.scope === 'string';
     case 'request-workspace-tree':
@@ -1444,7 +1472,7 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
       return isNonEmptyString(v.corrId)
         && Number.isInteger(v.beforeIndex) && (v.beforeIndex as number) >= 0
         && (v.limit === undefined
-          || (Number.isInteger(v.limit) && (v.limit as number) >= 1 && (v.limit as number) <= 500));
+          || (Number.isInteger(v.limit) && (v.limit as number) >= 1 && (v.limit as number) <= HISTORY_PAGE_MAX));
     default:
       return false;
   }
