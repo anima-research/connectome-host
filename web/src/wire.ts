@@ -20,6 +20,11 @@ export interface WireClient {
   status: Accessor<ConnectionStatus>;
   observerState: Accessor<ObserverAuthState>;
   observer: Accessor<ObserverInfo | null>;
+  /** True once the host has welcomed this connection without an observer
+   *  grant: a full-authority client, whose operator frames the host takes.
+   *  False until then (a page that just loaded, a reconnect, an observer
+   *  sign-in under way), as an observer and while disconnected. */
+  fullAuthority: Accessor<boolean>;
   lastMessage: Accessor<WebUiServerMessage | null>;
   onMessage(handler: (msg: WebUiServerMessage) => void): () => void;
   send(msg: WebUiClientMessage): void;
@@ -41,6 +46,7 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
   const [lastMessage, setLastMessage] = createSignal<WebUiServerMessage | null>(null);
   const [observerState, setObserverState] = createSignal<ObserverAuthState>('none');
   const [observer, setObserver] = createSignal<ObserverInfo | null>(null);
+  const [fullAuthority, setFullAuthority] = createSignal(false);
   const handlers = new Set<(m: WebUiServerMessage) => void>();
 
   let socket: WebSocket | null = null;
@@ -67,6 +73,7 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
     setStatus(socket ? 'reconnecting' : 'connecting');
     socket = new WebSocket(url);
     ackedThisSocket = false;
+    setFullAuthority(false);
 
     socket.addEventListener('open', () => {
       delay = initialDelay;
@@ -89,11 +96,13 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
         // reacts to the state inside that change, and that may read /healthz
         // at once.
         document.cookie = `fkm_obs=${parsed.sessionToken}; path=/; SameSite=Lax; max-age=${12 * 3600}`;
+        setFullAuthority(false);
         setObserverState('observer');
         setObserver({ label: parsed.label, scopes: parsed.scopes });
       } else if (parsed.type === 'welcome' && !ackedThisSocket) {
         setObserverState('none');
         setObserver(null);
+        setFullAuthority(true);
       }
       setLastMessage(parsed);
       for (const h of handlers) {
@@ -103,6 +112,7 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
 
     socket.addEventListener('close', (ev) => {
       socket = null;
+      setFullAuthority(false);
       if (stopped) {
         setStatus('closed');
         return;
@@ -129,6 +139,7 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
     status,
     observerState,
     observer,
+    fullAuthority,
     lastMessage,
     onMessage(handler) {
       handlers.add(handler);
@@ -143,6 +154,7 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
     },
     close() {
       stopped = true;
+      setFullAuthority(false);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       socket?.close();
       setStatus('closed');

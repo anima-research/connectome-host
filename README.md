@@ -814,6 +814,10 @@ unknown-key warning, like those at the other levels.
 
 **Keeping one agent alive**
 
+- **Service home** (`modules.notices.home`, opt-in) — host-only Zulip status
+  and incident notices without a model turn. Fixed operator-attested binding,
+  bounded private journal and no retry of ambiguous delivery; see
+  [trust limits and later-pilot preconditions](docs/agent-service-home.md).
 - **Autobiographical memory** — context-manager folds older history into
   memories the agent writes in its own voice by default (see
   [compression instructions](docs/compression-instructions.md)). The memories
@@ -888,10 +892,12 @@ unknown-key warning, like those at the other levels.
 - **Identity** (opt-in, `modules.identity`) — the agent's own key-based
   identity, used to obtain access to services without credentials entering
   its context. `home` names its home node (`id.animalabs.ai` unless set) and
-  `homes` lists further ones, each with a key and a registration of its
-  own. An MCPL server's `access` and a service's name are of `home` unless
-  they name another home, as `"<name>@<home>"`: what follows the last `@`
-  is the home, so a name can hold an `@` only to say that
+  `homes` lists further ones, each with a key and a registration of its own.
+  A home is a host name as it stands in `https://<home>/`: no scheme, path
+  or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and a
+  service's name are of `home` unless they name another home, as
+  `"<name>@<home>"`: what follows the last `@` is the home, so a name can
+  hold an `@` only to say that
 - **Conversations** (top-level `conversations` — **deprecated, not
   recommended**) — per-channel conversation forks spawned from a dormant trunk
   agent. Being retired
@@ -1144,7 +1150,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `AGENT_TIMEZONE` | process timezone | Agent-facing clock when the recipe sets no `agent.timezone` |
 | `SLEEP_PRIVILEGED_FILE` | `./sleep-privileged.json` | Who may wake the agent during `sleep` |
 | `OBSERVERS_FILE` | `$DATA_DIR/observers.json` | Web UI observer grants |
-| `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity`: the key file and `home`. The registration's record is beside the key (`identity-key.json`) and names its home. That pair stays that home's whichever home the recipe makes the default; every other home's key and record are beside it, named for the home (`identity-key.<home>.pem`, `.json`) |
+| `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity`: the key file and `home`, a host name as it stands in `https://<home>/`. The registration's record is beside the key (`identity-key.json`) and names its home. That pair stays that home's whichever home the recipe makes the default; every other home's key and record are beside it, named for the home (`identity-key.<home>.pem`, `.json`) |
 | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
 | `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |
 | `LLM_CALLS_FULL_PAYLOADS` | off | `1`/`true`: keep the full request on every llm-calls log entry (large; a line over 16 MiB drops it) |
@@ -1232,7 +1238,15 @@ locally running host.
 ## Slash commands
 
 The same commands work in the TUI, readline mode, the web UI and over the
-headless socket.
+headless socket, except `/release-provider-wait`: of the host's own
+surfaces, only its console (TUI, readline, piped) and a full Web UI client
+can give it, and a headless socket's client, a fleet parent and an observer
+are refused. agent-framework's own ways in stay open as agent-framework
+sets them: its API's `host.releaseProviderWait` (behind its `adminToken`
+when one is configured), and the `release-provider-wait` host command of any
+MCPL server the recipe gives `allowHostCommands: true` (as a Discord server
+with admins gets). Those call the framework's release directly, without the
+host's session-switch and release-switch refusals.
 
 | Command | Effect |
 |---------|--------|
@@ -1266,6 +1280,7 @@ headless socket.
 | `/auth [status\|refresh\|login\|recheck\|token <tok>]` | Subscription credential state and operator actions (see docs/subscription-transport.md) |
 | `/session [list\|new\|switch\|rename\|delete]` | Session management; `delete` requires `--confirm` |
 | `/fleet [list\|status\|view\|peek\|stop\|restart]` | Fleet children (see [`docs/fleet-protocol.md`](docs/fleet-protocol.md)) |
+| `/release-provider-wait [agent] [model\|*]` | Lift a provider's stated retry-after wait (agent-framework records one for any provider error that states a retry-after: a usage limit, or an ordinary 429/529) as an operator override, and list what was lifted. No agent: the host's agent; no model, or `*`: every model's (a lone `*` is every model of the host's agent). Host console and full Web UI client only (the Web UI's alert row has a Release button) |
 | `/update [check\|install\|restart [wait\|now\|resume\|<version>]\|back [(keep\|restore) [<version>]]]` | Whether a newer release is out and what it costs (`check`, or `/update` alone); on an install set up to update itself, install it, restart onto it, or go back. A version, as the Web UI sends it, makes Restart or Go back refuse unless that's still the release it would act on ("Updating an install" in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md)) |
 
 The commands that move the head (`/checkout`, `/restore`, `/branchto`) and
@@ -1305,11 +1320,14 @@ the window again.
 While a session switch is under way, these are refused, each saying
 nothing changed: `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`,
 `/nudge`, `/puppet`, `/session new`, `/session switch`, `/session rename`,
-`/session delete`, `/fleet stop` and `/fleet restart`, and `/checkpoint`, `/restore` and `/budget` given a name or
+`/session delete`, `/fleet stop` and `/fleet restart`, `/release-provider-wait`, and `/checkpoint`, `/restore` and `/budget` given a name or
 a value. The forms of those three that only list or show answer as they do
 without a switch. The same goes for the fleet view's stop and restart keys,
 and for the Web UI's rollback, suppress, fleet stop and restart, host
-quiesce and resume, and pin and settings changes. A pin or settings change
+quiesce and resume, provider-wait Release, and pin and settings changes.
+`/release-provider-wait` and the Web UI's Release are also refused while the
+host is quiesced for a release switch, since that switch's stop can cut a
+release off. A pin or settings change
 made for a fleet child is passed on to it. The child refuses it while
 its own session is switching, and while it is quiesced for a release
 switch. Once the switch has stopped the old
