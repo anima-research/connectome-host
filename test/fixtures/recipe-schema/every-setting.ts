@@ -150,6 +150,7 @@ export const everySetting = {
   },
   extensions: { ext: { kind: 'module', path: '/abs/ext.js', config: {}, source: {}, sourceMeta: {} } },
   sessionNaming: { examples: ['x'] },
+  auxiliaryModel: 'claude-haiku-4-5-20251001',
   codeExecution: {
     enabled: true, yieldMs: 1, maxYieldMs: 1, scriptLifetimeMs: 1, maxRunningScripts: 1, maxScriptChildren: 1,
     toolCallTimeoutMs: 1, wakeMinIntervalMs: 1, maxWakesPerScript: 1, memoryMaxBytes: 1,

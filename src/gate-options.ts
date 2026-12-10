@@ -5,7 +5,8 @@
  * recipe value gives the host's starting rules (`policies`, `default`) and,
  * under `judge`, the reply judge that `judge` wake rules ask
  * (agent-framework's `GateOptions.judge`), which is passed on as written,
- * save a default model where the provider needs one (below): validateRecipe
+ * save a default model, and an `effort` of `none`, where the provider or the
+ * model needs them (below): validateRecipe
  * has checked it, and the starting rules are passed without it, so
  * gate.json's reader doesn't see a field it doesn't read.
  */
@@ -31,8 +32,8 @@ export function gateOptionsFor(
   const { judge, ...rules } = typeof wake === 'object' && wake !== null ? wake : {};
   // The reply judge and the suppression review default to Claude Haiku 5.5
   // and a low effort in agent-framework, sent as Anthropic's `output_config`.
-  // Where the recipe's provider doesn't serve that id, each gets the host's
-  // auxiliary model unless the recipe names its own, and, where the route
+  // Where the recipe's provider doesn't serve that id, or the recipe sets
+  // `auxiliaryModel`, each gets that model unless the judge names its own, and, where the route
   // doesn't take `output_config` or the model takes no effort, `effort:
   // 'none'` (which sends none) unless the recipe set one; a judge the recipe turned off stays off. (#650 R2-1)
   const steerJudge = steering !== undefined && judge?.enabled !== false;

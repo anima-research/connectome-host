@@ -1488,8 +1488,9 @@ const wakeShape = {
    * on this host's provider, 90,000 input tokens, low effort, a 20 s timeout,
    * and a wake when the judge fails. Where the provider doesn't serve Claude
    * ids, or the recipe sets `auxiliaryModel`, a left-out `model` is the
-   * host's auxiliary model (README, "auxiliaryModel"), and off `anthropic`
-   * and `bedrock` a left-out `effort` is `none`.
+   * host's auxiliary model (README, "auxiliaryModel"), and a left-out
+   * `effort` is `none` off `anthropic` and `bedrock`, or where the model
+   * named takes no effort (Haiku 4.5, Sonnet 4.5).
    */
   judge: replyJudge.optional(),
 };
