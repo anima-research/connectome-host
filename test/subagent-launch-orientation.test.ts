@@ -1114,7 +1114,7 @@ describe('a queued launch', () => {
       expect(run.allText).not.toContain('POST_CALL_ARRIVAL');
       const start = startSection(run.launchAsStored);
       expect(start).toContain(CUT_AT_EXCHANGE);
-      expect(start).toContain("- Context budget: 100,000 tokens (the parent's at the call: 220,000 tokens).");
+      expect(start).toContain("- Context budget: 220,000 tokens (the parent's at the call: 220,000 tokens).");
       expect(run.surface).toContain('gauge--t1');
       expect(start).toContain(`- Tools: ${run.surface.length} available to this stream, the same set the parent stream has now.`);
     } finally {
