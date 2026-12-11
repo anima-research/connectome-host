@@ -678,8 +678,8 @@ describe('FleetModule lifecycle', () => {
     const clock = controlRestarts(fleet);
     expect((await internal(fleet).handleLaunch({ ...input, autoRestart: true }, { viaAutoStart: true })).success).toBe(true);
     const child = fleet.getChildren().get('leaf')!;
-    // Three restarts within a minute, half an hour of uptime ago: the most a history can hold, since the
-    // module prunes before it counts, so anything older than 60 s is already gone.
+    // Three restarts within a minute, half an hour of uptime ago: a history the module can hold, since it
+    // prunes before it counts, so the attempts it keeps are within 60 s of the latest one.
     child.restartAttempts.push(mono - 30 * 60_000 - 40_000, mono - 30 * 60_000 - 20_000, mono - 30 * 60_000);
     // The wall clock then steps back two hours; the monotonic clock doesn't move.
     const realNow = Date.now;
