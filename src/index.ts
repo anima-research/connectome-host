@@ -89,7 +89,7 @@ import { openReadlineTerminal, type ReadlineTerminal, type ShownPrompt } from '.
 import { opsAlertLine, opsAlertOf, type OpsAlertEntry } from './state/ops-alerts.js';
 import { TURN_SETTLED_TRACES } from './state/turn-trace.js';
 import { readHostVersions, setCallLogPath, type HostVersions } from './bug-report.js';
-import { SessionManager, noStoreRefusal } from './session-manager.js';
+import { SessionManager, noStoreRefusal, SessionsIndexUnreadable } from './session-manager.js';
 import { startFramework } from './start-framework.js';
 import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
 import { stopFramework } from './stop-framework.js';
@@ -1420,7 +1420,7 @@ async function main() {
 
 main().catch(async (err) => {
   earlyTerminal?.end();
-  if (err instanceof StartRefusal) console.error(err.message);
+  if (err instanceof StartRefusal || err instanceof SessionsIndexUnreadable) console.error(err.message);
   else console.error('Fatal error:', err);
   // Headless, headless.log may still hold lines written just before the
   // failure, such as the server's error; exiting at once would drop them.
