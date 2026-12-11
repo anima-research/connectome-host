@@ -2329,7 +2329,7 @@ export class SubagentModule implements Module {
       kind: launch.kind,
       model: launch.model,
       systemPrompt: launch.systemPrompt,
-      maxTokens: heldToOutput(launch.maxTokens, launch.model, this.config.provider),
+      maxTokens: launch.maxTokens,
       maxStreamTokens: launch.maxStreamTokens,
       ...(launch.proseRouting !== undefined ? { proseRouting: launch.proseRouting } : {}),
       allowedTools: launch.tools.allowed === 'all' ? 'all' : [...launch.tools.allowed],
