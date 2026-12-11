@@ -13,6 +13,7 @@ import type {
 import type { Agent, AgentFramework, AgentRecord } from '@animalabs/agent-framework';
 import { AgentStoppedError, KnowledgeStrategy, formatZonedDateTime, resolveTimeZone, storeOwnRow, storedInjectionMarkOf, taskForkSpec, workerSpec } from '@animalabs/agent-framework';
 import { compiledWithoutStoredInjections } from '../stored-injection.js';
+import { getDefaultModelLimits } from '../model-limits.js';
 import { isToolResultContent, isToolUseContent } from '@animalabs/membrane';
 import type { ContentBlock } from '@animalabs/membrane';
 import { emptyUsage, foldUsageSample, type UsageCounts, type UsageSample } from '../state/stream-usage.js';
@@ -409,6 +410,17 @@ export function undeliveredLaunchParts(
   return cut;
 }
 const FALLBACK_SUBAGENT_MODEL = 'claude-haiku-4-5-20251001';
+
+/** A reply size held to `model`'s maximum output where the host knows it on
+ *  Anthropic's API, wherever the size came from: the call, the module's
+ *  default, the caller, or a stored record. A larger value can never work
+ *  there, so nothing is lost, and a caller's 100k on Opus doesn't refuse
+ *  every reply of a child on Sonnet. */
+export function heldToOutput(maxTokens: number, model: string, provider: string | undefined): number {
+  if (provider !== undefined && provider !== 'anthropic') return maxTokens;
+  const limit = getDefaultModelLimits(model)?.maxOutputTokens;
+  return limit !== undefined && maxTokens > limit ? limit : maxTokens;
+}
 const NO_PARENT_SYSTEM_PROMPT = 'You are a research assistant.';
 
 type ProseRouting = 'locus' | 'explicit' | 'hybrid' | 'disabled' | 'locked';
@@ -1286,7 +1298,7 @@ export class SubagentModule implements Module {
             systemPrompt: { type: 'string', description: 'System prompt for the subagent' },
             task: { type: 'string', description: 'The task for the subagent to perform' },
             model: { type: 'string', description: 'Model override (optional)' },
-            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens.' },
+            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens. A value over the model\'s maximum output, given or defaulted, is held to it where the host knows that maximum (Anthropic\'s API).' },
             tools: {
               type: 'array',
               items: { type: 'string' },
@@ -1312,7 +1324,7 @@ export class SubagentModule implements Module {
             task: { type: 'string', description: 'The intention this fork stream should pursue' },
             systemPrompt: { type: 'string', description: 'Override system prompt (optional, defaults to parent)' },
             model: { type: 'string', description: 'Model override (optional)' },
-            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens.' },
+            maxTokens: { type: 'number', description: 'Max output tokens per inference (optional). Defaults to the recipe-level subagent default, else the parent agent\'s maxTokens. A value over the model\'s maximum output, given or defaulted, is held to it where the host knows that maximum (Anthropic\'s API).' },
             sync: { type: 'boolean', description: 'If true, block until fork completes (default: false)' },
             timeoutMs: { type: 'number', description: `Milliseconds. A sync task still running then moves to the background and delivers its result as a message when it ends (default ${this.maxExecutionMs}). An async task is stopped once it has run that long, counted from when it starts after any wait for a concurrency slot, retries included; async tasks have no limit by default, so set one only for a hard deadline.` },
           },
@@ -2135,8 +2147,11 @@ export class SubagentModule implements Module {
     };
   }
 
-  private resolveMaxTokens(callMaxTokens: number | undefined, parentAgentName?: string): number {
-    if (callMaxTokens !== undefined) return callMaxTokens;
+  private resolveMaxTokens(callMaxTokens: number | undefined, model: string, parentAgentName?: string): number {
+    return heldToOutput(callMaxTokens ?? this.inheritedMaxTokens(parentAgentName), model, this.config.provider);
+  }
+
+  private inheritedMaxTokens(parentAgentName?: string): number {
     if (this.config.defaultMaxTokens !== undefined) return this.config.defaultMaxTokens;
     const parentName = parentAgentName ?? this.config.parentAgentName;
     if (parentName) {
@@ -2270,7 +2285,7 @@ export class SubagentModule implements Module {
       model,
       systemPrompt: given,
       systemPromptSource,
-      maxTokens: this.resolveMaxTokens(input.maxTokens, callerAgentName),
+      maxTokens: this.resolveMaxTokens(input.maxTokens, model, callerAgentName),
       maxStreamTokens: SUBAGENT_STREAM_TOKENS,
       strategy: { ...SUBAGENT_STRATEGY, compressionModel: model },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
@@ -3135,7 +3150,9 @@ export class SubagentModule implements Module {
     return {
       model: launch.model,
       systemPrompt: systemPromptFor(launch.systemPrompt),
-      maxTokens: launch.maxTokens,
+      // A stored size over the model's output never worked, however it was chosen (a record an earlier release wrote included): held as a launch's is.
+      // The record's metadata and the child's orientation keep the figure as stored ("Output limit: 100,000 tokens" for such a record); only the request is held.
+      maxTokens: heldToOutput(launch.maxTokens, launch.model, this.config.provider),
       maxStreamTokens: launch.maxStreamTokens,
       // A stored launch never runs locked: a subagent has no lock of its own.
       ...(launch.proseRouting !== undefined ? { proseRouting: subagentProseRouting(launch.proseRouting) } : {}),
@@ -3182,7 +3199,8 @@ export class SubagentModule implements Module {
       let created: Awaited<ReturnType<AgentFramework['resumeAgent']>>;
       try {
         // A resume runs as it was launched, which its orientation in the
-        // context it resumes from describes (agentConfig never runs locked).
+        // context it resumes from describes, but for a stored reply size over
+        // the model's output, which agentConfig holds (it never runs locked).
         resuming = framework.resumeAgent(record.name, this.agentConfig(launch, record.name));
         created = await Promise.race([resuming, cancel.promise]);
       } catch (err) {

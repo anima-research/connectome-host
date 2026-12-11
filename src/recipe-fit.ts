@@ -283,6 +283,28 @@ function thinkingOf(recipe: Recipe): number | undefined {
   return recipe.agent.thinking?.enabled === true ? recipe.agent.thinking.budgetTokens : undefined;
 }
 
+/** What the start says, once, of a modules.subagents.defaultMaxTokens over
+ *  the subagents' default model's maximum output: a subagent launched on that
+ *  model with no maxTokens of its own gets the maximum, not the setting
+ *  (heldToOutput, per launch). The default model is
+ *  modules.subagents.defaultModel, else the agent's, as subagentModuleConfig
+ *  resolves it. Undefined where the setting fits, is unset, or the host
+ *  doesn't know the model's output. Not a refusal: no launch sends the
+ *  setting as written, so the host runs. */
+export function subagentHoldLine(recipe: Recipe, agentModel: string): string | undefined {
+  const raw = recipe.modules?.subagents;
+  const subagents = typeof raw === 'object' && raw !== null ? raw : {};
+  if (typeof subagents.defaultMaxTokens !== 'number') return undefined;
+  const own = typeof subagents.defaultModel === 'string' && subagents.defaultModel !== '';
+  const model = own ? subagents.defaultModel as string : agentModel;
+  const window = modelWindow(recipe, model);
+  if (!window || !(subagents.defaultMaxTokens > window.maxOutputTokens)) return undefined;
+  return `[fit] Recipe modules.subagents.defaultMaxTokens (${n(subagents.defaultMaxTokens)}) is over ${model}'s maximum output of ` +
+    `${n(window.maxOutputTokens)} tokens (${own ? 'modules.subagents.defaultModel' : "the agent's model, which subagents run on with no modules.subagents.defaultModel"}): ` +
+    `a subagent launched on it with no maxTokens of its own gets ${n(window.maxOutputTokens)}. ` +
+    `Set modules.subagents.defaultMaxTokens at or below ${n(window.maxOutputTokens)} to say so in the recipe, unless it is set that high for calls that name a model with a larger output.`;
+}
+
 export function recipeFit(recipe: Recipe, model: string): RecipeFit {
   const notChecked = (reason: string): RecipeFit => ({
     checked: false,
