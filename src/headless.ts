@@ -353,7 +353,8 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   log(`headless start pid=${process.pid} dataDir=${dataDir} socket=${socketPath}`);
   if (atStart === 'moved') log(`headless.log was over ${HEADLESS_LOG_MAX_BYTES} bytes and was moved to headless.log.1`);
   else if (atStart instanceof Error) log(`headless.log is over ${HEADLESS_LOG_MAX_BYTES} bytes and couldn't be moved to headless.log.1: ${atStart.message}`);
-  for (const warning of takeRecipeWarnings()) log(`warning: ${warning}`);
+  const recipeWarnings = takeRecipeWarnings();
+  for (const warning of recipeWarnings) log(`warning: ${warning}`);
 
   // Bun's console writes to the descriptors itself (above), so what the host
   // and agent-framework say through console.error and console.warn never
@@ -368,7 +369,11 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // back as they were, so `print` here is what they were before the capture.
   // Once the log has ended, the print alone: writeLog would print it again.
   const boot = takeBootConsole();
-  for (const line of boot.lines) writeLogPrinted(`${line}\n`);
+  // A recipe warning is said through console.warn and noted for this log both
+  // (framework-agent-config.ts): written above as `warning: …`, its console
+  // line is not written a second time.
+  const noted = new Set(recipeWarnings);
+  for (const line of boot.lines) if (!noted.has(line)) writeLogPrinted(`${line}\n`);
   if (boot.dropped > 0) log(`${boot.dropped} more console lines were said while the host booted than the ${boot.lines.length} kept above`);
   for (const level of ['error', 'warn'] as const) {
     const print = console[level];
