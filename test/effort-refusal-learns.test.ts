@@ -115,6 +115,17 @@ describe('an effort refusal teaches the adapter', () => {
     expect((await caller.stream('claude-newfamily-7', { output_config: { effort: 'low' } })).content).toEqual([{ type: 'text', text: 'ok' }]);
     expect(caller.bodies.map(effortOf)).toEqual(['low', undefined]);
     expect(caller.bodies[1]!.output_config).toBeUndefined();
+    // Learned once, a caller's effort is dropped before sending, not refused on every request (R3-1); said once.
+    expect((await caller.stream('claude-newfamily-7', { output_config: { effort: 'low' } })).content).toEqual([{ type: 'text', text: 'ok' }]);
+    expect(caller.bodies.map(effortOf)).toEqual(['low', undefined, undefined]);
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes('does not accept effort=low'))).toHaveLength(1);
+    // The closed set's refusers are dropped the same way; a non-Claude id's caller effort is the caller's call, so it goes out and is learned.
+    const known = wire(() => ({ enabled: false, budgetTokens: 0 }), refusesEffort);
+    await known.stream('claude-opus-4-6', { output_config: { effort: 'xhigh' } });
+    expect(known.bodies.map(effortOf)).toEqual([undefined]);
+    const other = wire(() => ({ enabled: false, budgetTokens: 0 }), refusesEffort);
+    await other.stream('gpt-mini-9', { output_config: { effort: 'low' } });
+    expect(other.bodies.map(effortOf)).toEqual(['low', undefined]);
     expect(withoutEffort({ extra: { output_config: { effort: 'low', format: { type: 'text' } }, other: 1 } }).extra).toEqual({ output_config: { format: { type: 'text' } }, other: 1 });
     expect(withoutEffort({ extra: { output_config: { effort: 'low' } } }).extra).toBeUndefined();
     expect(withoutEffort({ messages: [] }).extra).toBeUndefined();

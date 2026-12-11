@@ -733,17 +733,19 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
   }
 
   private withEffort(request: ProviderRequest): ProviderRequest {
+    // A caller's own effort on a Claude id known to refuse it (learned, or the closed set) is dropped before
+    // sending, not paid for with a 400 on every request; stream()'s retry learns it the first time. A non-Claude
+    // id's caller effort is the caller's call.
+    const own = (request.extra as { output_config?: { effort?: unknown } } | undefined)?.output_config?.effort;
+    if (typeof own === 'string' && (EFFORT_LEVELS as readonly string[]).includes(own)
+      && /(^|[/.:])claude-/.test(effortModelKey(request.model)) && knownToRefuseEffort(request.model, own as EffortLevel)) {
+      this.sayNotSent(request.model, own as EffortLevel);
+      request = withoutEffort(request);
+    }
     const effort = this.getReasoning?.()?.effort;
     if (!effort || effort === 'default') return request;
     if (!modelAcceptsEffort(request.model, effort)) {
-      const key = `${request.model}:${effort}`;
-      if (!this.warnedEffort.has(key)) {
-        this.warnedEffort.add(key);
-        console.error(
-          `[reasoning-effort] ${request.model} does not accept effort=${effort} — not sent ` +
-            `(reasoning_effort stays set; the model default applies).`,
-        );
-      }
+      this.sayNotSent(request.model, effort);
       return request;
     }
     const existing = (request.extra as { output_config?: Record<string, unknown> } | undefined)?.output_config;
@@ -754,6 +756,17 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
         output_config: { ...existing, effort },
       },
     };
+  }
+
+  // Once per model and level, the model as the refusal rule keys it, so two spellings of one id say it once.
+  private sayNotSent(model: string, effort: EffortLevel): void {
+    const key = `${effortModelKey(model)}:${effort}`;
+    if (this.warnedEffort.has(key)) return;
+    this.warnedEffort.add(key);
+    console.error(
+      `[reasoning-effort] ${model} does not accept effort=${effort} — not sent ` +
+        `(reasoning_effort stays set; the model default applies).`,
+    );
   }
 
   private readonly warnedEffort = new Set<string>();
@@ -1141,10 +1154,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
           onChunk: (chunk) => { delivered = true; callbacks.onChunk(chunk); },
           ...(callbacks.onContentBlock ? { onContentBlock: (i: number, b: unknown) => { delivered = true; callbacks.onContentBlock!(i, b); } } : {}),
           ...(callbacks.onThinkingSignature ? { onThinkingSignature: (i: number, s: string) => { delivered = true; callbacks.onThinkingSignature!(i, s); } } : {}),
-          // membrane 0.10's tool-input deltas, after onContentBlock in its own streams; named loosely so the lockfile's membrane needn't know them.
-          ...(typeof (callbacks as unknown as Record<string, unknown>).onToolInputDelta === 'function'
-            ? { onToolInputDelta: (i: number, s: string) => { delivered = true; ((callbacks as unknown as Record<string, unknown>).onToolInputDelta as (i: number, s: string) => void)(i, s); } }
-            : {}),
+          ...(callbacks.onToolInputDelta ? { onToolInputDelta: (i: number, s: string) => { delivered = true; callbacks.onToolInputDelta!(i, s); } } : {}),
         }
       : callbacks;
     let response: ProviderResponse;
