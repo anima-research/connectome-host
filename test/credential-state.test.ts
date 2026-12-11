@@ -705,14 +705,17 @@ describe('CredentialMonitor — account refusals', () => {
       monitor.observeError(typed(LIMIT));
       const s = monitor.snapshot();
       expect(s.kind).toBe('account-refused');
-      expect(s.message).toBe(`anthropic refuses the account: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z — not the credential (${LIMIT})`);
+      // The return time rides in `until` alone; /auth and the notices print it on their own line.
+      expect(s.message).toBe(`anthropic refuses the account: its API usage limit is reached — not the credential (${LIMIT})`);
       expect(s.until).toBe(Date.UTC(2026, 11, 9));
-      // No refresh offered, and the snapshot agrees with the alert: another credential of the same account is refused the same way.
-      expect(s.rotatable).toBe(false);
+      expect(s.reason).toBe('usage-limit');
+      // No refresh offered: another credential of the same account is refused the same way. `rotatable` stays the
+      // source's capability (this one can refresh), and the snapshot agrees with the alert.
+      expect(s.rotatable).toBe(true);
       expect(s.actions.map((a) => a.id)).toEqual(['recheck', 'set-token']);
       expect(s.actions[0]!.hint).toContain('raise it');
       expect(alerts.map((a) => a.kind)).toEqual(['account-refused']);
-      expect(alerts[0]!.data.rotatable).toBe(false);
+      expect(alerts[0]!.data.rotatable).toBe(true);
       expect(alerts[0]!.message).not.toContain('rejected the credential');
       expect(alerts[0]!.data.until).toBe(Date.UTC(2026, 11, 9));
       monitor.observeSuccess();
@@ -733,7 +736,45 @@ describe('CredentialMonitor — account refusals', () => {
       off.monitor.observeError(typed('This organization has been disabled.'));
       expect(off.monitor.snapshot().message).toBe('anthropic refuses the account: the organization is disabled — not the credential (This organization has been disabled.)');
       expect(off.monitor.snapshot().actions[0]!.hint).toContain('organization');
+      expect(low.monitor.snapshot().reason).toBe('low-balance');
+      expect(off.monitor.snapshot().reason).toBe('org-disabled');
     } finally { low.monitor.dispose(); off.monitor.dispose(); }
+  });
+
+  test('a source that can refresh keeps rotatable true while refused, and still gets no refresh action', () => {
+    const { monitor, alerts } = harness({ source: { canRefresh: () => true, refresh: async () => {} } });
+    try {
+      monitor.observeError(typed(LIMIT));
+      expect(monitor.snapshot().rotatable).toBe(true);
+      expect(alerts[0]!.data.rotatable).toBe(true);
+      expect(monitor.snapshot().actions.map((a) => a.id)).toEqual(['recheck']);
+    } finally { monitor.dispose(); }
+  });
+
+  test('at the time the provider named, the state settles on its own and the channels hear the clear', async () => {
+    const until = Date.UTC(2026, 11, 9);
+    const { monitor, alerts } = harness({ now: () => until - 50 });
+    try {
+      monitor.observeError(typed(LIMIT));
+      expect(monitor.snapshot().kind).toBe('account-refused');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(monitor.snapshot().kind).toBe('ok');
+      expect(alerts.map((a) => a.kind)).toEqual(['account-refused', 'account-refused-clear']);
+    } finally { monitor.dispose(); }
+  });
+
+  test('a refusal without a time arms no timer; dispose drops an armed one', async () => {
+    const until = Date.UTC(2026, 11, 9);
+    const a = harness({ now: () => until - 50 });
+    const b = harness({ now: () => 0 });
+    a.monitor.observeError(typed(LIMIT));
+    a.monitor.dispose();
+    b.monitor.observeError(typed('Your credit balance is too low to access the Anthropic API.'));
+    try {
+      await new Promise((r) => setTimeout(r, 200));
+      expect(a.alerts.map((x) => x.kind)).toEqual(['account-refused']);
+      expect(b.monitor.snapshot().kind).toBe('account-refused');
+    } finally { b.monitor.dispose(); }
   });
 
   test('a credential the provider rejects is still auth-rejected, with rotation offered', () => {
@@ -761,6 +802,21 @@ describe('CredentialMonitor — account refusals', () => {
         monitor.observeSuccess();
         expect(monitor.snapshot().kind).toBe('ok');
         expect(alerts).toEqual(['account-refused', 'account-refused-clear']);
+      } finally { monitor.dispose(); }
+    }
+  });
+
+  test('a pasted token is another credential: the usage endpoint judges it, a 2xx clears the refusal and a 401 is its own verdict', async () => {
+    for (const [status, kind] of [[200, 'ok'], [401, 'auth-rejected']] as const) {
+      const alerts: string[] = [];
+      const source = new AnthropicOAuthCredentials({ token: 'sk-ant-oat01-x', baseURL: 'http://example.invalid', fetchImpl: async () => new Response('{}', { status }) });
+      const monitor = new CredentialMonitor({ source, quotaMeter: null, modelFor: () => 'claude-fable-5-1', alert: (k) => alerts.push(k) });
+      try {
+        monitor.observeError(typed(LIMIT));
+        const after = await monitor.runAction('set-token', { token: 'sk-ant-oat01-y' });
+        expect(after.kind).toBe(kind);
+        // Either way the old account's episode closes: the credential changed, and the verdict that follows is the new one's.
+        expect(alerts).toEqual(kind === 'ok' ? ['account-refused', 'account-refused-clear'] : ['account-refused', 'account-refused-clear', 'auth-rejected']);
       } finally { monitor.dispose(); }
     }
   });

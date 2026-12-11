@@ -776,6 +776,7 @@ export const CREDENTIAL_STRINGS = {
   kind: true,
   provider: true,
   windows: true,
+  reason: true,
   actions: true,
   login: true,
   lastAction: { id: true },

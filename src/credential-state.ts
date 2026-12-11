@@ -34,6 +34,8 @@ export interface CredentialState {
   until?: number;
   /** Spent window labels (`weekly`, `5h`, …) for `quota-spent`. */
   windows?: string[];
+  /** Why the provider refuses the account (`account-refused`): host vocabulary, not the provider's text. */
+  reason?: AccountRefusalReason;
   /** The source can rotate the credential without operator input, which it
    *  can't while a login is pending. */
   rotatable: boolean;
@@ -147,6 +149,8 @@ export class CredentialMonitor {
   private meterVerdict: PendingState | null = null;
   private unsubMeter: (() => void) | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Fires at the time a refused account's provider named, and settles optimistically (R2-2). */
+  private untilTimer: ReturnType<typeof setTimeout> | null = null;
   private actionChain: Promise<void> = Promise.resolve();
   private actionsRunning = 0;
   private loginInFlight = false;
@@ -187,7 +191,7 @@ export class CredentialMonitor {
     const expiresAt = this.expiry();
     return {
       ...state,
-      ...(state.kind === 'auth-login-required' || state.kind === 'account-refused' ? {} : { rotatable: this.source.canRefresh() }),
+      ...(state.kind === 'auth-login-required' ? {} : { rotatable: this.source.canRefresh() }),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
     };
   }
@@ -204,19 +208,29 @@ export class CredentialMonitor {
     return (this.state.kind.startsWith('auth-') && this.state.kind !== 'auth-expiring') || this.state.kind === 'account-refused';
   }
 
-  // The provider's answer blocks every call until a success or a probe says otherwise.
-  private blocked(): boolean {
-    return this.state.kind.startsWith('auth-') || this.state.kind === 'account-refused';
+  private armUntilTimer(until: number | undefined): void {
+    if (this.untilTimer) clearTimeout(this.untilTimer);
+    this.untilTimer = null;
+    if (this.disposed || until === undefined) return;
+    // At the time the provider named, the state settles optimistically, as a re-check can't see the account:
+    // channels hear "can respond again" then, and if the provider was wrong the next call raises it again.
+    this.untilTimer = setTimeout(() => {
+      this.untilTimer = null;
+      if (this.state.kind === 'account-refused') this.settleAfterAuth();
+    }, Math.max(0, until - this.now()));
+    this.untilTimer.unref?.();
   }
 
   private accountRefused(refusal: AccountRefusal, detail: string): PendingState {
-    const reason = refusal.reason === 'usage-limit'
-      ? 'its API usage limit is reached' + (refusal.until !== undefined ? `; access returns ${new Date(refusal.until).toISOString()}` : '')
+    const reason = refusal.reason === 'usage-limit' ? 'its API usage limit is reached'
       : refusal.reason === 'low-balance' ? 'its credit balance is too low' : 'the organization is disabled';
     return {
       kind: 'account-refused',
+      // The return time rides in `until`, shown by /auth and the notices on their own line, not here twice.
       message: `${this.source.provider} refuses the account: ${reason} — not the credential (${trim(detail)})`,
-      rotatable: false,
+      // The source's capability, as for every other state; that no refresh is offered here is said by `actions`.
+      rotatable: this.source.canRefresh(),
+      reason: refusal.reason,
       ...(refusal.until !== undefined ? { until: refusal.until } : {}),
       actions: [
         { id: 'recheck', label: 'Re-check', hint: ACCOUNT_HINTS[refusal.reason] },
@@ -242,6 +256,8 @@ export class CredentialMonitor {
     this.unsubMeter = null;
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
     this.expiryTimer = null;
+    if (this.untilTimer) clearTimeout(this.untilTimer);
+    this.untilTimer = null;
   }
 
   observeError(error: unknown): void {
@@ -252,6 +268,7 @@ export class CredentialMonitor {
     const refusal = accountRefusal(detail);
     if (refusal) {
       this.transition(this.accountRefused(refusal, detail));
+      this.armUntilTimer(refusal.until);
       return;
     }
     const expiresAt = this.expiry();
@@ -489,22 +506,23 @@ export class CredentialMonitor {
 
   private async settle(what: string, id: CredentialActionId): Promise<[boolean, string, string?]> {
     this.armExpiryTimer();
-    if (this.state.kind === 'account-refused') {
+    if (this.state.kind === 'account-refused' && (id === 'recheck' || id === 'refresh')) {
       // The usage probe can't see a refusal of the account: a 2xx says nothing about it, and a 401/403 from
       // the usage path names no reason. The next model call is the check, and it isn't made here: it costs,
-      // and may count against the very limit.
+      // and may count against the very limit. A pasted token or a new login is another credential, and is
+      // probed as any pasted token is: a 401 is its own verdict, a 2xx clears the old account's refusal.
       return [true, `${what}; the usage endpoint can't see a refusal of the account — the next model call will tell`];
     }
     if (!this.source.probe) {
       if (id === 'recheck') {
         return [true, `${what}; nothing to verify for ${this.source.provider} (no probe) — state unchanged`];
       }
-      if (this.blocked()) this.settleAfterAuth();
+      if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
       return [true, `${what}; not verified (no probe for ${this.source.provider}) — the next call will tell`];
     }
     try {
       await this.source.probe();
-      if (this.blocked()) this.settleAfterAuth();
+      if (this.state.kind.startsWith('auth-') || this.state.kind === 'account-refused') this.settleAfterAuth();
       return [true, `${what}; credential verified`];
     } catch (err) {
       if (isAuthFailure(err)) {

@@ -155,7 +155,7 @@ const REPLY_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'quota-spent': 'its subscription quota is spent',
   'auth-expired': 'its provider credential has expired',
   'auth-rejected': 'its provider credential was rejected',
-  'account-refused': "its provider account can't be used right now",
+  'account-refused': 'its provider account is refusing its requests',
   'auth-login-required': 'its provider login must be redone',
   'hard-down': 'its model calls keep failing',
   'provider-hold': 'the provider is holding its requests',

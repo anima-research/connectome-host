@@ -102,6 +102,18 @@ describe('/auth', () => {
     expect(handleCommand('/auth rotate', app(monitor)).lines[0]?.text).toMatch(/^Usage: \/auth/);
     expect(handleCommand('/auth token', app(monitor)).lines[0]?.text).toMatch(/^Usage: \/auth/);
   });
+
+  test('a refused account gets its own line: why, and when access returns where the provider said', () => {
+    const refused = state({
+      kind: 'account-refused', message: 'anthropic refuses the account: its API usage limit is reached — not the credential (x)',
+      reason: 'usage-limit', until: Date.UTC(2026, 11, 9), rotatable: false,
+      actions: [{ id: 'recheck', label: 'Re-check' }, { id: 'set-token', label: 'Paste new token' }],
+    });
+    const texts = handleCommand('/auth', app({ snapshot: () => refused, runAction: async () => refused })).lines.map((l) => l.text);
+    expect(texts).toContain('  account: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z');
+    const low = { ...refused, reason: 'low-balance' as const, until: undefined };
+    expect(handleCommand('/auth', app({ snapshot: () => low, runAction: async () => low })).lines.map((l) => l.text)).toContain('  account: its credit balance is too low');
+  });
 });
 
 describe('/auth that a fleet parent sent', () => {
