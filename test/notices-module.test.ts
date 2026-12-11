@@ -1670,6 +1670,7 @@ describe("an alert's message stays with the operator", () => {
     ['auth-expired', '⚠ [host notice] clerk — auth-expired: its provider credential has expired.'],
     ['auth-rejected', '⚠ [host notice] clerk — auth-rejected: its provider credential was rejected.'],
     ['auth-login-required', '⚠ [host notice] clerk — auth-login-required: its provider login must be redone.'],
+    ['account-refused', '⚠ [host notice] clerk — account-refused: its provider account is refusing its requests.'],
     ['provider-hold', '⚠ [host notice] clerk — provider-hold: the provider is holding its requests.'],
     ['context-refusal', "⚠ [host notice] clerk — context-refusal: its context couldn't be compiled for a request."],
     ['mcpl-down', "⚠ [host notice] discord — mcpl-down: this server isn't answering.", 'discord'],
@@ -1691,6 +1692,17 @@ describe("an alert's message stays with the operator", () => {
       expect(h.posts.map((p) => [p.channelId, p.text])).toEqual([['zulip:ops', text]]);
     });
   }
+
+  test('an account refused is a reply kind whose notice names the return time the provider gave, and nothing about why', async () => {
+    const h = await started({ statusChannels: ['zulip:ops'] });
+    h.alert('account-refused', 'anthropic refuses the account: its credit balance is too low — not the credential (Your credit balance is too low)', { until: 3_600_000 });
+    await h.settle();
+    expect(h.module.episodeState()).toEqual([expect.objectContaining({ key: 'clerk', kind: 'account-refused', tier: 'reply', until: 3_600_000 })]);
+    expect(h.posts.map((p) => p.text)).toEqual([
+      '⚠ [host notice] clerk — account-refused: its provider account is refusing its requests. The provider says access returns at 1970-01-01 01:00 UTC.',
+    ]);
+    expect(h.posts[0]!.text).not.toContain('balance');
+  });
 
   test('a notice with an announced end says when, after the fixed words', async () => {
     const h = await started({ statusChannels: ['zulip:ops'] });

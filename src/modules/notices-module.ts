@@ -45,6 +45,7 @@ export const DEFAULT_TIERS: Readonly<Record<string, NoticeTier>> = Object.freeze
   'quota-spent': 'reply',
   'auth-expired': 'reply',
   'auth-rejected': 'reply',
+  'account-refused': 'reply',
   'auth-login-required': 'reply',
   'provider-hold': 'reply',
   'context-refusal': 'status',
@@ -154,6 +155,7 @@ const REPLY_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'quota-spent': 'its subscription quota is spent',
   'auth-expired': 'its provider credential has expired',
   'auth-rejected': 'its provider credential was rejected',
+  'account-refused': 'its provider account is refusing its requests',
   'auth-login-required': 'its provider login must be redone',
   'hard-down': 'its model calls keep failing',
   'provider-hold': 'the provider is holding its requests',
@@ -174,6 +176,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
 
 const UNTIL_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'auth-expiring': 'The credential expires at',
+  'account-refused': 'The provider says access returns at',
 });
 
 function wordsFor(table: Readonly<Record<string, string>>, kind: string): string | undefined {

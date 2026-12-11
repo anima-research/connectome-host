@@ -757,6 +757,10 @@ function credentialLines(state: CredentialState): Line[] {
   if (state.until !== undefined && state.kind === 'quota-spent') {
     lines.push({ text: `  resets ${new Date(state.until).toISOString()}`, style: 'system' });
   }
+  if (state.kind === 'account-refused' && state.reason !== undefined) {
+    const why = state.reason === 'usage-limit' ? 'its API usage limit is reached' : state.reason === 'low-balance' ? 'its credit balance is too low' : 'the organization is disabled';
+    lines.push({ text: `  account: ${why}${state.until !== undefined ? `; access returns ${new Date(state.until).toISOString()}` : ''}`, style: 'system' });
+  }
   if (state.login) {
     lines.push({ text: `  login: open ${state.login.verificationUrl} and enter code ${state.login.userCode}`, style: 'system' });
   }

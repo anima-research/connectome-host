@@ -4,6 +4,7 @@ export type CredentialStateKind =
   | 'ok'
   | 'quota-spent'
   | 'quota-unreadable'
+  | 'account-refused'
   | 'auth-expiring'
   | 'auth-expired'
   | 'auth-rejected'
@@ -33,6 +34,8 @@ export interface CredentialState {
   until?: number;
   /** Spent window labels (`weekly`, `5h`, …) for `quota-spent`. */
   windows?: string[];
+  /** Why the provider refuses the account (`account-refused`): host vocabulary, not the provider's text. */
+  reason?: AccountRefusalReason;
   /** The source can rotate the credential without operator input, which it
    *  can't while a login is pending. */
   rotatable: boolean;
@@ -82,6 +85,7 @@ export const JAM_ALERT_KINDS: ReadonlySet<string> = new Set([
   'quota-spent',
   'auth-expired',
   'auth-rejected',
+  'account-refused',
   'auth-login-required',
 ]);
 
@@ -101,6 +105,37 @@ export function isAuthFailure(error: unknown): boolean {
   return status === 401 || status === 403;
 }
 
+export type AccountRefusalReason = 'usage-limit' | 'low-balance' | 'org-disabled';
+
+export interface AccountRefusal {
+  reason: AccountRefusalReason;
+  // Epoch ms the provider says access returns, where its text names a time (read as UTC).
+  until?: number;
+}
+
+const ACCOUNT_HINTS: Readonly<Record<AccountRefusalReason, string>> = Object.freeze({
+  'usage-limit': "Wait for the limit to reset, or raise it in the provider's console. The next model call tells; a re-check can't see this, and another key of the same account is refused the same way.",
+  'low-balance': "Top up the account's balance in the provider's console. The next model call tells; a re-check can't see this, and another key of the same account is refused the same way.",
+  'org-disabled': "Ask the provider about the organization. The next model call tells; a re-check can't see this, and another key of the same account is refused the same way.",
+});
+
+// The provider refusing the account, not the credential. Membrane types these `auth`, on purpose, so that no
+// caller retries them (its ACCOUNT_REFUSAL_PATTERN), and gives only the text, so the text is matched here: the
+// usage limit of an organization or a workspace, a credit balance too low, an organization disabled. The fourth
+// text membrane types this way, a Claude subscription's token "only authorized for use with Claude Code", is the
+// credential itself refused, and stays with auth-rejected: another credential does help there.
+export function accountRefusal(text: string): AccountRefusal | undefined {
+  if (/reached your specified (?:workspace )?API usage limits/i.test(text)) {
+    const m = /regain access on (\d{4}-\d{2}-\d{2})(?: at (\d{1,2}):(\d{2})(?::(\d{2}))?)?/i.exec(text);
+    if (!m) return { reason: 'usage-limit' };
+    const until = Date.parse(`${m[1]}T${(m[2] ?? '0').padStart(2, '0')}:${m[3] ?? '00'}:${m[4] ?? '00'}Z`);
+    return Number.isNaN(until) ? { reason: 'usage-limit' } : { reason: 'usage-limit', until };
+  }
+  if (/credit balance is too low/i.test(text)) return { reason: 'low-balance' };
+  if (/organization has been disabled/i.test(text)) return { reason: 'org-disabled' };
+  return undefined;
+}
+
 export class CredentialMonitor {
   private readonly source: CredentialSource;
   private readonly meter: QuotaMeter | null;
@@ -114,6 +149,8 @@ export class CredentialMonitor {
   private meterVerdict: PendingState | null = null;
   private unsubMeter: (() => void) | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Fires at the time a refused account's provider named, and settles optimistically (R2-2). */
+  private untilTimer: ReturnType<typeof setTimeout> | null = null;
   private actionChain: Promise<void> = Promise.resolve();
   private actionsRunning = 0;
   private loginInFlight = false;
@@ -168,7 +205,38 @@ export class CredentialMonitor {
   }
 
   private authHasPrecedence(): boolean {
-    return this.state.kind.startsWith('auth-') && this.state.kind !== 'auth-expiring';
+    return (this.state.kind.startsWith('auth-') && this.state.kind !== 'auth-expiring') || this.state.kind === 'account-refused';
+  }
+
+  private armUntilTimer(until: number | undefined): void {
+    if (this.untilTimer) clearTimeout(this.untilTimer);
+    this.untilTimer = null;
+    if (this.disposed || until === undefined) return;
+    // At the time the provider named, the state settles optimistically, as a re-check can't see the account:
+    // channels hear "can respond again" then, and if the provider was wrong the next call raises it again.
+    this.untilTimer = setTimeout(() => {
+      this.untilTimer = null;
+      if (this.state.kind === 'account-refused') this.settleAfterAuth();
+    }, Math.max(0, until - this.now()));
+    this.untilTimer.unref?.();
+  }
+
+  private accountRefused(refusal: AccountRefusal, detail: string): PendingState {
+    const reason = refusal.reason === 'usage-limit' ? 'its API usage limit is reached'
+      : refusal.reason === 'low-balance' ? 'its credit balance is too low' : 'the organization is disabled';
+    return {
+      kind: 'account-refused',
+      // The return time rides in `until`, shown by /auth and the notices on their own line, not here twice.
+      message: `${this.source.provider} refuses the account: ${reason} — not the credential (${trim(detail)})`,
+      // The source's capability, as for every other state; that no refresh is offered here is said by `actions`.
+      rotatable: this.source.canRefresh(),
+      reason: refusal.reason,
+      ...(refusal.until !== undefined ? { until: refusal.until } : {}),
+      actions: [
+        { id: 'recheck', label: 'Re-check', hint: ACCOUNT_HINTS[refusal.reason] },
+        ...(this.source.setToken ? [{ id: 'set-token' as const, label: 'Use another account', hint: 'Pastes a token of a different account for this process.' }] : []),
+      ],
+    };
   }
 
   private applyMeterVerdict(): void {
@@ -188,15 +256,23 @@ export class CredentialMonitor {
     this.unsubMeter = null;
     if (this.expiryTimer) clearTimeout(this.expiryTimer);
     this.expiryTimer = null;
+    if (this.untilTimer) clearTimeout(this.untilTimer);
+    this.untilTimer = null;
   }
 
   observeError(error: unknown): void {
     if (this.disposed) return;
     if (!isAuthFailure(error)) return;
     if (this.state.kind === 'auth-login-required') return;
+    const detail = isRecord(error) && typeof error.message === 'string' ? error.message : 'authentication rejected';
+    const refusal = accountRefusal(detail);
+    if (refusal) {
+      this.transition(this.accountRefused(refusal, detail));
+      this.armUntilTimer(refusal.until);
+      return;
+    }
     const expiresAt = this.expiry();
     const expired = expiresAt !== undefined && expiresAt <= this.now();
-    const detail = isRecord(error) && typeof error.message === 'string' ? error.message : 'authentication rejected';
     const status = isRecord(error) ? error.httpStatus ?? error.status : undefined;
     const disabledLogin = status !== 401 && status !== 403 && detail === this.source.loginDisabledReason;
     this.transition({
@@ -430,6 +506,13 @@ export class CredentialMonitor {
 
   private async settle(what: string, id: CredentialActionId): Promise<[boolean, string, string?]> {
     this.armExpiryTimer();
+    if (this.state.kind === 'account-refused' && (id === 'recheck' || id === 'refresh')) {
+      // The usage probe can't see a refusal of the account: a 2xx says nothing about it, and a 401/403 from
+      // the usage path names no reason. The next model call is the check, and it isn't made here: it costs,
+      // and may count against the very limit. A pasted token or a new login is another credential, and is
+      // probed as any pasted token is: a 401 is its own verdict, a 2xx clears the old account's refusal.
+      return [true, `${what}; the usage endpoint can't see a refusal of the account — the next model call will tell`];
+    }
     if (!this.source.probe) {
       if (id === 'recheck') {
         return [true, `${what}; nothing to verify for ${this.source.provider} (no probe) — state unchanged`];
@@ -439,7 +522,7 @@ export class CredentialMonitor {
     }
     try {
       await this.source.probe();
-      if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
+      if (this.state.kind.startsWith('auth-') || this.state.kind === 'account-refused') this.settleAfterAuth();
       return [true, `${what}; credential verified`];
     } catch (err) {
       if (isAuthFailure(err)) {
