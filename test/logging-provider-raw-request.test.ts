@@ -161,7 +161,7 @@ describe('LoggingProviderAdapter and the raw request', () => {
     // A tool round whose raw response has no status at all, as every Chat Completions round, is ordinary too:
     // only a Responses `incomplete` is a cut-off, not the absence of `completed`.
     const path4 = logFile();
-    const noStatus = { ...incompleteOnly, raw: { id: 'chatcmpl-1', choices: [{ finish_reason: 'tool_calls' }] } } as unknown as ProviderResponse;
+    const noStatus = { ...incompleteOnly, providerStopReason: 'tool_calls', raw: { id: 'chatcmpl-1', choices: [{ finish_reason: 'tool_calls' }] } } as unknown as ProviderResponse;
     await new LoggingProviderAdapter(answering(noStatus), path4, { fullPayloads: false }).complete(request);
     expect('anomaly' in records(path4)[0]!).toBe(false);
     expect('rawRequest' in records(path4)[0]!).toBe(false);
