@@ -73,7 +73,7 @@ import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule, identityHome } from './modules/identity-module.js';
+import { IdentityModule, identityHomesOf, identityHomesForStartCheck, accessHomeFault } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -81,7 +81,7 @@ import { askHidden } from './setup/terminal-secret.js';
 import { speakerOf } from './speaker.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { InstructionsModule } from './modules/instructions-module.js';
-import { loadMcplServers, applyAgentOverlay, mergeRecipeServers, composeMcplChildEnv, overlayWarnings, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
+import { applyAgentOverlay, operatorServers, composeMcplChildEnv, overlayWarnings, accessHomeRefusal, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
 import { toolClassConfig } from './tool-lifecycle-config.js';
 import { batchModeStartNotice, batchTeardownNotice, batchWebUiNotice, batchEchoLine, BATCH_MCPL_LOG_NOTE } from './batch-mode.js';
 import { createPipedTurns, switchFollowing, traceFollower } from './piped-turns.js';
@@ -466,11 +466,13 @@ async function createFramework(
 
   if (modules.identity !== undefined && modules.identity !== false) {
     const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
+    // The homes the start check read: worked out once (identityHomesOf, whose default is identityHome's).
+    const [home, ...homes] = identityHomesOf(modules.identity, process.env.IDENTITY_HOME)!;
     try {
       identityModule = new IdentityModule({
         keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-        home: identityHome(idCfg, process.env),
-        ...(idCfg.homes ? { homes: idCfg.homes } : {}),
+        home,
+        ...(homes.length > 0 ? { homes } : {}),
         ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
       });
     } catch (err) {
@@ -513,15 +515,11 @@ async function createFramework(
     moduleInstances.push(instance);
   }
 
-  const recipeServers = recipe.mcpServers ?? {};
-  const fileServers = loadMcplServers(DEFAULT_CONFIG_PATH);
+  const allServers = operatorServers(recipe);
 
-  const allServers = mergeRecipeServers(
-    recipeServers as unknown as Record<string, Record<string, unknown>>,
-    fileServers as unknown as Array<{ id: string } & Record<string, unknown>>,
-  );
-
-  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH)) console.warn(line);
+  // The recipe's access grants were checked at main()'s start (accessHomeRefusal);
+  // the agent overlay's are warned of here, since the agent can deploy them again.
+  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH, identityModule ? (named) => identityModule!.accessFault(named) : undefined)) console.warn(line);
   const finalServers = applyAgentOverlay(allServers, DEFAULT_AGENT_OVERLAY_PATH).map((server) => {
     const withEnv: { id: string; command?: string; url?: string; [k: string]: unknown } = {
       ...server,
@@ -972,6 +970,22 @@ async function main() {
   const own = startOwnSettings(operator, config.dataDir);
   for (const line of own.log) console.log(line);
   const recipe = own.check.recipe;
+  // An access whose home this host has none of is refused here, as soon as
+  // the recipe is known: before the model-facts read, the session migration,
+  // extensions and the binding probe. A supervised restart then costs nothing
+  // but this line. A home spelt wrong (a URL, whitespace) leaves this check out, so that
+  // the module's own refusal of the home speaks, not a right access blamed for it.
+  const identityHomes = identityHomesForStartCheck(recipe.modules?.identity, process.env.IDENTITY_HOME);
+  if (identityHomes !== undefined) {
+    const idCfg = (typeof recipe.modules?.identity === 'object' ? recipe.modules.identity : {}) as { audience?: string };
+    const refusal = accessHomeRefusal(
+      operatorServers(recipe),
+      DEFAULT_AGENT_OVERLAY_PATH,
+      (named) => accessHomeFault(named, identityHomes),
+      idCfg.audience,
+    );
+    if (refusal !== undefined) throw new StartRefusal(refusal);
+  }
   const provider = resolveProvider(recipe);
   let factsRead: string[] = [];
   if (provider === 'anthropic') {
