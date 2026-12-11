@@ -321,8 +321,8 @@ const fraction = () => numberWhere('a number from 0 to 1', (v) => v >= 0 && v <=
 
 const kvUnifiedPolicyShape = {
   alpha: nonNegative(),
-  budgetLowRatio: number('a finite number'),
-  budgetHighRatio: number('a finite number'),
+  budgetLowRatio: fraction(),
+  budgetHighRatio: fraction(),
   budgetUnderLambda: nonNegative(),
   budgetOverLambda: nonNegative(),
   cacheLambda: nonNegative(),
@@ -418,18 +418,18 @@ const strategyShape = {
    *  grace; on a model that binds its thinking, 100k where either comes to
    *  more (memory-defaults.ts). */
   recentWindowTokens: number().optional(),
-  compressionModel: text().optional(),
+  compressionModel: nonBlankText('a non-empty string with a character that isn\'t whitespace').optional(),
   /** Cap compression `max_tokens` at the compression model's OUTPUT ceiling.
    *  Required for pre-4.x models (Claude 3 Opus caps at 4096) — without it the
    *  summarizer's 16k floor is rejected and the agent never folds. */
-  compressionMaxTokens: number().optional(),
+  compressionMaxTokens: nonNegativeSafeInteger().optional(),
   /**
    * Opt-in compatibility for a non-reasoning model that authors the complete
    * compression result inside one closed literal `<thinking>…</thinking>`
    * text wrapper. Recovers only that exact whole-response shape as prose.
    */
   recoverLiteralThinkingWrappedCompression: trueOrFalse().optional(),
-  maxMessageTokens: number().optional(),
+  maxMessageTokens: nonNegativeSafeInteger().optional(),
   /** Maximum live image count, newest-first (default 6). Zero means up to
    * context-manager's image ceiling, 500, and a larger value is held to it. */
   maxLiveImages: nonNegativeSafeInteger().optional(),
@@ -491,7 +491,7 @@ const strategyShape = {
    * more to this model, before the split rung and before quarantine. The
    * model is reached through the agent's own provider.
    */
-  compressionFallbackModel: nonEmptyText().optional(),
+  compressionFallbackModel: nonBlankText('a non-empty string with a character that isn\'t whitespace').optional(),
   /** Token budget for prior recall-pair context in compression/merge
    * requests (Context Manager `compressionRecallBudgetTokens`). */
   compressionRecallBudgetTokens: positiveSafeInteger().optional(),
@@ -511,20 +511,20 @@ const strategyShape = {
    * inside the LIVE window as reasoning extraction.
    */
   carrierPolicy: oneOf(['full', 'live-strip']).optional(),
-  targetChunkTokens: number().optional(),
+  targetChunkTokens: positiveSafeInteger().optional(),
   mergeThreshold: number().optional(),
   mergeMaxSourceSpanMessages: number().optional(),
-  summaryTargetTokens: number().optional(),
+  summaryTargetTokens: positiveSafeInteger().optional(),
   /** Standing production target: keep the summary forest deep enough to fit
    *  this budget, enabling a later live-budget descent with no fold-storm and
    *  a single KV invalidation (see context-manager productionBudgetTokens). */
-  productionBudgetTokens: number().optional(),
-  l1BudgetTokens: number().optional(),
-  l2BudgetTokens: number().optional(),
-  l3BudgetTokens: number().optional(),
+  productionBudgetTokens: nonNegativeSafeInteger().optional(),
+  l1BudgetTokens: nonNegativeSafeInteger().optional(),
+  l2BudgetTokens: nonNegativeSafeInteger().optional(),
+  l3BudgetTokens: nonNegativeSafeInteger().optional(),
   toolResultMaxLastN: z.union([number(), mapOf(number(), 'a number')],
     takes('a number, or an object from tool names to numbers')).optional(),
-  toolUseInputMaxTokens: number().optional(),
+  toolUseInputMaxTokens: nonNegativeSafeInteger().optional(),
   /** Adaptive resolution (document-based gradual compression). For the
    *  'autobiographical' strategy type this defaults ON; set
    *  `adaptiveResolution: false` to opt back to the count-based
@@ -533,10 +533,10 @@ const strategyShape = {
   adaptiveResolution: trueOrFalse().optional(),
   /** kv-stable: trust region P on per-turn perturbation (tokens re-read).
    *  See context-manager adaptive-resolution-design.md §13. */
-  kvStableReachTokens: number().optional(),
+  kvStableReachTokens: nonNegativeSafeInteger().optional(),
   /** kv-stable: quality-gap override threshold (§13.4). Default 0.35. */
-  kvStableQualityGapRatio: number().optional(),
-  compressionSlackRatio: number().optional(),
+  kvStableQualityGapRatio: nonNegative().optional(),
+  compressionSlackRatio: numberWhere('a number from 0 up to, not including, 1', (v) => v >= 0 && v < 1).optional(),
   /** Adaptive-resolution fold planner. An omitted value is 'kv-unified', the
    *  cost-aware solver (see buildFrameworkStrategy). A resident whose store
    *  was built under 'kv-stable' pins it here. 'flat-profile' /
@@ -787,7 +787,7 @@ const agentShape = {
   /** Opt-in presentation; absolute local JSON path and reserved generated workspace path. */
   toolPresentation: toolPresentation.optional(),
   name: text().optional(),
-  model: text().optional(),
+  model: textWhere('"" or a string with a character that isn\'t whitespace', (s) => s === '' || s.trim() !== '').optional(),
   /** IANA zone used when rendering wall-clock times to the agent. */
   timezone: textWhere('an IANA time zone, such as "Europe/Berlin"', (s) => s.trim() !== '' && validTimeZone(s)).optional(),
   /** Provider transport. Omitted preserves the historical Anthropic default.
@@ -842,7 +842,7 @@ const agentShape = {
    *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
    *  window for (on Anthropic's API, recipe-fit.ts), a load that resolves
    *  the system prompt refuses one over the model's maximum output. */
-  maxTokens: number().optional(),
+  maxTokens: numberWhere('a finite number from 0 to Number.MAX_SAFE_INTEGER', (v) => v >= 0 && v <= Number.MAX_SAFE_INTEGER).optional(),
   /**
    * Per-agent stream token budget — the accumulated-input ceiling at which the
    * framework breaks the stream and lets the strategy compress. Mirrors the
@@ -1410,8 +1410,8 @@ const bool = (phrase: string) => trueOrFalse(phrase);
 const either = <T extends z.ZodType>(object: T, phrase: string) => z.union([bool(phrase), object], takes(phrase));
 
 const subagentsShape = {
-  defaultModel: text().optional(),
-  defaultMaxTokens: number().optional(),
+  defaultModel: textWhere('"" or a string with a character that isn\'t whitespace', (s) => s === '' || s.trim() !== '').optional(),
+  defaultMaxTokens: nonNegativeSafeInteger().optional(),
   /**
    * What a forked or spawned stream is told at its start. `'full'`
    * (default) describes the launch and the stream's place in it, and
@@ -1436,7 +1436,7 @@ const subagentsShape = {
 const subagents: z.ZodType<Exact<typeof subagentsShape>> = z.looseObject(subagentsShape, takes('an object'));
 
 const retrievalShape = {
-  model: text().optional(),
+  model: nonBlankText('a non-empty string with a character that isn\'t whitespace').optional(),
   maxInjected: number().optional(),
   /**
    * Optional OpenAI Responses/Codex reasoning effort for both retrieval calls.
@@ -1461,7 +1461,7 @@ const retrieval: z.ZodType<RetrievalShape> = z.looseObject(retrievalShape, takes
 const MAX_FETCH_MAX_BYTES = 64 * 1024 * 1024;
 const fetchShape = {
   /** The model that answers `prompt`. Defaults to a Claude Haiku, so a recipe on another provider sets this. */
-  model: nonBlankText().optional(),
+  model: nonBlankText('a non-empty string with a character that isn\'t whitespace').optional(),
   /**
    * Let the tool read local files too. It reads them through the workspace's
    * `read`, so it reaches what that reaches and nothing more: what the
@@ -1501,7 +1501,7 @@ const replyJudge = z.strictObject({
   enabled: trueOrFalse().optional(),
   /** The judge's model id as this host's provider names it (e.g. an
    *  `anthropic.`/`anthropic/` prefix on Bedrock/OpenRouter). */
-  model: nonEmptyText().optional(),
+  model: nonBlankText('a non-empty string with a character that isn\'t whitespace').optional(),
   /** The most input tokens one judge request may carry (4000 or more; default 90000). */
   maxInputTokens: numberWhere('a whole number of tokens, 4000 or more', (v) => Number.isInteger(v) && v >= 4000).optional(),
   /** How long a judge request may take, in ms. */
@@ -2511,7 +2511,7 @@ const persistentReaderShape = {
   enabled: trueOrFalse(),
   reader: z.literal('persistent').optional(),
   name: nonBlankText().optional(),
-  model: nonBlankText().optional(),
+  model: nonBlankText('a non-empty string with a character that isn\'t whitespace').optional(),
   systemPrompt: nonBlankText(),
   allowChannelSpeech: trueOrFalse().optional(),
   reAnchorFraction: numberWhere('a number in (0, 1]', (v) => v > 0 && v <= 1).optional(),
@@ -2639,7 +2639,8 @@ const ownSettings = z.union([
   listOf(text('a setting name'), OWN_SETTINGS_FORMS).min(1, takes(OWN_SETTINGS_FORMS)),
 ], takes(OWN_SETTINGS_FORMS));
 
-const recipeShape = {
+/** The recipe's fields, for a test that walks them by name (test/recipe-values-by-rule.test.ts). */
+const recipeShapeDef = {
   name: nonEmptyText(),
   description: text().optional(),
   version: text().optional(),
@@ -2719,11 +2720,13 @@ const recipeShape = {
    */
   ownSettings: ownSettings.optional(),
 };
-type RecipeShape = Exact<typeof recipeShape>;
+/** The recipe's fields, for a test that walks them by name: a frozen copy, so nothing read from it can change the schema. */
+export const recipeShape: Readonly<typeof recipeShapeDef> = Object.freeze({ ...recipeShapeDef });
+type RecipeShape = Exact<typeof recipeShapeDef>;
 
 const on = (module: unknown): boolean => module !== undefined && module !== false;
 
-const recipeSchema: z.ZodType<RecipeShape> = z.looseObject(recipeShape, takes('an object'))
+const recipeSchema: z.ZodType<RecipeShape> = z.looseObject(recipeShapeDef, takes('an object'))
   .check(
     rule<RecipeShape>(['agent.strategy.type', 'extensions'], (r) => {
       const type = r.agent.strategy?.type;
