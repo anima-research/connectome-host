@@ -89,6 +89,12 @@ export interface IdentityModuleConfig {
   home: string;
   /** Further homes this host can register with, each with a key of its own. */
   homes?: string[];
+  /** A nearer base URL per home (e.g. "http://127.0.0.1:7361" for a home on
+   *  this machine), tried before https://<home>. Statements still name the
+   *  home; only where its requests go changes. A network error or a gateway
+   *  status (502, 503, 504: the request never reached the home) falls back
+   *  to https://<home>. */
+  homeUrls?: Record<string, string>;
   defaultAudience?: string;
   services?: Record<string, string>;
   fetchImpl?: typeof fetch;
@@ -219,6 +225,17 @@ export function identityHome(cfg: { home?: string }, env: Record<string, string 
   return cfg.home ?? (env.IDENTITY_HOME || 'id.animalabs.ai');
 }
 
+/** The recipe's homeUrls, and IDENTITY_HOME_URL for the default home when the recipe gives it none. */
+export function identityHomeUrls(
+  cfg: { home?: string; homeUrls?: Record<string, string> },
+  env: Record<string, string | undefined>,
+): { homeUrls?: Record<string, string> } {
+  const urls = { ...(cfg.homeUrls ?? {}) };
+  const home = identityHome(cfg, env);
+  if (env.IDENTITY_HOME_URL && urls[home] === undefined) urls[home] = env.IDENTITY_HOME_URL;
+  return Object.keys(urls).length ? { homeUrls: urls } : {};
+}
+
 export class IdentityModule implements Module {
   readonly name = 'identity';
   /** This host's homes by name, the default first. */
@@ -245,6 +262,7 @@ export class IdentityModule implements Module {
         names.length === 1 ? 'only' : name === config.home ? 'default' : 'other',
         name === config.home ? config.services : undefined,
         config.fetchImpl,
+        config.homeUrls?.[name],
       ));
     }
     this.defaultHome = this.homes.get(config.home)!;
@@ -822,6 +840,8 @@ class Home {
     private readonly role: 'only' | 'default' | 'other',
     private readonly services: Record<string, string> | undefined,
     private readonly fetchImpl: typeof fetch | undefined,
+    /** Tried before https://<home> (IdentityModuleConfig.homeUrls). */
+    private readonly homeUrl?: string,
   ) {
     this.recordPath = keyPath.replace(/\.pem$/, '') + '.json';
     const key = resolve(this.recordPath);
@@ -989,14 +1009,38 @@ class Home {
     renameSync(this.recordPath + '.tmp', this.recordPath);
   }
 
-  private async post(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  /** The bases this home is reached at, in order: homeUrl (if any), then https://<home>. */
+  private bases(): string[] {
+    const pub = `https://${this.home}`;
+    const near = this.homeUrl?.replace(/\/+$/, '');
+    return near && near !== pub ? [near, pub] : [pub];
+  }
+
+  /** One request to the home, at the next base after a network error or a
+   *  gateway status. Each try has its own timeout, which also bounds reading
+   *  the reply's body. */
+  private async homeFetch(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
     const f = this.fetchImpl ?? fetch;
-    const res = await f(`https://${this.home}${path}`, {
+    const bases = this.bases();
+    for (let i = 0; ; i++) {
+      const last = i === bases.length - 1;
+      try {
+        const res = await f(`${bases[i]}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+        if (last || (res.status !== 502 && res.status !== 503 && res.status !== 504)) return res;
+        console.error(`[identity] ${bases[i]}${path} answered ${res.status}; trying ${bases[i + 1]}`);
+      } catch (err) {
+        if (last) throw err;
+        console.error(`[identity] ${bases[i]}${path} unreachable (${err instanceof Error ? err.message : String(err)}); trying ${bases[i + 1]}`);
+      }
+    }
+  }
+
+  private async post(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+    const res = await this.homeFetch(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(IDENTITY_TIMEOUT_MS),
-    });
+    }, IDENTITY_TIMEOUT_MS);
     const parsed: unknown = await res.json().catch(() => null);
     const json = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
     return { status: res.status, json };
@@ -1007,14 +1051,12 @@ class Home {
     const fresh = this.servicesFetchedAt > 0 && now - this.servicesFetchedAt < SERVICES_TTL_MS;
     if (!opts.force && fresh) return this.layerServices();
     if (!this.servicesInflight) {
-      const f = this.fetchImpl ?? fetch;
       this.servicesInflight = (async () => {
         try {
-          const res = await f(`https://${this.home}/services`, {
+          const res = await this.homeFetch('/services', {
             method: 'GET',
             headers: { accept: 'application/json' },
-            signal: AbortSignal.timeout(SERVICES_TIMEOUT_MS),
-          });
+          }, SERVICES_TIMEOUT_MS);
           if (!res.ok) throw new Error(`status ${res.status}`);
           const json = (await res.json()) as { services?: Record<string, unknown> };
           const map: Record<string, string> = {};
