@@ -161,7 +161,7 @@ export const HOST_LOG_TAGS = new Set([
   'request-only-rows', 'rfc005', 'route-failure', 'routespeech', 'routing', 'save_recent_image', 'section',
   'self-restart', 'self-wake', 'settings', 'shutdown', 'skip-reply', 'sleep', 'speech-not-posted', 'spill',
   'stop', 'store', 'store-topology', 'stored-digest-as-given', 'stream', 'subagent', 'subscription-gc',
-  'surgery', 'thinking', 'thinking-binding', 'tool', 'tool-boundary', 'tool-result-guard', 'tool-results',
+  'surgery', 'thinking', 'thinking-binding', 'tool', 'tool-boundary', 'tool-dispatch', 'tool-result-guard', 'tool-results',
   'tool_result', 'tools', 'toolsets', 'tts-relay', 'tune-out', 'turn', 'turn-continuation', 'turn-inputs',
   'turn-interrupted', 'unstick', 'update', 'usage', 'voice', 'wake', 'webui', 'webui-observers',
   'windowed-passthrough', 'workspace',
