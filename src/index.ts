@@ -73,7 +73,7 @@ import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule, identityHomesOf, accessHomeFault } from './modules/identity-module.js';
+import { IdentityModule, identityHomesOf, identityHomesForStartCheck, accessHomeFault } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -973,8 +973,9 @@ async function main() {
   // An access whose home this host has none of is refused here, as soon as
   // the recipe is known: before the model-facts read, the session migration,
   // extensions and the binding probe. A supervised restart then costs nothing
-  // but this line.
-  const identityHomes = identityHomesOf(recipe.modules?.identity, process.env.IDENTITY_HOME);
+  // but this line. A home spelt wrong (a URL, whitespace) leaves this check out, so that
+  // the module's own refusal of the home speaks, not a right access blamed for it.
+  const identityHomes = identityHomesForStartCheck(recipe.modules?.identity, process.env.IDENTITY_HOME);
   if (identityHomes !== undefined) {
     const idCfg = (typeof recipe.modules?.identity === 'object' ? recipe.modules.identity : {}) as { audience?: string };
     const refusal = accessHomeRefusal(

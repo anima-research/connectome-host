@@ -656,11 +656,15 @@ const envOf = (entry: AgentOverlayEntry): Record<string, unknown> =>
 
 /** By agent-framework's own rules (resolveServerBinding and
  *  serverConfigProblems): 'dial' for its url, 'spawn' for its command, or
- *  null for an entry it refuses when it connects. */
-export const openedBy = (entry: { transport?: unknown; url?: unknown; command?: unknown }): 'dial' | 'spawn' | null => {
+ *  null for an entry it refuses when it connects. An agent overlay entry is
+ *  read without the operator-only fields, as the boot reads it; the
+ *  operator's own server (`operator: true`) goes to the framework with every
+ *  field, so one the framework refuses for them (MCPL behaviour asked of a
+ *  modern http(s) server) is null here too. */
+export const openedBy = (entry: { transport?: unknown; url?: unknown; command?: unknown }, opts: { operator?: boolean } = {}): 'dial' | 'spawn' | null => {
   try {
     const config: Record<string, unknown> = { id: '', ...entry };
-    for (const k of OPERATOR_ONLY_OVERLAY_FIELDS) delete config[k];
+    if (!opts.operator) for (const k of OPERATOR_ONLY_OVERLAY_FIELDS) delete config[k];
     const passed = config as unknown as Parameters<typeof serverConfigProblems>[0];
     if (serverConfigProblems(passed).length > 0) return null;
     return resolveServerBinding(passed).transport === 'stdio' ? 'spawn' : 'dial';
@@ -760,7 +764,7 @@ export function accessHomeRefusal(
     if (access === '') continue;
     // agent-framework uses an access only on a dial: a stdio server never asks for
     // it, and one it refuses as written gets its own line and no dial.
-    if (openedBy(server as { transport?: unknown; url?: unknown; command?: unknown }) !== 'dial') continue;
+    if (openedBy(server as { transport?: unknown; url?: unknown; command?: unknown }, { operator: true }) !== 'dial') continue;
     const entry = Object.hasOwn(servers, server.id) ? servers[server.id] : undefined;
     if (overlayEntryTombstones(entry) || overlayEntryReplaces(entry)) continue;
     const accessFault = fault(access);

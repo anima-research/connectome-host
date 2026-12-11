@@ -223,6 +223,14 @@ export function identityHomesOf(identity: unknown, envHome: string | undefined):
   return [...new Set([home, ...(cfg.homes ?? [])])];
 }
 
+/** The homes the start check compares an access against: identityHomesOf's, or undefined when any of them has a
+ *  homeNameFault. Then the check stays out and the module's own refusal of the home speaks, as on main, rather than
+ *  an access that names the right home being blamed for a home that is spelt wrong (a URL, whitespace). */
+export function identityHomesForStartCheck(identity: unknown, envHome: string | undefined): string[] | undefined {
+  const homes = identityHomesOf(identity, envHome);
+  return homes !== undefined && homes.some((h) => homeNameFault(h) !== undefined) ? undefined : homes;
+}
+
 /** Why `named` can't be an access or service name of a host with `homes`,
  *  told without a request: the home after its @ is none of them. */
 export function accessHomeFault(named: string, homes: readonly string[]): string | undefined {

@@ -582,11 +582,9 @@ export class McplAdminModule implements Module {
         const named = typeof input.access === 'string' ? input.access.trim() : undefined;
         // A stdio server never uses its access, so its home isn't checked; a dialled one's is.
         const fault = named !== undefined && !givenText(input.command) ? this.identity?.accessFaultForAgent?.(named) : undefined;
-        if (fault !== undefined) {
-          problems.push(`\`access\` "${named}" ${fault}`);
-        } else {
-          fields.access = named ?? input.access;
-        }
+        if (fault !== undefined) problems.push(`\`access\` "${named}" ${fault}`);
+        // Kept in the entry either way, so the strict check below also names a missing service name, in the same answer.
+        fields.access = named ?? input.access;
       }
     }
     if (givenText(input.toolPrefix)) fields.toolPrefix = input.toolPrefix;

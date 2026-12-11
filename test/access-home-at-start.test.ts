@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { IdentityModule, identityHomesOf, accessHomeFault } from '../src/modules/identity-module.js';
-import { overlayWarnings, accessHomeRefusal, operatorServers } from '../src/mcpl-config.js';
+import { IdentityModule, identityHomesOf, identityHomesForStartCheck, accessHomeFault } from '../src/modules/identity-module.js';
+import { overlayWarnings, accessHomeRefusal, operatorServers, openedBy } from '../src/mcpl-config.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'access-home-'));
 const homes = ['id.example', 'id2.example'];
@@ -51,6 +51,22 @@ describe('an access whose home is none of the host\'s is named where it is writt
     // The audience is checked the same way, first.
     expect(accessHomeRefusal([], overlay, fault, 'docs@id.exmaple')).toContain('modules.identity.audience "docs@id.exmaple" names a home');
     expect(accessHomeRefusal([], overlay, fault, 'docs@id2.example')).toBeUndefined();
+  });
+
+  test('a home spelt wrong leaves the start check out, so the module\'s own refusal of the home speaks, not a right access blamed for it', () => {
+    expect(identityHomesForStartCheck(true, 'https://id.example')).toBeUndefined();
+    expect(identityHomesForStartCheck(true, 'id.example ')).toBeUndefined();
+    expect(identityHomesForStartCheck({ homes: ['id.example', 'https://id2.example'] }, undefined)).toBeUndefined();
+    expect(identityHomesForStartCheck(true, 'id.example')).toEqual(['id.example']);
+  });
+
+  test('the operator\'s server is classified with its fields intact: one the framework refuses for asking MCPL behaviour of an http(s) server is not dialled, so its access is not checked', () => {
+    const refused = { id: 'modern', url: 'https://127.0.0.1:9/mcp', allowHostCommands: true, access: 'docs@id.exmaple' };
+    expect(openedBy(refused, { operator: true })).toBeNull();
+    // An overlay entry is read without those fields, as the boot reads it.
+    expect(openedBy(refused)).toBe('dial');
+    expect(accessHomeRefusal([refused], join(dir(), 'none.json'), fault)).toBeUndefined();
+    expect(accessHomeRefusal([{ ...refused, allowHostCommands: undefined }], join(dir(), 'none.json'), fault)).toContain('server "modern"');
   });
 
   test('the start reads the servers as createFramework dials them: a recipe entry naming a file server by id alone loads, and its access is checked', () => {
