@@ -33,6 +33,8 @@ export interface SubagentModuleConfig {
   promptCaching?: boolean;
   /** The recipe's `agent.cacheTtl`, when it sets one; not forwarded on Bedrock. */
   cacheTtl?: RecipeCacheSettings['cacheTtl'];
+  /** The recipe's `agent.floatingCacheMarker`, when it sets one; each subagent's config takes it as given. */
+  floatingCacheMarker?: boolean;
   maxDepth?: number;
   currentDepth?: number;
   defaultModel?: string;

@@ -896,6 +896,18 @@ const agentShape = {
    */
   promptCaching: trueOrFalse().optional(),
   /**
+   * The floating prompt-cache marker: a trailing cache marker on the newest
+   * message of each request a native tool loop rebuilds between rounds, so
+   * that a turn's growing tool rounds are cached a round at a time. Passed
+   * to agent-framework as given (`AgentConfig.floatingCacheMarker`); left
+   * out, membrane's default applies: on for most requests, off for
+   * kv-unified ones (membrane's `cm-owned` markers), so `true` matters
+   * there, and it takes effect there on membrane 0.10.0 and later; `false`
+   * turns the marker off anywhere. Floats need prompt caching on, and
+   * XML-formatter requests don't float.
+   */
+  floatingCacheMarker: trueOrFalse().optional(),
+  /**
    * Same-round routing policy for ordinary text emitted beside think().
    * Omitted preserves the compatibility carry-forward in Agent Framework.
    */

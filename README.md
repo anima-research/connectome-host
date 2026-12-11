@@ -825,7 +825,12 @@ unknown-key warning, like those at the other levels.
   (`agent_settings`, WebUI Settings); nothing is deleted from Chronicle
 - **Prompt-cache economics** — cache-stable folding, a 1-hour cache by
   default (`agent.cacheTtl`), and `agent.cacheKeepalive` (on by default for
-  `anthropic`) refreshing an idle agent's cache before it expires
+  `anthropic`) refreshing an idle agent's cache before it expires;
+  `agent.floatingCacheMarker: true` caches a turn's tool rounds as they
+  grow, one round at a time, by floating a cache marker onto the newest
+  message of each round. It takes effect on kv-unified requests, where
+  membrane's default leaves the marker off, on membrane 0.10.0 and later;
+  `false` turns it off everywhere, and leaving it out keeps membrane's default
 - **Cost and quota** — a billing-grade call ledger with a cache verdict per
   call; on subscriptions, quota windows instead of dollars and parking on a
   spent window
