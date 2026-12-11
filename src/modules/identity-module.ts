@@ -2,7 +2,7 @@
  * The wire statements follow archipelago-home's src/statements.ts.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { writeJsonWhole } from '../write-json-whole.js';
+import { writeJsonAtomic } from '../update/contract.js';
 import { dirname, resolve } from 'node:path';
 import {
   createPrivateKey,
@@ -986,7 +986,7 @@ class Home {
   }
 
   private saveRecord(rec: IdentityRecord): void {
-    writeJsonWhole(this.recordPath, rec);
+    writeJsonAtomic(this.recordPath, rec);
   }
 
   private async post(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {

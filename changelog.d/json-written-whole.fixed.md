@@ -1,13 +1,1 @@
-- Every JSON file the host rewrites is written whole — to a file beside it,
-  then renamed over it — so a host or a machine that stops mid-write leaves
-  the file as it was: the sessions index (`sessions.json`, rewritten at every
-  start and switch), the saved recipe (`.recipe.json`, at every start) and
-  the MCPL config, which were written in place, now go the way the
-  self-restart, observers and identity files already went; a test holds the
-  rule over `src/`. A file with a mode (`.recipe.json`, the MCPL config)
-  is created with it; the recipe snapshot is held to it on every write, and a
-  servers file that exists keeps its own mode, as before. A sessions index that isn't JSON (empty, or cut
-  short by such a stop before this) is refused at the start by name, with
-  the parse error, where the sessions' stores are, and the ways out, where
-  the start ended with a bare `SyntaxError` and a stack naming no file
-  (#740).
+The sessions index (`sessions.json`), the identity record and the observers file are written through the host's atomic writer (`writeJsonAtomic`: a temporary file, synced, renamed over the file, the directory synced; the observers file's link is followed and an existing file keeps its mode), so a host or a machine that stops mid-write leaves the file as it was (#740). An index that isn't readable JSON, or parses but isn't an index (null, an array, no `sessions` object), is named with the file, what it holds, the sessions directory and the ids found there, and the way out — at start as one line and exit 1, from `/session` or an update's store audit as that command's own error — instead of a bare parse stack. The agent overlay, the MCPL servers file and the recipe snapshot keep their in-place writes, which a single-file bind mount needs.

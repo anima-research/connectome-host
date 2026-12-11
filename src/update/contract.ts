@@ -35,10 +35,7 @@
  * release `current` names.
  */
 import { randomUUID } from 'node:crypto';
-import {
-  closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync,
-  statSync, symlinkSync, truncateSync, unlinkSync, writeSync,
-} from 'node:fs';
+import { closeSync, fchmodSync, fsyncSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 /** The environment variable through which the entry point names the install's root. */
@@ -497,9 +494,18 @@ function writeAll(fd: number, text: string): void {
   for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done, bytes.length - done);
 }
 
+export interface AtomicWriteOptions {
+  /** Without `mode`, an existing file keeps the mode it has (a new one gets the umask's). */
+  keepMode?: boolean;
+  /** A symbolic link at `path` is followed, and its target written (a link to a file not made yet fails, as a read of it would). */
+  followLink?: boolean;
+  /** JSON.stringify's replacer, for writeJsonAtomic. */
+  replacer?: (key: string, value: unknown) => unknown;
+}
+
 /** Write `value` as JSON at `path`, as writeTextAtomic writes. */
-export function writeJsonAtomic(path: string, value: unknown, mode?: number): void {
-  writeTextAtomic(path, `${JSON.stringify(value, null, 2)}\n`, mode);
+export function writeJsonAtomic(path: string, value: unknown, mode?: number, opts: AtomicWriteOptions = {}): void {
+  writeTextAtomic(path, `${JSON.stringify(value, opts.replacer, 2)}\n`, mode, opts);
 }
 
 /** Write `text` at `path` so that a reader sees the old file or the new one,
@@ -510,7 +516,12 @@ export function writeJsonAtomic(path: string, value: unknown, mode?: number): vo
  *  it whatever mode it then had; a directory there fails the write, as it did.
  *  A write that fails at any step up to its rename, the rename included, tries
  *  to take the temporary file away. Given `mode`, the file gets that mode. */
-export function writeTextAtomic(path: string, text: string, mode?: number): void {
+export function writeTextAtomic(path: string, text: string, mode?: number, opts: AtomicWriteOptions = {}): void {
+  if (opts.followLink && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) path = realpathSync(path);
+  if (mode === undefined && opts.keepMode) {
+    const had = statSync(path, { throwIfNoEntry: false });
+    if (had?.isFile()) mode = had.mode & 0o777;
+  }
   const tmp = `${path}.tmp`;
   try {
     const left = lstatSync(tmp, { throwIfNoEntry: false });

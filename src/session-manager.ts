@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { JsStore } from '@animalabs/chronicle';
 import { PRIVATE_DIR_MODE } from './update/data-swap.js';
 import { StartRefusal } from './update/host.js';
-import { writeJsonWhole } from './write-json-whole.js';
+import { writeJsonAtomic } from './update/contract.js';
 
 export interface SessionMeta {
   id: string;
@@ -13,6 +13,16 @@ export interface SessionMeta {
   createdAt: string;
   lastAccessedAt: string;
   messageCount?: number;
+}
+
+/** The index can't be read as one: the message names the file, what it holds, where the sessions'
+ *  stores are and the way out. The start prints it as a refusal (one line, exit 1); /session and an
+ *  update's store audit report it as their own error. */
+export class SessionsIndexUnreadable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionsIndexUnreadable';
+  }
 }
 
 export interface SessionIndex {
@@ -97,27 +107,45 @@ export class SessionManager {
       return { version: 1, activeSessionId: '', sessions: {} };
     }
     const raw = readFileSync(this.indexPath, 'utf-8');
+    let parsed: unknown;
     try {
-      return JSON.parse(raw) as SessionIndex;
+      parsed = JSON.parse(raw);
     } catch (error) {
-      // A host or a machine that stopped while the index was being written
-      // left it empty or cut short (#740). Named, with the way out, as a
-      // refusal: the stack of a parse error names no file.
-      throw new StartRefusal(
-        `The sessions index, ${this.indexPath}, isn't the JSON the host wrote ` +
-        `(${error instanceof Error ? error.message : String(error)}; ${raw.length === 0 ? 'the file is empty' : `${raw.length} characters`}). ` +
-        'Nothing was started; the index is as it was, and the sessions\' stores are untouched in ' +
-        `${this.sessionsDir}. Restore the index from a backup (an update keeps one beside the data directory), ` +
-        'or move it aside and start again: the host then begins a new session, and the sessions on disk stay ' +
-        'unlisted until an index names them.',
-      );
+      // A host or a machine that stopped while the index was being written left it empty or cut
+      // short (#740), or a hand edit did. Named with the file: the stack of a parse error names none.
+      throw this.unreadable(`${error instanceof Error ? error.message : String(error)}; ${raw.length === 0 ? 'the file is empty' : `${raw.length} characters`}`);
     }
+    const sessions = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { sessions?: unknown }).sessions : undefined;
+    if (sessions === null || typeof sessions !== 'object' || Array.isArray(sessions)) {
+      const what = parsed === null ? 'null' : Array.isArray(parsed) ? 'an array' : typeof parsed !== 'object' ? `a ${typeof parsed}` : 'an object without a "sessions" object';
+      throw this.unreadable(`it parses, but as ${what}`);
+    }
+    return parsed as SessionIndex;
   }
 
-  /** Written whole, so a stop mid-write leaves the index as it was (#740). */
+  private unreadable(why: string): SessionsIndexUnreadable {
+    let ids: string[] = [];
+    try {
+      ids = readdirSync(this.sessionsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+    } catch { /* no sessions directory: nothing to list */ }
+    const shown = ids.length > 8 ? `${ids.slice(0, 8).join(', ')}, …` : ids.join(', ');
+    const root = process.env.CONNECTOME_INSTALL_ROOT;
+    return new SessionsIndexUnreadable(
+      `The sessions index, ${this.indexPath}, isn't the JSON the host wrote (${why}). ` +
+      `It is as it was, and the sessions' stores are untouched in ${this.sessionsDir}` +
+      (ids.length > 0 ? ` (${ids.length} session director${ids.length === 1 ? 'y' : 'ies'}, named by id: ${shown})` : '') + '. ' +
+      'To go on, move the file aside: the host then begins a new session, and those sessions stay unlisted until an index names ' +
+      'them (an object with "version": 1, "activeSessionId" and a "sessions" object keyed by id, each entry as the host writes it). ' +
+      (root !== undefined && root !== ''
+        ? `Where this install has switched releases, an update's copy of the data directory is under ${join(root, 'copy')} and dates from that switch, so it lists no session made since.`
+        : 'A host that isn\'t an install keeps no copy of the index.'),
+    );
+  }
+
+  /** Written whole (writeJsonAtomic), so a stop mid-write leaves the index as it was (#740). */
   save(index: SessionIndex): void {
     mkdirSync(this.dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-    writeJsonWhole(this.indexPath, index);
+    writeJsonAtomic(this.indexPath, index);
   }
 
   private generateId(): string {

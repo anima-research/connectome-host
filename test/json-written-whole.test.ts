@@ -1,73 +1,69 @@
 /**
- * Every JSON file the host rewrites is written whole (writeJsonWhole: a file
- * beside it, renamed over it), so a host or a machine that stops mid-write
- * leaves what was there (#740). This test holds the rule over src/: a
- * writeFileSync whose content is JSON.stringify is allowed only where it
- * names a file written once, into a place of its own, with the reason here.
+ * The sessions index, the identity record and the observers file are written
+ * through the host's one atomic writer (writeJsonAtomic in update/contract.ts:
+ * a temporary file, synced, renamed over the file, the directory synced), so a
+ * host or a machine that stops mid-write leaves what was there (#740). The
+ * writer's options this change added are tested here: an existing file keeps
+ * its mode, a link's target is written, a replacer is JSON.stringify's, and a
+ * write that fails leaves nothing beside the file. The agent overlay, the MCPL
+ * servers file and the recipe snapshot write in place on purpose (a single-file
+ * bind mount can't be renamed over), and are not this test's business.
  */
 import { describe, expect, test } from 'bun:test';
-import { lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
-import { writeJsonWhole } from '../src/write-json-whole.js';
+import { join } from 'node:path';
+import { writeJsonAtomic } from '../src/update/contract.js';
 
 const SRC = join(import.meta.dir, '..', 'src');
+/** The writers this change moved: none of them writes its JSON in place, or renames a file of its own, any more. */
+const MOVED = ['session-manager.ts', 'modules/identity-module.ts', 'modules/web-ui-observers.ts'];
 
-/** A direct JSON write, with why it isn't a rewrite. */
-const WRITTEN_ONCE: Record<string, string> = {
-  'commands.ts': "/export writes the conversation to a new file named for the moment; nothing reads it back.",
-  'cli/setup.ts': 'setup writes the first recipe into a directory it found empty or its own.',
-};
-
-const DIRECT_JSON_WRITE = /\bwriteFileSync\(\s*[^,]+,\s*JSON\.stringify\(/g;
-
-function sources(dir: string): string[] {
-  return readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.ts')).map((f) => join(dir, f));
-}
-
-describe('JSON the host rewrites is written whole', () => {
-  test('no JSON file is written in place but the ones written once, named here with the reason', () => {
-    const direct: Record<string, number> = {};
-    for (const file of sources(SRC)) {
-      if (relative(SRC, file) === 'write-json-whole.ts') continue; // the one write every rewrite goes through
-      const matches = readFileSync(file, 'utf-8').match(DIRECT_JSON_WRITE);
-      if (matches) direct[relative(SRC, file)] = matches.length;
+describe('JSON the host rewrites through writeJsonAtomic', () => {
+  test('the moved writers call writeJsonAtomic and write no JSON of their own', () => {
+    for (const file of MOVED) {
+      const text = readFileSync(join(SRC, file), 'utf-8');
+      expect(text, file).toContain('writeJsonAtomic(');
+      expect(text.match(/\bwriteFileSync\(\s*[^;]*JSON\.stringify\(/g) ?? [], file).toEqual([]);
+      expect(text.match(/\brenameSync\([^;]*\.tmp/g) ?? [], file).toEqual([]);
     }
-    expect(Object.keys(direct).sort()).toEqual(Object.keys(WRITTEN_ONCE).sort());
-    for (const [file, reason] of Object.entries(WRITTEN_ONCE)) expect(reason, file).not.toBe('');
   });
 
-  test('writeJsonWhole leaves the file and nothing beside it, follows a link to its target, and keeps an existing file its mode', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'json-whole-'));
+  test('keeps an existing file its mode, follows a link to its target, takes a replacer, and a failed write leaves nothing beside the file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'json-atomic-'));
     try {
       const path = join(dir, 'a.json');
-      writeJsonWhole(path, { n: 1 });
+      writeJsonAtomic(path, { n: 1 }, undefined, { keepMode: true });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": 1\n}\n');
       expect(readdirSync(dir)).toEqual(['a.json']);
-      // Overwrite with a mode: the file that exists keeps its own (an operator may have widened it), whatever is asked.
+      // Overwrite: the file that exists keeps its own mode (an operator may have widened it).
       chmodSync(path, 0o640);
-      writeJsonWhole(path, { n: 2 }, { mode: 0o600 });
+      writeJsonAtomic(path, { n: 2 }, undefined, { keepMode: true });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": 2\n}\n');
       expect(statSync(path).mode & 0o777).toBe(0o640);
-      // With existing: 'set', the mode is held on every write, as a file that carries secrets is.
-      writeJsonWhole(path, { n: 2 }, { mode: 0o600, existing: 'set' });
+      // A mode given wins, as before.
+      writeJsonAtomic(path, { n: 3 }, 0o600, { keepMode: true });
       expect(statSync(path).mode & 0o777).toBe(0o600);
       // A replacer is JSON.stringify's.
-      writeJsonWhole(path, { n: Infinity }, { replacer: (_k, v) => (v === Infinity ? '1e309' : v) });
+      writeJsonAtomic(path, { n: Infinity }, undefined, { replacer: (_k, v) => (v === Infinity ? '1e309' : v) });
       expect(readFileSync(path, 'utf-8')).toBe('{\n  "n": "1e309"\n}\n');
-      // A link: its target is written, and the link stays a link.
+      // A link: its target is written, the link stays a link, and the target keeps its mode.
       const target = join(dir, 'real.json');
-      writeFileSync(target, '{}\n');
+      writeFileSync(target, '{}\n', { mode: 0o644 });
+      chmodSync(target, 0o644);
       const link = join(dir, 'link.json');
       symlinkSync(target, link);
-      writeJsonWhole(link, { via: 'link' });
+      writeJsonAtomic(link, { via: 'link' }, undefined, { followLink: true, keepMode: true });
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(readlinkSync(link)).toBe(target);
       expect(readFileSync(target, 'utf-8')).toBe('{\n  "via": "link"\n}\n');
+      expect(statSync(target).mode & 0o777).toBe(0o644);
       expect(readdirSync(dir).sort()).toEqual(['a.json', 'link.json', 'real.json']);
-      // A path in a directory not yet there.
-      writeJsonWhole(join(dir, 'deep', 'er', 'b.json'), []);
-      expect(readFileSync(join(dir, 'deep', 'er', 'b.json'), 'utf-8')).toBe('[]\n');
+      // A write that can't finish (the path is a directory, so the rename fails) leaves no temporary file.
+      const taken = join(dir, 'taken.json');
+      mkdirSync(taken);
+      expect(() => writeJsonAtomic(taken, { n: 1 })).toThrow();
+      expect(readdirSync(dir).sort()).toEqual(['a.json', 'link.json', 'real.json', 'taken.json']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
