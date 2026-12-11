@@ -1,0 +1,1 @@
+- `/bug`: when git can't list the checkout (the checkout owned by another user, no git on the machine, the one-second timeout), the frames of the host's own code are still named, as they are outside a checkout; before, that failure read as "nothing is tracked" and every host frame was dropped from the report, silently (#746).\n
