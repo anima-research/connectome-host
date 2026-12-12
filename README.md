@@ -825,7 +825,16 @@ unknown-key warning, like those at the other levels.
   (`agent_settings`, WebUI Settings); nothing is deleted from Chronicle
 - **Prompt-cache economics** — cache-stable folding, a 1-hour cache by
   default (`agent.cacheTtl`), and `agent.cacheKeepalive` (on by default for
-  `anthropic`) refreshing an idle agent's cache before it expires
+  `anthropic`) refreshing an idle agent's cache before it expires;
+  on `anthropic` and `bedrock` with the native formatter and prompt caching
+  on, `agent.floatingCacheMarker: true` lets the resident's kv-unified
+  requests float a cache marker onto the newest message of each tool round,
+  where membrane's default leaves it off. Placement is best-effort, and at
+  the default 1h TTL on `anthropic` it pays off on turns with several tool
+  rounds and costs extra on short ones (`docs/DEPLOYMENTS.md`, the folding
+  solver).
+  Subagents float by default; `false` turns the float off for the resident
+  and subagents alike, and leaving it out keeps membrane's default
 - **Cost and quota** — a billing-grade call ledger with a cache verdict per
   call; on subscriptions, quota windows instead of dollars and parking on a
   spent window

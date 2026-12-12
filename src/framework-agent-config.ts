@@ -176,6 +176,8 @@ export interface RecipeCacheSettings {
   promptCaching?: boolean;
   /** The recipe's `agent.cacheTtl`, when it sets one. */
   cacheTtl?: Recipe['agent']['cacheTtl'];
+  /** The recipe's explicit `agent.floatingCacheMarker`, when it sets one. */
+  floatingCacheMarker?: boolean;
   /** The recipe's provider; Bedrock gates caching per model and takes no TTL. */
   provider?: string;
 }
@@ -196,16 +198,21 @@ export function promptCachingFor(settings: RecipeCacheSettings, model: string): 
 
 /**
  * The cache-related agent config fields an agent on `model` gets:
- * `promptCaching` where the recipe or Bedrock's gate decides one, and
- * `cacheTtl` where the recipe sets one and the provider takes it. Bedrock
- * offers only the default 5m cache, so cacheTtl isn't forwarded there;
- * agent-framework sends its own default ('1h') when the host omits it.
+ * `promptCaching` where the recipe or Bedrock's gate decides one,
+ * `cacheTtl` where the recipe sets one and the provider takes it, and
+ * `floatingCacheMarker` as the recipe gives it. Bedrock offers only the
+ * default 5m cache, so cacheTtl isn't forwarded there; agent-framework
+ * sends its own default ('1h') when the host omits it.
  */
-export function cacheSettingsFor(settings: RecipeCacheSettings, model: string): { promptCaching?: boolean; cacheTtl?: Recipe['agent']['cacheTtl'] } {
+export function cacheSettingsFor(
+  settings: RecipeCacheSettings,
+  model: string,
+): { promptCaching?: boolean; cacheTtl?: Recipe['agent']['cacheTtl']; floatingCacheMarker?: boolean } {
   const promptCaching = promptCachingFor(settings, model);
   return {
     ...(settings.cacheTtl && settings.provider !== 'bedrock' && { cacheTtl: settings.cacheTtl }),
     ...(promptCaching !== undefined && { promptCaching }),
+    ...(settings.floatingCacheMarker !== undefined && { floatingCacheMarker: settings.floatingCacheMarker }),
   };
 }
 
@@ -213,6 +220,7 @@ export function recipeCacheSettings(recipe: Recipe): RecipeCacheSettings {
   return {
     ...(recipe.agent.promptCaching !== undefined && { promptCaching: recipe.agent.promptCaching }),
     ...(recipe.agent.cacheTtl && { cacheTtl: recipe.agent.cacheTtl }),
+    ...(recipe.agent.floatingCacheMarker !== undefined && { floatingCacheMarker: recipe.agent.floatingCacheMarker }),
     ...(recipe.agent.provider && { provider: recipe.agent.provider }),
   };
 }
