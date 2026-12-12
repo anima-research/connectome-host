@@ -1527,7 +1527,8 @@ const wakeShape = {
    * ids, or the recipe sets `auxiliaryModel`, a left-out `model` is the
    * host's auxiliary model (README, "auxiliaryModel"), and a left-out
    * `effort` is `none` off `anthropic` and `bedrock`, or where the model
-   * named takes no effort (Haiku 4.5, Sonnet 4.5).
+   * named takes no effort (today Haiku 4.5, Sonnet 4.5 and older ids, and
+   * Haiku 5.5 until #688 lands).
    */
   judge: replyJudge.optional(),
 };

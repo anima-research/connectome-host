@@ -43,8 +43,9 @@ export function buildRetrievalModuleConfig(
 
 export function retrievalModuleConfig(membrane: Membrane, recipe: Recipe): RetrievalModuleConfig {
   const config = buildRetrievalModuleConfig(membrane, recipe.modules?.retrieval, recipe.agent.provider);
-  // Where the recipe names no model and the provider doesn't serve the
-  // module's own Haiku default, the host's auxiliary model, shaped as the
+  // Where the recipe names no model and either sets `auxiliaryModel` or the
+  // provider doesn't serve the module's own Haiku default, the host's
+  // auxiliary model, shaped as the
   // host's other small calls are (auxiliaryRequest): before, every turn's
   // concept extraction on Codex or OpenRouter sent the Haiku id, was
   // refused, and injected no lessons (#649). A model the host chose on the
