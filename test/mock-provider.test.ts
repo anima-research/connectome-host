@@ -141,7 +141,7 @@ describe('the host builds its mock from agent.mock', () => {
       name: 'Home Check',
       agent: { name: 'agent', provider: 'mock', systemPrompt: 'mock' },
       modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, identity: true },
-      mcplServers: { docs: { url: 'wss://docs.example', access: 'docs@id.example' } },
+      mcpServers: { docs: { url: 'wss://docs.example', access: 'docs@id.example' } },
     }));
     const child = spawn(process.execPath, [INDEX_PATH, recipePath], {
       cwd: dir,
