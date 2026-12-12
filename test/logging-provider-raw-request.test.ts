@@ -127,6 +127,24 @@ describe('LoggingProviderAdapter and the raw request', () => {
     expect(record!.rawRequest).toEqual(request as unknown as Record<string, unknown>);
   });
 
+  test('the kinds come in an order: a stop reason the provider named wins over arguments that did not parse', async () => {
+    // A Chat Completions `length` round through the compatible or OpenRouter adapters: a tool_use block with
+    // unparseable input under stopReason max_tokens. The first kind applies, and the row names no unparseable tool.
+    const path = logFile();
+    const length = {
+      content: [{ type: 'tool_use', id: 'c_1', name: 'zz_tool', input: {}, unparseableInput: '{"path": "/ro' }],
+      stopReason: 'max_tokens',
+      providerStopReason: 'length',
+      usage: { inputTokens: 3, outputTokens: 2 },
+      raw: { id: 'chatcmpl-9', choices: [{ finish_reason: 'length' }] },
+    } as unknown as ProviderResponse;
+    await new LoggingProviderAdapter(answering(length), path, { fullPayloads: false }).complete(request);
+    const [record] = records(path);
+    expect(record!.anomaly).toMatchObject({ kind: 'tool_use_with_stop_reason', stopReason: 'max_tokens' });
+    expect(record!.anomaly).not.toHaveProperty('unparseableToolNames');
+    expect(record!.rawRequest).toEqual(request as unknown as Record<string, unknown>);
+  });
+
   test('a Responses tool call the provider cut off keeps the raw request and carries anomaly, though membrane reports tool_use', async () => {
     const path = logFile();
     // membrane maps a function_call to stopReason 'tool_use' before it reads
@@ -154,7 +172,7 @@ describe('LoggingProviderAdapter and the raw request', () => {
     expect(records(path2)[0]!.rawRequest).toEqual(request as unknown as Record<string, unknown>);
     // A completed tool round is not flagged.
     const path3 = logFile();
-    const whole = { ...incompleteOnly, raw: { id: 'resp_w', status: 'completed', output: [] } } as unknown as ProviderResponse;
+    const whole = { ...incompleteOnly, providerStopReason: 'completed', raw: { id: 'resp_w', status: 'completed', output: [] } } as unknown as ProviderResponse;
     await new LoggingProviderAdapter(answering(whole), path3, { fullPayloads: false }).complete(request);
     expect('anomaly' in records(path3)[0]!).toBe(false);
     expect('rawRequest' in records(path3)[0]!).toBe(false);

@@ -402,13 +402,15 @@ queued.
   compatible lane, mock) has a simpler rule: the raw request on every
   non-cancelled failure, each retry attempt in full within the 16 MiB line
   bound, with no run, no hash dedup and no budget; on refusals; on anomalous
-  responses (the row's `anomaly` only; no stderr line): a client tool call
-  under another stop reason (`tool_use_with_stop_reason`), one whose
-  arguments didn't parse as an object on any provider
-  (`tool_use_unparseable_input`), or one in a Responses response with status
-  `incomplete` (`tool_use_cut_off`); when more than one applies,
-  `tool_use_with_stop_reason` wins, so a Chat Completions tool call cut at
-  the token limit reads as that kind with `stopReason: 'max_tokens'`; and on
+  responses (the row's `anomaly` only; no stderr line), in a fixed order where
+  the first that applies wins: a client tool call under another stop reason
+  (`tool_use_with_stop_reason`), then one in a Responses response with status
+  `incomplete` (`tool_use_cut_off`, whose row lists `unparseableToolNames`
+  where the cut arguments didn't parse), then one whose arguments didn't
+  parse as an object on any provider (`tool_use_unparseable_input`); so a
+  Chat Completions tool call cut at the token limit reads as the first kind
+  with `stopReason: 'max_tokens'`, and a Codex or Responses call cut at
+  `max_output_tokens` as the second; and on
   a cancelled call only with
   `LLM_CALLS_FULL_PAYLOADS=1`, which keeps the request on every call.
   Bedrock's keeps it on errors only.
