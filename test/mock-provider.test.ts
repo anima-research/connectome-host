@@ -132,4 +132,27 @@ describe('the host builds its mock from agent.mock', () => {
       await done;
     }
   }, 60_000);
+
+  test('a start with a malformed IDENTITY_HOME is refused for the home, not for an access that names it right', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chost-identity-home-'));
+    dirs.push(dir);
+    const recipePath = join(dir, 'recipe.json');
+    writeFileSync(recipePath, JSON.stringify({
+      name: 'Home Check',
+      agent: { name: 'agent', provider: 'mock', systemPrompt: 'mock' },
+      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, identity: true },
+      mcplServers: { docs: { url: 'wss://docs.example', access: 'docs@id.example' } },
+    }));
+    const child = spawn(process.execPath, [INDEX_PATH, recipePath], {
+      cwd: dir,
+      env: { ...process.env, DATA_DIR: join(dir, 'data'), IDENTITY_HOME: 'https://id.example' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let err = '';
+    child.stderr!.on('data', (c: Buffer) => { err += c.toString('utf-8'); });
+    const code = await new Promise<number | null>((r) => child.on('close', (c) => r(c)));
+    expect(code).toBe(1);
+    expect(err).toContain('is a URL');
+    expect(err).not.toContain("names a home this host isn't set up with");
+  }, 60_000);
 });
