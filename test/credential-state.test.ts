@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { CredentialMonitor, accountRefusal, isAuthFailure, type CredentialSource } from '../src/credential-state.js';
 import { QuotaMeter, type QuotaSource, type QuotaWindow } from '../src/quota-meter.js';
 import { runPanelOp } from '../src/web/panel-data.js';
@@ -707,7 +707,7 @@ describe('CredentialMonitor — account refusals', () => {
       monitor.observeError(typed(LIMIT));
       const s = monitor.snapshot();
       expect(s.kind).toBe('account-refused');
-      // The return time rides in `until` alone; /auth and the notices print it on their own line.
+      // The return time rides in the message and in `until`; /auth and the notices print it on their own line.
       expect(s.message).toBe(`anthropic refuses the account: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z — not the credential (${LIMIT})`);
       expect(s.until).toBe(Date.UTC(2026, 11, 9));
       expect(s.reason).toBe('usage-limit');
@@ -794,6 +794,32 @@ describe('CredentialMonitor — account refusals', () => {
       monitor.observeSuccess();
       expect((monitor as unknown as { untilTimer: unknown }).untilTimer).toBeNull();
     } finally { monitor.dispose(); }
+  });
+
+  test('a wait longer than a step re-arms step by step, and settles only at the end', () => {
+    const until = Date.UTC(2026, 11, 9);
+    let clock = until - 150 * 60_000;
+    const armed: Array<{ fn: () => void; ms: number }> = [];
+    const timeouts = spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms: number) => {
+      armed.push({ fn, ms });
+      return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    const { monitor } = harness({ now: () => clock });
+    try {
+      const before = armed.length;
+      monitor.observeError(typed(LIMIT));
+      const steps = () => armed.slice(before).map((a) => a.ms);
+      expect(steps()).toEqual([3_600_000]);
+      clock += 3_600_000; armed.at(-1)!.fn();
+      expect(steps()).toEqual([3_600_000, 3_600_000]);
+      expect(monitor.snapshot().kind).toBe('account-refused');
+      clock += 3_600_000; armed.at(-1)!.fn();
+      expect(steps()).toEqual([3_600_000, 3_600_000, 1_800_000]);
+      expect(monitor.snapshot().kind).toBe('account-refused');
+      clock += 1_800_000; armed.at(-1)!.fn();
+      expect(steps()).toHaveLength(3);
+      expect(monitor.snapshot().kind).not.toBe('account-refused');
+    } finally { timeouts.mockRestore(); monitor.dispose(); }
   });
 
   test('a refusal without a time arms no timer; dispose drops an armed one', async () => {
