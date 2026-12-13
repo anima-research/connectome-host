@@ -6,7 +6,9 @@
  * the value they take and why. The walk finds the fields by name, so a new one
  * declared with a bare `number()` or `text()` fails here, with its path
  * (#653, #656, #724). The walk reads unions, intersections, both ends of a
- * pipe, arrays, tuples, records, maps and lazy schemas, however nested.
+ * pipe, arrays, tuples and a tuple's rest, records, maps, sets and lazy
+ * schemas, however nested, and fails loudly on a container kind it doesn't
+ * read.
  */
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
@@ -17,7 +19,7 @@ type Found = { path: string; field: z.ZodType };
 /** The schema under optional / nullable / default / readonly / catch wrappers and a lazy thunk. */
 function unwrap(field: z.ZodType): z.ZodType {
   let f: z.ZodType = field;
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i <= 16; i++) {
     if (f instanceof z.ZodOptional || f instanceof z.ZodNullable || f instanceof z.ZodDefault || f instanceof z.ZodPrefault
       || f instanceof z.ZodReadonly || f instanceof z.ZodNonOptional || f instanceof z.ZodCatch) f = f.unwrap() as z.ZodType;
     else if (f instanceof z.ZodLazy) f = f.unwrap() as z.ZodType;
@@ -51,7 +53,7 @@ function objectsUnder(field: z.ZodType, path: string, depth: number): Array<[z.Z
     else {
       // A kind that holds schemas this walk doesn't read would hide fields: said loudly, so the guard keeps its promise as the schema grows.
       const def = (b as { def: Record<string, unknown> }).def;
-      for (const key of ['innerType', 'shape', 'element', 'valueType', 'items', 'options', 'left', 'right', 'in', 'out']) {
+      for (const key of ['innerType', 'shape', 'element', 'valueType', 'items', 'options', 'left', 'right', 'in', 'out', 'input', 'output']) {
         if (key in def) throw new Error(`the walk doesn't read a ${b.constructor.name} (its def has ${key}) at ${path || 'the root'}`);
       }
     }

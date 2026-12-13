@@ -432,7 +432,7 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     expect(zero.checked && !zero.fits && zero.refusal).toMatch(/lower strategy\.recentWindowTokens to 0[;.]/i);
   });
 
-  test('the one whole budget that loads is named as that, for a recipe with no budget, with empty windows, and above a fractional maxTokens', () => {
+  test('the one whole budget that loads is named as that, for a recipe with no budget, with empty windows, and at maxTokens', () => {
     const prompt = promptOfAbout(150_000);
     const tail = 200_000 - defaultTokenEstimator(prompt) - 32_000 - 4_000;
     const noBudget = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: prompt, maxTokens: 16_384, strategy: { type: 'autobiographical', headWindowTokens: 4_000, recentWindowTokens: tail, overBudgetGraceRatio: 0 } } }), HAIKU);
@@ -442,8 +442,8 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     const empty = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: full, maxTokens: 16_384, contextBudgetTokens: 10_000, strategy: { type: 'autobiographical', headWindowTokens: 0, recentWindowTokens: 0 } } }), HAIKU);
     expect(empty.checked && !empty.fits && empty.refusal).toContain('Set the budget to 16,385, the one whole budget this check accepts, counting no tools;');
     // A budget at maxTokens is told the same, and the one just above it loads.
-    const fractional = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: full, maxTokens: 16_384, contextBudgetTokens: 16_384, strategy: { type: 'passthrough' } } }), HAIKU);
-    expect(fractional.checked && !fractional.fits && fractional.refusal).toContain('Set the budget to 16,385, the one whole budget this check accepts, counting no tools;');
+    const atBudget = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: full, maxTokens: 16_384, contextBudgetTokens: 16_384, strategy: { type: 'passthrough' } } }), HAIKU);
+    expect(atBudget.checked && !atBudget.fits && atBudget.refusal).toContain('Set the budget to 16,385, the one whole budget this check accepts, counting no tools;');
     expect(recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: full, maxTokens: 16_384, contextBudgetTokens: 16_385, strategy: { type: 'passthrough' } } }), HAIKU)).toEqual({ checked: true, fits: true });
   });
 
@@ -457,8 +457,8 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     const way = /lower agent\.maxTokens to between ([\d,]+) and ([\d,]+)/i.exec(thinking.checked && !thinking.fits ? thinking.refusal : '');
     expect(way).not.toBeNull();
     expect(num(way![1]!)).toBeGreaterThan(10_000);
-    const fractional = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: '', maxTokens: 16_384, contextBudgetTokens: 16_000, strategy: { type: 'passthrough' } } }), HAIKU);
-    expect(fractional.checked && !fractional.fits && fractional.refusal).toMatch(/raise the budget above agent\.maxTokens/i);
+    const aboveBudget = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: '', maxTokens: 16_384, contextBudgetTokens: 16_000, strategy: { type: 'passthrough' } } }), HAIKU);
+    expect(aboveBudget.checked && !aboveBudget.fits && aboveBudget.refusal).toMatch(/raise the budget above agent\.maxTokens/i);
     expect(recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: '', maxTokens: 16_384, contextBudgetTokens: 16_385, strategy: { type: 'passthrough' } } }), HAIKU)).toEqual({ checked: true, fits: true });
     // A fractional maxTokens no longer loads: it went out as the provider's max_tokens as it was.
     expect(() => validateRecipe({ name: 'fit', agent: { systemPrompt: '', maxTokens: 16_384.5 } })).toThrow(/agent\.maxTokens/);
