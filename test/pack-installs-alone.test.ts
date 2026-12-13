@@ -40,6 +40,9 @@ function standIn(pkg: Record<string, unknown>, index = HOST, extra: Record<strin
     "dist/web/index.html": '<!doctype html>\n<link rel="stylesheet" href="/assets/app.css">\n<script type="module" src="./assets/app.js"></script>\n<script src="//cdn.example.invalid/x.js"></script>\n<a href="https://example.invalid/">x</a><a href="#top">top</a>\n',
     "dist/web/assets/app.css": "body {}\n",
     "dist/web/assets/app.js": "export {};\n",
+    // The notices file the Web UI build writes (web/vite.config.ts), with a section for each of web/package.json's dependencies.
+    "dist/web/THIRD-PARTY-NOTICES.txt": "Third-party notices.\n\nzz-lib 1.0.0 (MIT)\n\n--- LICENSE ---\n\nMIT License. Copyright (c) zz.\n",
+    "web/package.json": JSON.stringify({ name: "zz-web", private: true, dependencies: { "zz-lib": "^1.0.0", "@types/zz-lib": "^1.0.0" } }),
     ...extra,
   };
   for (const [path, text] of Object.entries(files)) {
@@ -145,6 +148,26 @@ test("a package that carries the Web UI's index.html without the files it names 
   assert.match(
     result.stderr,
     /pack-installs-alone: the installed zz-host-1\.0\.0\.tgz's dist\/web\/index\.html names assets\/app\.css, assets\/app\.js, which aren't in the package: package\.json's files must list all of dist\/web, or the Web UI is a blank page\.\n$/,
+  );
+}, TIMEOUT_MS);
+
+test("a package whose dist/web has no third-party notices fails: the bundle redistributes its dependencies", async () => {
+  const dir = standIn({});
+  rmSync(join(dir, "dist/web/THIRD-PARTY-NOTICES.txt"));
+  const result = await check(dir);
+  assert.equal(result.code, 1);
+  assert.match(
+    result.stderr,
+    /pack-installs-alone: the installed zz-host-1\.0\.0\.tgz has no dist\/web\/THIRD-PARTY-NOTICES\.txt: the Web UI bundle redistributes its dependencies, and their license notices travel in that file \(web\/vite\.config\.ts writes it at build; #698\)\.\n$/,
+  );
+}, TIMEOUT_MS);
+
+test("a notices file with no section for a dependency web/package.json bundles fails, naming it", async () => {
+  const result = await check(standIn({}, HOST, { "dist/web/THIRD-PARTY-NOTICES.txt": "Third-party notices.\n\nother-lib 2.0.0 (MIT)\n" }));
+  assert.equal(result.code, 1);
+  assert.match(
+    result.stderr,
+    /pack-installs-alone: dist\/web\/THIRD-PARTY-NOTICES\.txt in the installed zz-host-1\.0\.0\.tgz has no section for zz-lib, which web\/package\.json bundles: the notices plugin reads the packages the chunks hold, so either the dependency isn't bundled any more, or the plugin missed it\.\n$/,
   );
 }, TIMEOUT_MS);
 

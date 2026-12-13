@@ -201,7 +201,8 @@ function main() {
           "license notices travel in that file (web/vite.config.ts writes it at build; #698).",
       );
     }
-    const bundled = Object.keys(JSON.parse(readFileSync("web/package.json", "utf8")).dependencies ?? {}).filter((name) => !name.startsWith("@types/"));
+    const webPackage = existsSync("web/package.json") ? JSON.parse(readFileSync("web/package.json", "utf8")) : {};
+    const bundled = Object.keys(webPackage.dependencies ?? {}).filter((name) => !name.startsWith("@types/"));
     const noticed = readFileSync(join(installed, notices), "utf8");
     const unnoticed = bundled.filter((name) => !new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d`, "m").test(noticed));
     if (unnoticed.length > 0) {
