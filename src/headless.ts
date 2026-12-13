@@ -354,7 +354,6 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   if (atStart === 'moved') log(`headless.log was over ${HEADLESS_LOG_MAX_BYTES} bytes and was moved to headless.log.1`);
   else if (atStart instanceof Error) log(`headless.log is over ${HEADLESS_LOG_MAX_BYTES} bytes and couldn't be moved to headless.log.1: ${atStart.message}`);
   const recipeWarnings = takeRecipeWarnings();
-  for (const warning of recipeWarnings) log(`warning: ${warning}`);
 
   // Bun's console writes to the descriptors itself (above), so what the host
   // and agent-framework say through console.error and console.warn never
@@ -369,11 +368,20 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // back as they were, so `print` here is what they were before the capture.
   // Once the log has ended, the print alone: writeLog would print it again.
   const boot = takeBootConsole();
-  // A recipe warning is said through console.warn and noted for this log both
-  // (framework-agent-config.ts): written above as `warning: …`, its console
-  // line is not written a second time.
-  const noted = new Set(recipeWarnings);
-  for (const line of boot.lines) if (!noted.has(line)) writeLogPrinted(`${line}\n`);
+  // A recipe warning is noted for this log (noteRecipeWarning) and, by most
+  // producers, said through console.warn as the same text, so it is in the
+  // boot buffer too. It is written once, as `warning: …`, where its console
+  // line stands, so the log keeps the order things were said in; one boot
+  // line per noting, so a text said twice and noted once keeps its second
+  // line. A warning noted and never said (one printed through console.log)
+  // is written after the boot lines.
+  const noted = new Map<string, number>();
+  for (const warning of recipeWarnings) noted.set(warning, (noted.get(warning) ?? 0) + 1);
+  for (const line of boot.lines) {
+    const left = noted.get(line) ?? 0;
+    if (left > 0) { noted.set(line, left - 1); log(`warning: ${line}`); } else writeLogPrinted(`${line}\n`);
+  }
+  for (const [warning, left] of noted) for (let i = 0; i < left; i++) log(`warning: ${warning}`);
   if (boot.dropped > 0) log(`${boot.dropped} more console lines were said while the host booted than the ${boot.lines.length} kept above`);
   for (const level of ['error', 'warn'] as const) {
     const print = console[level];

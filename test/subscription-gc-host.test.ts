@@ -44,9 +44,9 @@ async function until(check: () => boolean, label: string, ms = 30_000): Promise<
   }
 }
 
-// Under Bun, console lines bypass the headless runtime's redirect and reach
-// the child's own stdout and stderr (headless.ts). headless.log takes the
-// warnings queued before the runtime started.
+// headless.log takes the boot console lines and the recipe warnings noted
+// before the runtime started; a warning that was also said through
+// console.warn is written once, as `warning: …` (headless.ts).
 test('a real start names the missing server once, a session switch does not again, and each start\'s module knows the host\'s servers', async () => {
   const data = join(root, 'data');
   const log = join(data, 'headless.log');
