@@ -194,6 +194,22 @@ function main() {
           `in the package: package.json's files must list all of ${dirname(WEB_UI)}, or the Web UI is a blank page.`,
       );
     }
+    const notices = join(dirname(WEB_UI), "THIRD-PARTY-NOTICES.txt");
+    if (!existsSync(join(installed, notices))) {
+      throw new CheckError(
+        `the installed ${packed.filename} has no ${notices}: the Web UI bundle redistributes its dependencies, and their ` +
+          "license notices travel in that file (web/vite.config.ts writes it at build; #698).",
+      );
+    }
+    const bundled = Object.keys(JSON.parse(readFileSync("web/package.json", "utf8")).dependencies ?? {}).filter((name) => !name.startsWith("@types/"));
+    const noticed = readFileSync(join(installed, notices), "utf8");
+    const unnoticed = bundled.filter((name) => !new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d`, "m").test(noticed));
+    if (unnoticed.length > 0) {
+      throw new CheckError(
+        `${notices} in the installed ${packed.filename} has no section for ${some(unnoticed)}, which web/package.json bundles: ` +
+          "the notices plugin reads the packages the chunks hold, so either the dependency isn't bundled any more, or the plugin missed it.",
+      );
+    }
     if (!existsSync(join(installed, "tsconfig.json"))) {
       throw new CheckError(
         `the installed ${packed.filename} has no tsconfig.json: package.json's files must list it, since the package ships ` +
