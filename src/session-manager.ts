@@ -29,8 +29,10 @@ export class SessionsIndexUnreadable extends Error {
 function entryFault(key: string, entry: unknown): string | undefined {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return `is ${entry === null ? 'null' : Array.isArray(entry) ? 'an array' : `a ${typeof entry}`}, not an object`;
   const e = entry as Record<string, unknown>;
-  if (e.id !== key) return typeof e.id === 'string' ? `has "id" ${JSON.stringify(e.id)}, not its key` : 'has no string "id"';
-  for (const field of ['name', 'createdAt', 'lastAccessedAt'] as const) {
+  // The id may differ from the key: a start finds the store by the id the
+  // entry holds, and the audit by both (update-audit-stores' test), so a
+  // mismatch is a session the index names twice, not a file the host didn't write.
+  for (const field of ['id', 'name', 'createdAt', 'lastAccessedAt'] as const) {
     if (typeof e[field] !== 'string') return `has no string ${JSON.stringify(field)}`;
   }
   return undefined;
@@ -156,7 +158,7 @@ export class SessionManager {
       (ids.length > 0 ? ` (${ids.length} session director${ids.length === 1 ? 'y' : 'ies'}, named by id: ${shown})` : '') + '. ' +
       'To go on, move the file aside: the next start begins a new session, and those sessions stay unlisted until an index names ' +
       'them (an object with "version": 1, a string "activeSessionId" and a "sessions" object keyed by id, each entry an object ' +
-      'with string "id" equal to its key, "name", "createdAt" and "lastAccessedAt"). ' +
+      'with string "id", "name", "createdAt" and "lastAccessedAt"). ' +
       (root !== null
         ? `Where this install has switched releases, an update's copy of the data directory is under ${join(root, 'copy')}, whose copy.json names each copied item's path and which release and time the copy is from; it lists no session made since.`
         : "This host wasn't started through an install's entry point, so it can't name a copy; if it is a fleet child of an install, its data directory is in that install's copy, under <install root>/copy."),

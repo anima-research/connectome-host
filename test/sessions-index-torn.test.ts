@@ -31,7 +31,7 @@ const words = (data: string, why: string, found = '', copy = NO_COPY) =>
   `The sessions index, ${join(data, 'sessions.json')}, isn't the JSON the host wrote (${why}). It is as it was, and the ` +
   `sessions' stores are untouched in ${join(data, 'sessions')}${found}. To go on, move the file aside: the next start begins ` +
   'a new session, and those sessions stay unlisted until an index names them (an object with "version": 1, a string "activeSessionId" ' +
-  'and a "sessions" object keyed by id, each entry an object with string "id" equal to its key, "name", "createdAt" and ' +
+  'and a "sessions" object keyed by id, each entry an object with string "id", "name", "createdAt" and ' +
   `"lastAccessedAt"). ${copy}`;
 
 async function start(data: string): Promise<{ exitCode: number; stderr: string; reachedSocket: boolean }> {
@@ -116,7 +116,7 @@ describe('a torn sessions index', () => {
       [{ version: 1, activeSessionId: 7, sessions: {} }, 'its "activeSessionId" is a number, not a string'],
       [{ version: 1, activeSessionId: 'id-a', sessions: { 'id-a': 5 } }, 'its entry "id-a" is a number, not an object'],
       [{ version: 1, activeSessionId: 'id-a', sessions: { 'id-a': {} } }, 'its entry "id-a" has no string "id"'],
-      [{ version: 1, activeSessionId: 'id-a', sessions: { 'id-a': { ...entry, id: 'id-b' } } }, 'its entry "id-a" has "id" "id-b", not its key'],
+      [{ version: 1, activeSessionId: 'id-a', sessions: { 'id-a': { ...entry, id: 7 } } }, 'its entry "id-a" has no string "id"'],
       [{ version: 1, activeSessionId: 'id-a', sessions: { 'id-a': { ...entry, lastAccessedAt: 3 } } }, 'its entry "id-a" has no string "lastAccessedAt"'],
     ] as const) {
       expect(refusalOf(JSON.stringify(index)).message).toBe(words(data, `it parses, but ${why}`, found));
