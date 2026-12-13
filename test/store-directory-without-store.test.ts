@@ -6,7 +6,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { handleCommand } from '../src/commands.js';
-import { SessionManager, STORE_FILES_BESIDE_MANIFEST, tornStoreReason } from '../src/session-manager.js';
+import { SessionManager, STORE_PAST_FILES, tornStoreReason } from '../src/session-manager.js';
+
+/** What a copy cut before records.log is in place leaves beside a MANIFEST
+ *  (#738), by the files removed from a real store. */
+const TORN_SHAPES = { 'the MANIFEST alone': [...STORE_PAST_FILES, 'state-indexes.bin'], 'the MANIFEST and state-indexes.bin': STORE_PAST_FILES } as const;
 import { trackOperatorWork } from '../src/session-switch.js';
 
 type App = Parameters<typeof handleCommand>[1];
@@ -303,14 +307,15 @@ describe('/session switch', () => {
     });
   }
 
-  // A torn copy of a store (#738): a real store with one of the files beside
-  // its MANIFEST removed, as an rsync cut while copying that file leaves it.
-  for (const file of STORE_FILES_BESIDE_MANIFEST) {
-    test(`/session switch to a session whose store holds a MANIFEST and no ${file} is refused, and the session that runs goes on`, () => {
+  // A torn copy of a store (#738): a real store with its past removed, as a
+  // copy cut before records.log is in place leaves it. Chronicle would open
+  // it as a store with no past, so the reason is the host's.
+  for (const [shape, files] of Object.entries(TORN_SHAPES)) {
+    test(`/session switch to a session whose store holds ${shape} is refused, and the session that runs goes on`, () => {
       const { app, sessions, first, other } = appOn(join(root, 'data'));
       const dir = sessions.getStorePath(other.id);
       makeRealStore(dir);
-      rmSync(join(dir, file));
+      for (const file of files) rmSync(join(dir, file));
       const before = contents(dir);
 
       const result = handleCommand(`/session switch ${other.id}`, app);
@@ -400,7 +405,7 @@ describe('scripts/warmup-session.ts', () => {
     const torn = sessions.createSession('Torn');
     const tornDir = sessions.getStorePath(torn.id);
     makeRealStore(tornDir);
-    rmSync(join(tornDir, 'records.log'));
+    for (const file of STORE_PAST_FILES) rmSync(join(tornDir, file));
     const tornBefore = contents(tornDir);
 
     for (const [session, dir] of [[empty, emptyDir], [absent, absentDir], [torn, tornDir]] as const) {
@@ -420,28 +425,30 @@ describe('scripts/warmup-session.ts', () => {
 });
 
 describe('a torn copy of a store (#738)', () => {
-  // A real store with one of the files Chronicle writes before the MANIFEST
-  // removed: what an rsync cut while copying that file leaves, since it
-  // renames each file into place when complete.
-  const torn = (dir: string, file: string): void => {
+  // A real store with the files its past is in removed: what a copy cut
+  // before records.log is in place leaves (rsync renames each file into
+  // place when complete, in name order). Chronicle opens it as a store with
+  // no past; with records.log it rebuilds the rest, and without records.log
+  // but with state.bin or branches.bin it refuses itself.
+  const torn = (dir: string, files: readonly string[]): void => {
     makeRealStore(dir);
-    rmSync(join(dir, file));
+    for (const file of files) rmSync(join(dir, file));
   };
 
-  for (const file of STORE_FILES_BESIDE_MANIFEST) {
-    test(`a start on a session whose store holds a MANIFEST and no ${file} is refused, naming the file, and nothing is written there`, async () => {
+  for (const [shape, files] of Object.entries(TORN_SHAPES)) {
+    test(`a start on a session whose store holds ${shape} is refused, naming the files, and nothing is written there`, async () => {
       const data = join(root, 'data');
       const sessions = new SessionManager(data);
       const session = sessions.createSession();
       const dir = sessions.getStorePath(session.id);
-      torn(dir, file);
+      torn(dir, files);
       const reason = tornStoreReason(dir)!;
-      expect(reason).toBe(`a MANIFEST is there and ${file} is not: a copy or a move of a store that didn't finish, which would open as a store with no past`);
+      expect(reason).toBe("a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past");
       // Chronicle opens it all the same, as a store with no past, and writes
       // into it: the host's refusal is the only one. A fresh torn copy for the start.
       expect(() => JsStore.open({ path: dir }).close()).not.toThrow();
       rmSync(dir, { recursive: true, force: true });
-      torn(dir, file);
+      torn(dir, files);
       const before = contents(dir);
 
       const { exitCode, stderr, reachedSocket } = await start(data);
@@ -453,12 +460,21 @@ describe('a torn copy of a store (#738)', () => {
     }, 60_000);
   }
 
-  test('a store with every file beside its MANIFEST is no torn copy, and a missing pair is named as a pair', () => {
+  test('a store with records.log beside its MANIFEST is no torn copy, nor is one Chronicle refuses itself; a MANIFEST with none of its past is', () => {
     const dir = join(root, 'whole');
     makeRealStore(dir);
     expect(tornStoreReason(dir)).toBeUndefined();
+    // Without state.bin and state-indexes.bin, Chronicle rebuilds both from the log.
     rmSync(join(dir, 'state.bin'));
     rmSync(join(dir, 'state-indexes.bin'));
-    expect(tornStoreReason(dir)).toStartWith('a MANIFEST is there and state.bin, state-indexes.bin are not: ');
+    expect(tornStoreReason(dir)).toBeUndefined();
+    expect(() => JsStore.open({ path: dir }).close()).not.toThrow();
+    expect(existsSync(join(dir, 'state.bin'))).toBe(true);
+    // Without records.log, with state.bin or branches.bin there, Chronicle refuses it itself.
+    rmSync(join(dir, 'records.log'));
+    expect(tornStoreReason(dir)).toBeUndefined();
+    expect(() => JsStore.open({ path: dir })).toThrow(/records\.log is missing, though/);
+    for (const file of STORE_PAST_FILES) rmSync(join(dir, file), { force: true });
+    expect(tornStoreReason(dir)).toBe("a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past");
   });
 });

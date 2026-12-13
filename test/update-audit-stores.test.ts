@@ -17,7 +17,11 @@ import { buildFrameworkStrategy, standardKvUnifiedConfig, dendriteCreateOptions 
 import { loadExtensions } from '../src/extensions.js';
 import { DEFAULT_RECIPE, loadSavedRecipe, saveRecipe, validateRecipe } from '../src/recipe.js';
 import { OWN_SETTINGS_FILE, ownSettingsDir } from '../src/own-settings-table.js';
-import { SessionManager, STORE_FILES_BESIDE_MANIFEST, tornStoreReason } from '../src/session-manager.js';
+import { SessionManager, STORE_PAST_FILES, tornStoreReason } from '../src/session-manager.js';
+
+/** What a copy cut before records.log is in place leaves beside a MANIFEST
+ *  (#738), by the files removed from a real store. */
+const TORN_SHAPES = { 'the MANIFEST alone': [...STORE_PAST_FILES, 'state-indexes.bin'], 'the MANIFEST and state-indexes.bin': STORE_PAST_FILES } as const;
 import { startFramework } from '../src/start-framework.js';
 import { auditStores, childAuditLimitMs, fleetChildRepair, type AuditOptions } from '../src/update/audit-stores.js';
 import { StartRefusal } from '../src/update/host.js';
@@ -1013,23 +1017,23 @@ describe('the store audit', () => {
     });
   }
 
-  // A torn copy of a store (#738): a real store with one of the files beside
-  // its MANIFEST removed, as an rsync cut while copying that file leaves it.
-  // Chronicle opens it, as a store with no past, so the reason is the host's.
-  for (const file of STORE_FILES_BESIDE_MANIFEST) {
-    test(`a listed session whose store holds a MANIFEST and no ${file} is refused as a torn copy, before any open, and nothing is made there`, async () => {
+  // A torn copy of a store (#738): a real store with its past removed, as a
+  // copy cut before records.log is in place leaves it. Chronicle opens it,
+  // as a store with no past, so the reason is the host's.
+  for (const [shape, files] of Object.entries(TORN_SHAPES)) {
+    test(`a listed session whose store holds ${shape} is refused as a torn copy, before any open, and nothing is made there`, async () => {
       const { dir, stores } = await makeDataDir('data', [
         { namespace: 'agents/agent', crossed: false },
         { namespace: 'agents/agent', crossed: false },
       ]);
-      rmSync(join(stores[1]!, file));
+      for (const file of files) rmSync(join(stores[1]!, file));
       const contents = () => fs.readdirSync(stores[1]!, { recursive: true }).map(String).sort().map((entry) => {
         const path = join(stores[1]!, entry);
         return statSync(path).isFile() ? `${entry}: ${readFileSync(path, 'hex')}` : `${entry}/`;
       });
       const before = contents();
       const reason = tornStoreReason(stores[1]!);
-      expect(reason).toBe(`a MANIFEST is there and ${file} is not: a copy or a move of a store that didn't finish, which would open as a store with no past`);
+      expect(reason).toBe("a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past");
       const { status, lines, failed } = await audit([dir]);
       expect(lines).toEqual([`${stores[0]} (agents/agent): opens`, `${stores[1]} (agents/agent): refused: ${reason}`]);
       expect(failed).toEqual([`${stores[1]} (agents/agent): refused: ${reason}`]);

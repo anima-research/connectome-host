@@ -38,21 +38,26 @@ export type StoreLook =
   | { kind: 'legacy' };
 
 /**
- * The files Chronicle writes before the MANIFEST when it creates a store. A
- * MANIFEST beside a missing one is a copy or a move of a store that didn't
- * finish (rsync writes each file to a temporary name and renames it when
- * complete, in name order, records.log the largest), never a store Chronicle
- * made or left half-made. Chronicle opens such a directory all the same, as
- * a store with no past, so the host refuses it first (#738).
+ * The files a store's past is in. With records.log beside its MANIFEST a
+ * directory is a store whatever else is missing: Chronicle rebuilds
+ * state.bin, state-indexes.bin and branches.bin from the log. Without
+ * records.log but with state.bin or branches.bin, Chronicle refuses it
+ * itself ("records.log is missing, though … holds state.bin and
+ * branches.bin"). With none of the three it is a copy or a move of a store
+ * that didn't finish (rsync writes each file to a temporary name and renames
+ * it when complete, in name order: MANIFEST, blobs, branches.bin,
+ * records.log, …; a cut before branches.bin is in place leaves the MANIFEST
+ * alone), never a store Chronicle made or left half-made, and Chronicle
+ * opens it as a store with no past, so the host refuses it first (#738).
  */
-export const STORE_FILES_BESIDE_MANIFEST = ['records.log', 'state.bin', 'state-indexes.bin', 'branches.bin'] as const;
+export const STORE_PAST_FILES = ['records.log', 'state.bin', 'branches.bin'] as const;
 
 /** Why `dir`, which holds a MANIFEST, is a torn copy of a store, or
- *  undefined where every file a store has is beside it. */
+ *  undefined where its past is beside the MANIFEST, or Chronicle refuses it
+ *  itself. */
 export function tornStoreReason(dir: string): string | undefined {
-  const missing = STORE_FILES_BESIDE_MANIFEST.filter((file) => !existsSync(join(dir, file)));
-  if (missing.length === 0) return undefined;
-  return `a MANIFEST is there and ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not: a copy or a move ` +
+  if (STORE_PAST_FILES.some((file) => existsSync(join(dir, file)))) return undefined;
+  return 'a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move ' +
     'of a store that didn\'t finish, which would open as a store with no past';
 }
 
