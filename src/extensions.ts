@@ -75,14 +75,10 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
-  /** Serve `handler` at `/ext/<path>` on the Web UI, any method, to the
-   *  operator only (basic auth or the full session it mints); a request
-   *  other than GET or HEAD must also come from an allowed origin. `path` is
-   *  one or more segments of letters, digits, `.`, `_` and `-`. */
+  /** Serve `handler` at `/ext/<path>` on the Web UI, to the operator only;
+   *  a write must also come from an allowed origin. */
   registerWebRoute(path: string, handler: WebRouteHandler): void;
-  /** Load a JavaScript module file, by absolute path, in the Web UI's page
-   *  for the operator, after the app: for a control the app doesn't have,
-   *  talking to the extension's own web routes. */
+  /** Load a JavaScript module file, by absolute path, in the operator's Web UI page. */
   registerWebScript(file: string): void;
 }
 
@@ -99,9 +95,7 @@ export interface RegisteredModule {
 export interface ExtensionRegistry {
   strategies: Map<string, StrategyFactory>;
   modules: RegisteredModule[];
-  /** registerWebRoute's handlers, by path under `/ext/`. */
   webRoutes: Map<string, WebRouteHandler>;
-  /** registerWebScript's files, in registration order. */
   webScripts: string[];
 }
 

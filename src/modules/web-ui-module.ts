@@ -156,9 +156,7 @@ export interface WebUiModuleConfig {
   quotaMeter?: QuotaMeter;
   credentials?: CredentialMonitor;
   subscriptionUnmetered?: boolean;
-  /** Extension web routes, by path under `/ext/` (ExtensionApi.registerWebRoute). */
   extensionRoutes?: ReadonlyMap<string, WebRouteHandler>;
-  /** Extension scripts the page loads for the operator (ExtensionApi.registerWebScript). */
   extensionScripts?: readonly string[];
 }
 
@@ -1454,8 +1452,7 @@ export class WebUiModule implements Module {
     }
   }
 
-  /** `/ext/<path>`: an extension's web route, or `/ext/scripts/<n>.js`, its
-   *  n-th script. The operator's only: an observer's session opens none. */
+  /** `/ext/<path>`: an extension's web route, or `/ext/scripts/<n>.js`. Operator only. */
   private async serveExtension(req: Request, url: URL): Promise<Response> {
     const session = sharedServer!.observerSessions.lookup(sessionTokenFromRequest(req));
     if (!this.checkAuth(req) && !(session?.full ?? false)) return this.unauthorized();
