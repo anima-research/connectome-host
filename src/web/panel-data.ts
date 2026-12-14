@@ -714,6 +714,18 @@ function describeReadFailure(error: unknown): string {
   return READ_FAILURE_UNDESCRIBED;
 }
 
+/** An agent's compression debt walks every chunk (0.3-0.4 s on a large resident), so /healthz reuses it for 10 s. */
+const DEBT_TTL_MS = 10_000;
+const debtReads = new WeakMap<object, { at: number; value: unknown }>();
+
+export function cachedDebt(agent: object, read: () => unknown, now = Date.now()): unknown {
+  const kept = debtReads.get(agent);
+  if (kept && now >= kept.at && now - kept.at < DEBT_TTL_MS) return kept.value;
+  const value = read();
+  debtReads.set(agent, { at: now, value });
+  return value;
+}
+
 function perAgentHealth(
   app: PanelAppRef,
   section: string,
@@ -738,7 +750,8 @@ function perAgentHealth(
  * on a host with a credential monitor; by agent, compressionQuarantine,
  * compressionDebt, loadRepair, contextComposition and runtimeSettings, and
  * readFailures naming the reads that threw; `callLedger` when a ledger is
- * wired; and `update`. Every read is cheap: no compile, no count_tokens.
+ * wired; and `update`. Every read is cheap: no compile, no count_tokens, and
+ * the compression debt is reused for 10 s.
  */
 export function buildHealthSnapshot(app: PanelAppRef): Record<string, unknown> {
   const fw = app.framework as unknown as { healthSnapshot?: () => Record<string, unknown> };
@@ -778,9 +791,9 @@ export function buildHealthSnapshot(app: PanelAppRef): Record<string, unknown> {
   // behind it.
   try {
     (snapshot as Record<string, unknown>).compressionDebt = perAgentHealth(app, 'compressionDebt', readFailures, (agent) =>
-      (agent.getContextManager() as unknown as {
+      cachedDebt(agent, () => (agent.getContextManager() as unknown as {
         getStrategy?: () => { getCompressionDebt?: () => unknown };
-      }).getStrategy?.()?.getCompressionDebt?.());
+      }).getStrategy?.()?.getCompressionDebt?.()));
   } catch {
   }
   // loadRepair: each agent's newest load-repair report, which its strategy
