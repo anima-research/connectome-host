@@ -31,6 +31,7 @@ import { join, resolve, normalize, dirname, sep as pathSep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Recipe } from '../recipe.js';
+import type { WebRouteHandler } from '../extensions.js';
 import type { SessionManager } from '../session-manager.js';
 import type { BranchState, CommandResult } from '../commands.js';
 import type { CallLedger } from '../call-ledger.js';
@@ -155,6 +156,10 @@ export interface WebUiModuleConfig {
   quotaMeter?: QuotaMeter;
   credentials?: CredentialMonitor;
   subscriptionUnmetered?: boolean;
+  /** Extension web routes, by path under `/ext/` (ExtensionApi.registerWebRoute). */
+  extensionRoutes?: ReadonlyMap<string, WebRouteHandler>;
+  /** Extension scripts the page loads for the operator (ExtensionApi.registerWebScript). */
+  extensionScripts?: readonly string[];
 }
 
 interface WsData {
@@ -1007,6 +1012,8 @@ export class WebUiModule implements Module {
     }
     const url = new URL(req.url);
 
+    if (url.pathname.startsWith('/ext/')) return this.serveExtension(req, url);
+
     // Every route answers GET and HEAD only; anything else is a 405.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
@@ -1447,6 +1454,48 @@ export class WebUiModule implements Module {
     }
   }
 
+  /** `/ext/<path>`: an extension's web route, or `/ext/scripts/<n>.js`, its
+   *  n-th script. The operator's only: an observer's session opens none. */
+  private async serveExtension(req: Request, url: URL): Promise<Response> {
+    const session = sharedServer!.observerSessions.lookup(sessionTokenFromRequest(req));
+    if (!this.checkAuth(req) && !(session?.full ?? false)) return this.unauthorized();
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    // A browser sends Origin on every cross-origin write; requiring a matching
+    // one keeps another page from posting here with the operator's cookie.
+    if (!read && (!req.headers.get('origin') || !this.checkOrigin(req))) return new Response('Forbidden', { status: 403 });
+    const path = url.pathname.slice('/ext/'.length);
+    const script = /^scripts\/(\d+)\.js$/.exec(path);
+    if (script) {
+      const file = this.config.extensionScripts?.[Number(script[1])];
+      if (file === undefined) return new Response('Not Found', { status: 404 });
+      if (!read) return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+      try {
+        return new Response(await readFile(file), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' } });
+      } catch (err) {
+        console.error(`[webui] extension script ${file} couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
+        return new Response('Not Found', { status: 404 });
+      }
+    }
+    const handler = this.config.extensionRoutes?.get(path);
+    if (!handler) return Response.json({ error: `Unknown extension route: ${url.pathname}` }, { status: 404 });
+    try {
+      return await handler(req);
+    } catch (err) {
+      console.error(`[webui] extension route ${url.pathname} failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      return Response.json({ error: 'the extension route failed' }, { status: 500 });
+    }
+  }
+
+  /** index.html with a module script tag for each extension script, before `</body>`. */
+  private withExtensionScripts<T extends Buffer>(data: T): T | string {
+    const count = this.config.extensionScripts?.length ?? 0;
+    if (count === 0) return data;
+    const tags = Array.from({ length: count }, (_, i) => `<script type="module" src="/ext/scripts/${i}.js"></script>`).join('');
+    const html = data.toString('utf8');
+    const at = html.lastIndexOf('</body>');
+    return at < 0 ? html + tags : html.slice(0, at) + tags + html.slice(at);
+  }
+
   private async serveStatic(
     requestedPath: string,
     opts: { spaFallback?: boolean } = {},
@@ -1464,7 +1513,8 @@ export class WebUiModule implements Module {
         return this.serveStatic(join(requestedPath, 'index.html'), opts);
       }
       const data = await readFile(safePath);
-      return new Response(data, { headers: { 'content-type': mimeFor(safePath), 'cache-control': cacheControlFor(safePath) } });
+      const body = safePath === join(root, 'index.html') ? this.withExtensionScripts(data) : data;
+      return new Response(body, { headers: { 'content-type': mimeFor(safePath), 'cache-control': cacheControlFor(safePath) } });
     } catch {
       if (!spaFallback) {
         return new Response('Not Found', { status: 404 });
@@ -1472,7 +1522,7 @@ export class WebUiModule implements Module {
       try {
         const indexPath = join(sharedServer!.staticRoot, 'index.html');
         const data = await readFile(indexPath);
-        return new Response(data, { headers: { 'content-type': 'text/html', 'cache-control': cacheControlFor(indexPath) } });
+        return new Response(this.withExtensionScripts(data), { headers: { 'content-type': 'text/html', 'cache-control': cacheControlFor(indexPath) } });
       } catch {
         return new Response(
           `WebUI bundle not found at ${sharedServer!.staticRoot}. ${BUNDLE_REMEDY}`,

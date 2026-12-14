@@ -143,6 +143,27 @@ describe('loadExtensions', () => {
     expect(registry.modules[0]!.config).toEqual({ marker: 'hello' });
   });
 
+  test('registers web routes and scripts, and refuses a bad path, a duplicate route or a relative script', async () => {
+    const ok = writeExtension('web-ok.mjs', `
+      export function register(api) {
+        api.registerWebRoute('voice/transcribe', () => new Response('ok'));
+        api.registerWebScript('/opt/ext/mic.js');
+      }
+    `);
+    const registry = await loadExtensions(validateRecipe(baseRecipe({ extensions: { web: { kind: 'module', path: ok } } })));
+    expect([...registry.webRoutes.keys()]).toEqual(['voice/transcribe']);
+    expect(registry.webScripts).toEqual(['/opt/ext/mic.js']);
+    for (const [file, call, message] of [
+      ['web-dots.mjs', "api.registerWebRoute('../x', () => new Response(''))", /must be segments/],
+      ['web-scripts.mjs', "api.registerWebRoute('scripts/0.js', () => new Response(''))", /not under "scripts"/],
+      ['web-twice.mjs', "api.registerWebRoute('a', () => new Response('')); api.registerWebRoute('a', () => new Response(''))", /already registered/],
+      ['web-relative.mjs', "api.registerWebScript('mic.js')", /absolute path to a \.js file/],
+    ] as const) {
+      const path = writeExtension(file, `export function register(api) { ${call}; }`);
+      await expect(loadExtensions(validateRecipe(baseRecipe({ extensions: { web: { kind: 'module', path } } })))).rejects.toThrow(message);
+    }
+  });
+
   test('accepts a default-export register function', async () => {
     const path = writeExtension('default.mjs', `
       export default function (api) {

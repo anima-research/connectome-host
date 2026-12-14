@@ -75,7 +75,18 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
+  /** Serve `handler` at `/ext/<path>` on the Web UI, any method, to the
+   *  operator only (basic auth or the full session it mints); a request
+   *  other than GET or HEAD must also come from an allowed origin. `path` is
+   *  one or more segments of letters, digits, `.`, `_` and `-`. */
+  registerWebRoute(path: string, handler: WebRouteHandler): void;
+  /** Load a JavaScript module file, by absolute path, in the Web UI's page
+   *  for the operator, after the app: for a control the app doesn't have,
+   *  talking to the extension's own web routes. */
+  registerWebScript(file: string): void;
 }
+
+export type WebRouteHandler = (req: Request) => Response | Promise<Response>;
 
 export interface RegisteredModule {
   /** Name of the extension entry that registered this factory. */
@@ -88,7 +99,13 @@ export interface RegisteredModule {
 export interface ExtensionRegistry {
   strategies: Map<string, StrategyFactory>;
   modules: RegisteredModule[];
+  /** registerWebRoute's handlers, by path under `/ext/`. */
+  webRoutes: Map<string, WebRouteHandler>;
+  /** registerWebScript's files, in registration order. */
+  webScripts: string[];
 }
+
+const WEB_ROUTE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 
 export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'frontdesk'] as const;
 
@@ -97,7 +114,7 @@ export function isBuiltinStrategyType(type: string): boolean {
 }
 
 export function emptyExtensionRegistry(): ExtensionRegistry {
-  return { strategies: new Map(), modules: [] };
+  return { strategies: new Map(), modules: [], webRoutes: new Map(), webScripts: [] };
 }
 
 export async function loadExtensions(recipe: Recipe): Promise<ExtensionRegistry> {
@@ -166,6 +183,24 @@ async function loadOneExtension(
         throw new Error(`extension "${name}": registerModule requires a factory function`);
       }
       registry.modules.push({ extensionName: name, factory, config });
+    },
+    registerWebRoute(path, handler) {
+      if (typeof path !== 'string' || !WEB_ROUTE_PATH.test(path) || path.split('/').some((s) => s === '.' || s === '..') || path.startsWith('scripts/') || path === 'scripts') {
+        throw new Error(`extension "${name}": registerWebRoute path ${JSON.stringify(path)} must be segments of letters, digits, ".", "_" and "-", not under "scripts"`);
+      }
+      if (registry.webRoutes.has(path)) {
+        throw new Error(`extension "${name}": web route "${path}" is already registered by another extension`);
+      }
+      if (typeof handler !== 'function') {
+        throw new Error(`extension "${name}": registerWebRoute("${path}") requires a handler function`);
+      }
+      registry.webRoutes.set(path, handler);
+    },
+    registerWebScript(file) {
+      if (typeof file !== 'string' || !isAbsolute(file) || !file.endsWith('.js')) {
+        throw new Error(`extension "${name}": registerWebScript requires an absolute path to a .js file`);
+      }
+      registry.webScripts.push(file);
     },
   };
 
