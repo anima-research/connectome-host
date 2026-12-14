@@ -31,7 +31,8 @@ const heldToTheirPackages: [
   Holds<RefusalHandling, NonNullable<AgentConfig['refusalHandling']>, 'announceHumanTurns', never, 'autoRewind'>,
   Same<RefusalHandling['autoRewind'], NonNullable<AgentConfig['refusalHandling']>['autoRewind'] | null>,
   Holds<NonNullable<RecipeAgent['thinking']>, NonNullable<AgentConfig['thinking']>, 'effort'>,
-  Holds<RecipeStrategy, AutobiographicalOptions, 'type', 'attachmentsIgnoreSize' | 'auditOnly' | 'autoTickOnNewMessage'
+  // overBudgetElideOldest: context-manager#528's option, host-only until a release has it.
+  Holds<RecipeStrategy, AutobiographicalOptions, 'type' | 'overBudgetElideOldest', 'attachmentsIgnoreSize' | 'auditOnly' | 'autoTickOnNewMessage'
     | 'chunkOnMessageBoundary' | 'compressionCacheMarkers' | 'compressionCacheTtl' | 'diarySystemPrompt'
     | 'diaryUserPrompt' | 'hierarchical' | 'imageByteCeiling' | 'imageCeiling' | 'imageStripHysteresisRatio' | 'logEffectiveConfig'
     | 'maxCompressionImageBytes' | 'mergeAttemptLimit' | 'mergeContiguityGapLimit' | 'mergeHoldSummaryIds' | 'minChunkCharsForLLM'

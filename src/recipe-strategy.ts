@@ -42,6 +42,7 @@ export const PASSTHROUGH_KEYS = [
   'kvStableQualityGapRatio',
   'compressionSlackRatio',
   'overBudgetGraceRatio',
+  'overBudgetElideOldest',
   'foldingStrategy',
   'kvUnified',
   'speculativeProduction',

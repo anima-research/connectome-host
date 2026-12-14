@@ -1,0 +1,1 @@
+- Recipe `agent.strategy.overBudgetElideOldest` passes context-manager's option through: a plan still over the hard budget leaves out the oldest middle messages instead of refusing the turn.

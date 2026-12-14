@@ -441,6 +441,9 @@ const strategyShape = {
    * value is held to it. Count and depth limits still apply. */
   maxLiveImageBytes: nonNegativeSafeInteger().optional(),
   overBudgetGraceRatio: number().optional(),
+  /** Leave out the oldest middle messages when the plan is still over the
+   *  hard budget, instead of refusing the turn (default off). */
+  overBudgetElideOldest: trueOrFalse().optional(),
   enforceBudget: trueOrFalse().optional(),
   maxSpeculativeL1s: number().optional(),
   /** Number of coverage-equivalent recall curves to try after the canonical
