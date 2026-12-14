@@ -78,6 +78,7 @@ describe('WebUiModule HTTP', () => {
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain('<!doctype html>');
+    expect(res.headers.get('cache-control')).toBe('no-store');
   });
 
   test('GET / with wrong password is rejected', async () => {
