@@ -47,7 +47,7 @@ const heldToTheirPackages: [
   Holds<RecipeTuneOut, NonNullable<FrameworkConfig['tuneOut']>, 'enabled'>,
   Holds<RecipeDendrite, NonNullable<FrameworkConfig['dendrite']>, never, 'beforeDerive' | 'derivationNotice'>,
   Holds<ObjectArm<Recipe['inferenceBounds']>, InferenceBoundsOptions>,
-  Holds<RecipeMcpServer, McplServerConfig, 'access' | 'credentialFiles' | 'source' | 'sourceMeta',
+  Holds<RecipeMcpServer, McplServerConfig, 'access' | 'tokenCommand' | 'credentialFiles' | 'source' | 'sourceMeta',
     'id' | 'accessProvider' | 'shouldTriggerInference', 'args' | 'env'>,
   Holds<RecipeToolLifecycle, NonNullable<McplServerConfig['toolLifecycle']>>,
 ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];

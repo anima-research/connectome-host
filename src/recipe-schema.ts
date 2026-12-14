@@ -1303,6 +1303,15 @@ const mcpServerShape = {
    * credentials per dial; neither the recipe nor the agent holds one.
    */
   access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
+  /**
+   * A command, as its program and arguments (run without a shell), that
+   * prints this server's credential on stdout. The host runs it for each
+   * dial, the first connect and every reconnect, so a single-use or
+   * short-lived token works where a static `token` can't. It is sent as
+   * `token` would be (see `tokenTransport`). Not with `access`.
+   */
+  tokenCommand: listOf(nonEmptyText(), 'a list of strings: the program and its arguments')
+    .min(1, takes('a list of strings: the program and its arguments')).optional(),
   /** Namespace for this server's model-facing tool names. Default
    *  `mcpl--<id>`, so tools surface as `mcpl--<id>--<tool>`. */
   toolPrefix: text().optional(),
@@ -1403,6 +1412,10 @@ const mcpServerShape = {
 };
 type McpServerShape = Exact<typeof mcpServerShape>;
 const mcpServer: z.ZodType<McpServerShape> = z.looseObject(mcpServerShape, takes('an object'))
+  .check(rule<McpServerShape>(['tokenCommand', 'access'], (s) =>
+    s.tokenCommand !== undefined && s.access !== undefined
+      ? ({ at }) => `Recipe ${at('tokenCommand')} and ${at('access')} both say where its credential comes from; keep one.`
+      : undefined))
   .check(rule<McpServerShape>(['credentialFiles'], (s) => {
     const files = s.credentialFiles ?? [];
     const twice = files.findIndex((file, i) => files.findIndex((other) => other.path === file.path) !== i);
