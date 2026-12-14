@@ -120,7 +120,7 @@ export const everySetting = {
       configMount: true,
       outsideMounts: 'read-only',
     },
-    instructions: { path: 'instructions/AGENTS.md', header: 'h', maxBytes: 32768, position: 'system' },
+    instructions: { path: 'instructions/AGENTS.md', header: 'h', maxBytes: 32768, position: 'system', timeoutMs: 2000 },
     activity: { channels: ['zulip:x'] },
     notices: { statusChannels: ['c'], reply: { in: ['*'], not: ['x'] }, kinds: { 'auth-*': 'reply' }, quietMs: 60000, renotifyMs: 1800000 },
     mcplAdmin: { surface: 'tools' },

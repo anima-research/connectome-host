@@ -107,6 +107,10 @@ describe('InstructionsModule', () => {
     expect(new InstructionsModule({ agentName: 'resident' }).contextTimeoutMs).toBe(2000);
   });
 
+  test('takes the recipe\'s timeoutMs as its context timeout', () => {
+    expect(new InstructionsModule({ agentName: 'resident', timeoutMs: 30_000 }).contextTimeoutMs).toBe(30_000);
+  });
+
   test('honors custom path, header, and position', async () => {
     writeFileSync(join(dir, 'HOUSE-RULES.md'), 'No shouting.');
     const mod = await moduleOver(workspaceOver('shared'), {
