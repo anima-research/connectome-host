@@ -107,8 +107,8 @@ export type FrameworkAgentConfig = AgentConfig & {
   thinkingBinding?: { binds?: boolean; dropBlock?: boolean };
 };
 
-/** The drop control and the window go only on the Anthropic route, the one
- *  they were tried on (anima-research/context-manager#155). Where the start-up
+/** For a Claude model, the drop control and the window go only on the
+ *  Anthropic route, the one they were tried on (anima-research/context-manager#155). Where the start-up
  *  probe found the account still shows the model a block whose earlier
  *  conversation changed, neither the binding nor the control goes: the
  *  thinking is the model's to read, and the control would have it dropped.

@@ -341,8 +341,8 @@ describe('thinkingBindingSettings and the agent config', () => {
   });
 
   test.each(['gpt-6.1-sol', 'gpt-6-astra'])('%s on openai-codex gets the window measured there, and no binding', (model) => {
-    expect(codexWindowTokens(model)).toBe(912_000);
-    expect(thinkingBindingSettings(model, 'openai-codex')).toEqual({ physicalWindowTokens: 912_000 });
+    expect(codexWindowTokens(model)).toBe(900_000);
+    expect(thinkingBindingSettings(model, 'openai-codex')).toEqual({ physicalWindowTokens: 900_000 });
   });
 
   test('the measured window is the Codex backend\'s: the same model on another route has none', () => {
@@ -381,7 +381,7 @@ describe('thinkingBindingSettings and the agent config', () => {
 
   test('buildFrameworkAgentConfig gives a measured model on openai-codex its window, and an unmeasured one none', () => {
     const astra = build('gpt-6-astra', 'openai-codex');
-    expect(astra.physicalWindowTokens).toBe(912_000);
+    expect(astra.physicalWindowTokens).toBe(900_000);
     expect(astra.thinkingBinding).toBeUndefined();
     expect(build('gpt-5.4', 'openai-codex').physicalWindowTokens).toBeUndefined();
     expect(build('gpt-6-astra', 'openai-responses').physicalWindowTokens).toBeUndefined();
@@ -456,6 +456,20 @@ describe('subagents', () => {
       const plainConfig = inner.ephemeralAgentConfig(plain, 'old-1');
       expect(plainConfig.thinkingBinding).toBeUndefined();
       expect(plainConfig.physicalWindowTokens).toBeUndefined();
+    } finally {
+      await framework.stop();
+    }
+  });
+
+  test('a spawn on a measured openai-codex model gets its window alone, and an unmeasured one none', async () => {
+    const { framework, inner } = await harness('gpt-6-astra', 'parent', 'openai-codex');
+    try {
+      const launch = inner.resolveLaunch('spawn', { name: 'child', systemPrompt: 'Look it up.', task: 't', model: 'gpt-6-astra' }, 'parent', 0);
+      const config = inner.ephemeralAgentConfig(launch, 'child-1');
+      expect(config.physicalWindowTokens).toBe(900_000);
+      expect(config.thinkingBinding).toBeUndefined();
+      const other = inner.resolveLaunch('spawn', { name: 'other', systemPrompt: 'Look it up.', task: 't', model: 'gpt-5.4' }, 'parent', 0);
+      expect(inner.ephemeralAgentConfig(other, 'other-1').physicalWindowTokens).toBeUndefined();
     } finally {
       await framework.stop();
     }

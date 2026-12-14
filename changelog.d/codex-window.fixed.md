@@ -4,6 +4,9 @@
   host gave the framework no window on this provider, and `maxStreamTokens`
   counts only input the provider didn't serve from cache, so a long,
   well-cached turn reached the window and ended on `context_length_exceeded`.
-  The window is the largest prompt measured as accepted there, 912,000 tokens
-  (#628); subagents on those models get it too. Other models on
-  `openai-codex`, and other providers, are as before.
+  The window the host passes is 900,000 tokens, a margin under the largest
+  prompts measured as accepted there (912,515 in #628); subagents on those
+  models get it too. The host still sets no window for other models on
+  `openai-codex`, or on other providers besides `anthropic`. The start-up
+  line `[fit] Not checked` now says so for the two models; the budget still
+  isn't checked against the window on this provider.

@@ -1,6 +1,6 @@
 import { DEFAULT_AUTOBIOGRAPHICAL_CONFIG, defaultTokenEstimator } from '@animalabs/context-manager';
 import { memoryDefaults } from './memory-defaults.js';
-import { getDefaultModelLimits, type ModelLimits } from './model-limits.js';
+import { codexWindowTokens, getDefaultModelLimits, type ModelLimits } from './model-limits.js';
 import { resolveProvider, type Recipe } from './recipe.js';
 
 /** The budget where the host can't check the fit against a window: the
@@ -295,8 +295,12 @@ export function recipeFit(recipe: Recipe, model: string): RecipeFit {
   const window = modelWindow(recipe, model);
   if (!window) {
     const provider = resolveProvider(recipe);
-    return notChecked(provider === 'anthropic'
-      ? `The host has no window for ${JSON.stringify(model)}.`
+    if (provider === 'anthropic') return notChecked(`The host has no window for ${JSON.stringify(model)}.`);
+    const measured = provider === 'openai-codex' ? codexWindowTokens(model) : undefined;
+    return notChecked(measured !== undefined
+      ? `The host checks the fit only on provider "anthropic", and this recipe's is "${provider}". ` +
+        `There it restarts a turn's stream before a request passes ${n(measured)} tokens, ` +
+        `and doesn't check the budget against that.`
       : `The host knows windows only on provider "anthropic", and this recipe's is "${provider}".`);
   }
   const thinking = thinkingOf(recipe);
