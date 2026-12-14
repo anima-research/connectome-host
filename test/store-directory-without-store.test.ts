@@ -6,11 +6,24 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { handleCommand } from '../src/commands.js';
-import { SessionManager, STORE_PAST_FILES, tornStoreReason } from '../src/session-manager.js';
+import { SessionManager, STORE_PAST_FILES, noStoreRefusal, tornStoreReason } from '../src/session-manager.js';
 
-/** What a copy cut before records.log is in place leaves beside a MANIFEST
- *  (#738), by the files removed from a real store. */
-const TORN_SHAPES = { 'the MANIFEST alone': [...STORE_PAST_FILES, 'state-indexes.bin'], 'the MANIFEST and state-indexes.bin': STORE_PAST_FILES } as const;
+const TORN_REASON = "a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past; copy the store again from its source, whole";
+const BRANCHLESS_REASON = "records.log holds records and branches.bin is not there: Chronicle rebuilds state.bin from the log but not the branches, so a branched resident would come back with main alone and its other branches' turns lost; copy the store again from its source, whole";
+
+/** What a copy that didn't finish leaves beside a MANIFEST (#738), as a
+ *  change to a real store: the files removed, and a blob written where the
+ *  shape keeps one. A MANIFEST with an empty blobs directory and nothing else
+ *  is not among them: that is what a create Chronicle stopped after its
+ *  MANIFEST leaves, which Chronicle completes. */
+const TORN_SHAPES: Record<string, { remove: readonly string[]; blob?: true }> = {
+  'the MANIFEST and state-indexes.bin': { remove: STORE_PAST_FILES },
+  'the MANIFEST and a blob': { remove: [...STORE_PAST_FILES, 'state-indexes.bin'], blob: true },
+};
+function tear(dir: string, shape: { remove: readonly string[]; blob?: true }): void {
+  for (const file of shape.remove) rmSync(join(dir, file));
+  if (shape.blob) writeFileSync(join(dir, 'blobs', 'sha256-0000'), 'a blob the copy brought');
+}
 import { trackOperatorWork } from '../src/session-switch.js';
 
 type App = Parameters<typeof handleCommand>[1];
@@ -216,6 +229,23 @@ describe('a start', () => {
     expect(existsSync(join(data, 'sessions'))).toBe(false);
   }, 60_000);
 
+  test('with no index and a store from before sessions that is a torn copy, moves nothing and starts nothing', async () => {
+    const data = join(root, 'data');
+    const legacy = join(data, 'store');
+    makeRealStore(legacy);
+    tear(legacy, TORN_SHAPES['the MANIFEST and state-indexes.bin']!);
+    const before = contents(legacy);
+
+    const { exitCode, stderr, reachedSocket } = await start(data);
+
+    expect(stderr).toBe(`${legacyWords(legacy, TORN_REASON)}\n`);
+    expect(exitCode).toBe(1);
+    expect(reachedSocket).toBe(false);
+    expect(contents(legacy)).toEqual(before);
+    expect(existsSync(join(data, 'sessions.json'))).toBe(false);
+    expect(existsSync(join(data, 'sessions'))).toBe(false);
+  }, 60_000);
+
   test('with no index and a store from before sessions that is a link to a directory that is not there, moves nothing and starts nothing', async () => {
     const data = join(root, 'data');
     const legacy = join(data, 'store');
@@ -310,12 +340,12 @@ describe('/session switch', () => {
   // A torn copy of a store (#738): a real store with its past removed, as a
   // copy cut before records.log is in place leaves it. Chronicle would open
   // it as a store with no past, so the reason is the host's.
-  for (const [shape, files] of Object.entries(TORN_SHAPES)) {
+  for (const [shape, torn] of Object.entries(TORN_SHAPES)) {
     test(`/session switch to a session whose store holds ${shape} is refused, and the session that runs goes on`, () => {
       const { app, sessions, first, other } = appOn(join(root, 'data'));
       const dir = sessions.getStorePath(other.id);
       makeRealStore(dir);
-      for (const file of files) rmSync(join(dir, file));
+      tear(dir, torn);
       const before = contents(dir);
 
       const result = handleCommand(`/session switch ${other.id}`, app);
@@ -326,6 +356,22 @@ describe('/session switch', () => {
       expect(contents(dir)).toEqual(before);
     });
   }
+
+  test('/session switch to a session whose store Chronicle refuses itself is refused in its words, before the session that runs is stopped', () => {
+    const { app, sessions, first, other } = appOn(join(root, 'data'));
+    const dir = sessions.getStorePath(other.id);
+    makeRealStore(dir);
+    rmSync(join(dir, 'records.log'));
+    const reason = chronicleReason(dir);
+    const before = contents(dir);
+
+    const result = handleCommand(`/session switch ${other.id}`, app);
+
+    expect(result.lines.map((line) => line.text)).toEqual([switchWords(other, dir, reason)]);
+    expect(result.refused).toBe(true);
+    expect(sessions.getActiveSession()?.id).toBe(first.id);
+    expect(contents(dir)).toEqual(before);
+  });
 
   test('while other work runs, answers that the work runs before it looks at the store directory', async () => {
     const { app, sessions, other } = appOn(join(root, 'data'));
@@ -405,7 +451,7 @@ describe('scripts/warmup-session.ts', () => {
     const torn = sessions.createSession('Torn');
     const tornDir = sessions.getStorePath(torn.id);
     makeRealStore(tornDir);
-    for (const file of STORE_PAST_FILES) rmSync(join(tornDir, file));
+    tear(tornDir, TORN_SHAPES['the MANIFEST and state-indexes.bin']!);
     const tornBefore = contents(tornDir);
 
     for (const [session, dir] of [[empty, emptyDir], [absent, absentDir], [torn, tornDir]] as const) {
@@ -430,9 +476,9 @@ describe('a torn copy of a store (#738)', () => {
   // place when complete, in name order). Chronicle opens it as a store with
   // no past; with records.log it rebuilds the rest, and without records.log
   // but with state.bin or branches.bin it refuses itself.
-  const torn = (dir: string, files: readonly string[]): void => {
+  const torn = (dir: string, shape: { remove: readonly string[]; blob?: true }): void => {
     makeRealStore(dir);
-    for (const file of files) rmSync(join(dir, file));
+    tear(dir, shape);
   };
 
   for (const [shape, files] of Object.entries(TORN_SHAPES)) {
@@ -443,7 +489,7 @@ describe('a torn copy of a store (#738)', () => {
       const dir = sessions.getStorePath(session.id);
       torn(dir, files);
       const reason = tornStoreReason(dir)!;
-      expect(reason).toBe("a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past");
+      expect(reason).toBe(TORN_REASON);
       // Chronicle opens it all the same, as a store with no past, and writes
       // into it: the host's refusal is the only one. A fresh torn copy for the start.
       expect(() => JsStore.open({ path: dir }).close()).not.toThrow();
@@ -460,9 +506,9 @@ describe('a torn copy of a store (#738)', () => {
     }, 60_000);
   }
 
-  test('a store with records.log beside its MANIFEST is no torn copy, nor is one Chronicle refuses itself; a MANIFEST with none of its past is', () => {
+  test('what is beside the MANIFEST decides who speaks: a store, Chronicle, or the host', () => {
     const dir = join(root, 'whole');
-    makeRealStore(dir);
+    makeUsedStore(dir);
     expect(tornStoreReason(dir)).toBeUndefined();
     // Without state.bin and state-indexes.bin, Chronicle rebuilds both from the log.
     rmSync(join(dir, 'state.bin'));
@@ -470,11 +516,46 @@ describe('a torn copy of a store (#738)', () => {
     expect(tornStoreReason(dir)).toBeUndefined();
     expect(() => JsStore.open({ path: dir }).close()).not.toThrow();
     expect(existsSync(join(dir, 'state.bin'))).toBe(true);
-    // Without records.log, with state.bin or branches.bin there, Chronicle refuses it itself.
+    // Without branches.bin, Chronicle would open the log with main alone (chronicle#81): the host's refusal.
+    rmSync(join(dir, 'branches.bin'));
+    expect(tornStoreReason(dir)).toBe(BRANCHLESS_REASON);
+    expect(noStoreRefusal(dir, { kind: 'start', session: { name: 'W', id: 'w' } })).toContain(BRANCHLESS_REASON);
+    writeFileSync(join(dir, 'branches.bin'), '');
+    // Without records.log, with state.bin or branches.bin there, Chronicle refuses it itself, before it writes
+    // anything: the host opens it to quote that, so a switch is refused before the running session is stopped.
     rmSync(join(dir, 'records.log'));
     expect(tornStoreReason(dir)).toBeUndefined();
-    expect(() => JsStore.open({ path: dir })).toThrow(/records\.log is missing, though/);
+    const before = contents(dir);
+    expect(noStoreRefusal(dir, { kind: 'start', session: { name: 'W', id: 'w' } })).toMatch(/records\.log is missing, though/);
+    expect(contents(dir)).toEqual(before);
+    // With none of the three, and state-indexes.bin or a blob beside the MANIFEST, it is a copy that didn't finish.
     for (const file of STORE_PAST_FILES) rmSync(join(dir, file), { force: true });
-    expect(tornStoreReason(dir)).toBe("a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past");
+    expect(tornStoreReason(dir)).toBe(TORN_REASON);
+    rmSync(join(dir, 'state-indexes.bin'));
+    writeFileSync(join(dir, 'blobs', 'sha256-0000'), 'a blob');
+    expect(tornStoreReason(dir)).toBe(TORN_REASON);
+    // An empty blobs directory and nothing else is what a create stopped after its MANIFEST leaves: Chronicle
+    // completes it on the next open, as on main.
+    rmSync(join(dir, 'blobs', 'sha256-0000'));
+    expect(tornStoreReason(dir)).toBeUndefined();
+    expect(noStoreRefusal(dir, { kind: 'start', session: { name: 'W', id: 'w' } })).toBeNull();
+    expect(existsSync(join(dir, 'records.log'))).toBe(true);
+  });
+
+  test("a link to nothing at records.log, and an empty MANIFEST, get Chronicle's words, not the host's", () => {
+    const linked = join(root, 'linked');
+    makeRealStore(linked);
+    rmSync(join(linked, 'records.log'));
+    symlinkSync(join(root, 'unmounted', 'records.log'), join(linked, 'records.log'));
+    expect(tornStoreReason(linked)).toBeUndefined();
+    expect(noStoreRefusal(linked, { kind: 'start', session: { name: 'L', id: 'l' } })?.trimEnd()).toBe(
+      startWords({ name: 'L', id: 'l' }, linked, chronicleReason(linked)).trimEnd(),
+    );
+    const empty = join(root, 'empty-manifest');
+    makeRealStore(empty);
+    writeFileSync(join(empty, 'MANIFEST'), '');
+    expect(noStoreRefusal(empty, { kind: 'start', session: { name: 'E', id: 'e' } })?.trimEnd()).toBe(
+      startWords({ name: 'E', id: 'e' }, empty, chronicleReason(empty)).trimEnd(),
+    );
   });
 });

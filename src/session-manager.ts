@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { type Stats, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { JsStore } from '@animalabs/chronicle';
@@ -38,37 +38,74 @@ export type StoreLook =
   | { kind: 'legacy' };
 
 /**
- * The files a store's past is in. With records.log beside its MANIFEST a
- * directory is a store whatever else is missing: Chronicle rebuilds
- * state.bin, state-indexes.bin and branches.bin from the log. Without
- * records.log but with state.bin or branches.bin, Chronicle refuses it
- * itself ("records.log is missing, though … holds state.bin and
- * branches.bin"). With none of the three it is a copy or a move of a store
- * that didn't finish (rsync writes each file to a temporary name and renames
- * it when complete, in name order: MANIFEST, blobs, branches.bin,
- * records.log, …; a cut before branches.bin is in place leaves the MANIFEST
- * alone), never a store Chronicle made or left half-made, and Chronicle
- * opens it as a store with no past, so the host refuses it first (#738).
+ * What a store's directory holds decides who speaks about it, without the
+ * host opening a store that may be open elsewhere (#729):
+ *  - a MANIFEST with records.log beside it is a store. Chronicle rebuilds
+ *    state.bin and state-indexes.bin from the log; branches.bin it does not
+ *    (a branched resident would come back with main alone, chronicle#81), so
+ *    a log with records and no branches.bin is refused as a torn copy;
+ *  - a MANIFEST with none of records.log, state.bin and branches.bin, and
+ *    beside it a blob, no blobs directory, or state-indexes.bin, is a copy or
+ *    a move that didn't finish; Chronicle would open it as a store with no
+ *    past (#738), so the host refuses it first. A copier renames each file
+ *    into place when complete; rsync sends a directory's files before its
+ *    subdirectories (LOCK, MANIFEST, branches.bin, records.log,
+ *    state-indexes.bin, state.bin, then blobs/), so for it the shape is a cut
+ *    between the MANIFEST and branches.bin; other copiers order as they will;
+ *  - the same with an empty blobs directory and no state-indexes.bin is also
+ *    what a create Chronicle stopped after its MANIFEST leaves (it writes the
+ *    MANIFEST before records.log), which Chronicle completes on the next
+ *    open; and a MANIFEST beside state.bin or branches.bin with no
+ *    records.log is one Chronicle refuses in its own words before it writes
+ *    anything. Both go to JsStore.open, as a directory with no MANIFEST does.
+ * Files are looked for with lstat, so a link to nothing counts as there and
+ * reaches Chronicle, which names the link and its target.
  */
 export const STORE_PAST_FILES = ['records.log', 'state.bin', 'branches.bin'] as const;
 
-/** Why `dir`, which holds a MANIFEST, is a torn copy of a store, or
- *  undefined where its past is beside the MANIFEST, or Chronicle refuses it
- *  itself. */
-export function tornStoreReason(dir: string): string | undefined {
-  if (STORE_PAST_FILES.some((file) => existsSync(join(dir, file)))) return undefined;
-  return 'a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move ' +
-    'of a store that didn\'t finish, which would open as a store with no past';
+/** What stat says of `path`, or undefined where there is nothing there, or
+ *  no directory on the way to it (a regular file where sessions/ should be). */
+function statOf(path: string): Stats | undefined {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
 }
+
+/** Why `dir` is a torn copy of a store, which the host refuses itself; or
+ *  undefined where it holds no MANIFEST, or an empty one, or is a store, or
+ *  is Chronicle's to open: to refuse in its own words, or to complete. */
+export function tornStoreReason(dir: string): string | undefined {
+  const manifest = statOf(join(dir, 'MANIFEST'));
+  if (manifest === undefined || manifest.size === 0) return undefined;
+  const there = (file: string) => isThere(join(dir, file));
+  const log = statOf(join(dir, 'records.log'));
+  if (log !== undefined) return log.size > 0 && !there('branches.bin') ? BRANCHLESS_REASON : undefined;
+  if (STORE_PAST_FILES.some(there)) return undefined;
+  const blobs = statOf(join(dir, 'blobs'));
+  const emptyBlobs = blobs?.isDirectory() === true && readdirSync(join(dir, 'blobs')).length === 0;
+  if (emptyBlobs && !there('state-indexes.bin')) return undefined;
+  return TORN_COPY_REASON;
+}
+
+const TORN_COPY_REASON = 'a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that ' +
+  'didn\'t finish, which would open as a store with no past; copy the store again from its source, whole';
+const BRANCHLESS_REASON = 'records.log holds records and branches.bin is not there: Chronicle rebuilds state.bin from the log but not ' +
+  'the branches, so a branched resident would come back with main alone and its other branches\' turns lost; ' +
+  'copy the store again from its source, whole';
 
 export function noStoreRefusal(dir: string, look: StoreLook): string | null {
   if (!isThere(dir)) return null;
-  if (existsSync(join(dir, 'MANIFEST'))) {
-    // A store that is there, and may be open, isn't opened a second time;
-    // what is beside its MANIFEST says whether it is a store.
-    const torn = tornStoreReason(dir);
-    return torn === undefined ? null : noStoreWords(dir, look, torn);
-  }
+  const torn = tornStoreReason(dir);
+  if (torn !== undefined) return noStoreWords(dir, look, torn);
+  // A store that is there, and may be open, isn't opened a second time.
+  // Without its records.log it is Chronicle's to speak about or to complete
+  // (tornStoreReason), and nothing healthy holds it open, so it is opened
+  // here, as a directory with no MANIFEST is: at a switch that refusal has
+  // to come before the running session is stopped. An empty MANIFEST, or a
+  // link to nothing at records.log, goes the same way, for Chronicle's words.
+  if ((statOf(join(dir, 'MANIFEST'))?.size ?? 0) > 0 && statOf(join(dir, 'records.log')) !== undefined) return null;
   let store: JsStore;
   try {
     store = JsStore.open({ path: dir });

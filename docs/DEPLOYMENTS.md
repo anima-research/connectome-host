@@ -299,6 +299,8 @@ Since context-manager 0.12.0, every load audits the summaries for crossed owners
 
 **Auditing one store.** context-manager's scripts are in its `dist/scripts/`, under the `node_modules` that the host runs from. Each script's own header describes it whole. Run them on a copy of the stopped store: a full or reflinked copy, never hard links, since opening a store writes to it.
 
+**Copy a store whole, and let the copy finish before anything opens it.** A store is its `MANIFEST`, `records.log`, `branches.bin`, `state.bin`, `state-indexes.bin` and `blobs/`, and Chronicle opens what is there: a `MANIFEST` with none of `records.log`, `state.bin` and `branches.bin` opens as a store with no past, and a `records.log` without `branches.bin` opens with main alone (Chronicle rebuilds `state.bin` from the log; the branches it does not). `rsync` sends a directory's files before its subdirectories (`LOCK`, `MANIFEST`, `branches.bin`, `records.log`, `state-indexes.bin`, `state.bin`, then `blobs/`), so a copy it stops early leaves one of those. Since 0.28.0 the host refuses both shapes at a start, a `/session switch`, the store audit and warmup, naming the directory, and writes nothing there: copy the store again from its source, whole. A copy cut inside `blobs/` the host doesn't see, so before the audit check that each copy's `blobs/` holds as many files as its source's (`find <store>/blobs -type f | wc -l` on each).
+
 ```bash
 node '<context-manager>/dist/scripts/audit-topology.js' '<store-copy>' --namespace 'agents/<agent>' --json > audit.json
 ```

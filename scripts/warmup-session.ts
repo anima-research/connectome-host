@@ -32,8 +32,7 @@
  *   --merge-threshold <n>  L1→L2 / L2→L3 merge threshold (default: 6)
  */
 
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { ContextManager } from '@animalabs/context-manager';
 import { AutobiographicalStrategy } from '@animalabs/agent-framework';
@@ -219,7 +218,7 @@ async function main() {
   try {
     // A torn copy of a store opens, as a store with no past (#738): refused
     // before the open, as a start refuses it.
-    const torn = existsSync(join(storePath, 'MANIFEST')) ? tornStoreReason(storePath) : undefined;
+    const torn = tornStoreReason(storePath);
     if (torn !== undefined) throw new Error(torn);
     store = JsStore.open({ path: storePath });
   } catch (error) {
