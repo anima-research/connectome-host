@@ -1837,6 +1837,19 @@ const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
+  /**
+   * Service name to base URL, for the default home, over the home's own
+   * directory (`/services`) and the built-in defaults: a service the home
+   * doesn't list, or one reached at another address from this host.
+   */
+  services: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host', (s) => {
+    try {
+      const u = new URL(s);
+      return u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackOrTailnetHost(u.hostname));
+    } catch {
+      return false;
+    }
+  }), 'an object of service name to base URL').optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 

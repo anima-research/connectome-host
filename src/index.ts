@@ -476,6 +476,7 @@ async function createFramework(
         home,
         ...(homes.length > 0 ? { homes } : {}),
         ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
+        ...(idCfg.services ? { services: idCfg.services } : {}),
       });
     } catch (err) {
       // A home from IDENTITY_HOME is refused as a recipe's is: by its message, with no trace.
