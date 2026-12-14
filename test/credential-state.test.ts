@@ -680,3 +680,34 @@ describe('panel ops', () => {
     expect((health as { data: { credential?: { kind: string; agent: string } } }).data.credential).toMatchObject({ kind: 'ok', agent: 'commander' });
   });
 });
+
+describe('CredentialMonitor — set-token and the quota meter', () => {
+  test("a new token drops the old one's spent window and reads the quota again at once", async () => {
+    let token = 'sk-ant-old';
+    const meter = fakeMeter([
+      [{ key: 'seven_day', label: 'weekly', utilization: 100, resetsAt: 50 * HOUR }],
+      [{ key: 'seven_day', label: 'weekly', utilization: 12, resetsAt: 90 * HOUR }],
+    ], () => 0);
+    const { monitor } = harness({ meter, now: () => 0, source: { currentToken: () => token, setToken: (t: string) => { token = t; } } });
+    await meter.refresh();
+    expect(monitor.snapshot().kind).toBe('quota-spent');
+    const s = await monitor.runAction('set-token', { token: 'sk-ant-new' });
+    expect(s.kind).toBe('ok');
+    expect(meter.source.calls).toBe(2);
+    expect(meter.getSnapshot()?.windows[0]?.utilization).toBe(12);
+    meter.dispose();
+    monitor.dispose();
+  });
+
+  test('the same token again keeps its readings', async () => {
+    const token = 'sk-ant-same';
+    const meter = fakeMeter([[{ key: 'seven_day', label: 'weekly', utilization: 100, resetsAt: 50 * HOUR }]], () => 0);
+    const { monitor } = harness({ meter, now: () => 0, source: { currentToken: () => token, setToken: () => {} } });
+    await meter.refresh();
+    await monitor.runAction('set-token', { token });
+    expect(meter.source.calls).toBe(1);
+    expect(monitor.snapshot().kind).toBe('quota-spent');
+    meter.dispose();
+    monitor.dispose();
+  });
+});

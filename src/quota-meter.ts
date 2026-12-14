@@ -48,6 +48,8 @@ export class QuotaMeter {
   private snapshot: QuotaSnapshot | null = null;
   private inFlight: Promise<QuotaSnapshot | null> | null = null;
   private lastAttemptAt = 0;
+  /** Bumped by forgetReadings: a read begun before it lands nowhere. */
+  private generation = 0;
   private consecutiveErrors = 0;
   private watchers = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -86,12 +88,15 @@ export class QuotaMeter {
       return Promise.resolve(this.snapshot);
     }
     this.lastAttemptAt = this.now();
-    this.inFlight = this.source.fetchWindows()
+    const generation = this.generation;
+    const flight: Promise<QuotaSnapshot | null> = this.source.fetchWindows()
       .then((windows) => {
+        if (generation !== this.generation) return;
         this.consecutiveErrors = 0;
         this.snapshot = { provider: this.source.provider, windows, fetchedAt: this.now() };
       })
       .catch((err: unknown) => {
+        if (generation !== this.generation) return;
         this.consecutiveErrors++;
         const error = err instanceof Error ? err.message : String(err);
         this.snapshot = this.snapshot
@@ -99,6 +104,8 @@ export class QuotaMeter {
           : { provider: this.source.provider, windows: [], fetchedAt: 0, error };
       })
       .then(() => {
+        // A read begun for a credential since replaced reports nothing.
+        if (generation !== this.generation) return this.snapshot;
         this.inFlight = null;
         const snapshot = this.snapshot!;
         for (const listener of this.listeners) {
@@ -107,7 +114,22 @@ export class QuotaMeter {
         this.schedule();
         return snapshot;
       });
-    return this.inFlight;
+    this.inFlight = flight;
+    return flight;
+  }
+
+  /**
+   * The credential the source reads with was replaced: what the old one read
+   * (a spent window, an error and its backoff) says nothing about the new
+   * one. Drops it, so the next refresh reads at once; a read still under way
+   * for the old credential is discarded when it lands.
+   */
+  forgetReadings(): void {
+    this.generation++;
+    this.inFlight = null;
+    this.snapshot = null;
+    this.lastAttemptAt = 0;
+    this.consecutiveErrors = 0;
   }
 
   watch(): () => void {

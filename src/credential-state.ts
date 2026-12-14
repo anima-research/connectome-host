@@ -408,7 +408,16 @@ export class CredentialMonitor {
           if (!this.source.setToken) return done(false, `${this.source.provider} credential cannot be replaced at runtime`);
           const token = typeof params.token === 'string' ? params.token.trim() : '';
           if (!token) return done(false, 'set-token needs a non-empty token');
+          const replaced = this.bearer() !== token;
           await this.source.setToken(token);
+          if (replaced && this.meter) {
+            // The old token's quota readings, a spent window above all, aren't this one's.
+            this.meter.forgetReadings();
+            this.meterVerdict = null;
+            this.meterErrors = 0;
+            this.applyMeterVerdict();
+            await this.meter.refresh();
+          }
           return done(...(await this.settle('token replaced', id)));
         }
         case 'recheck': {
