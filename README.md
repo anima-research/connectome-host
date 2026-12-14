@@ -241,14 +241,11 @@ are in that option's doc in agent-framework's types, which its package ships
 an install). A value that isn't a finite number of at least 1000,
 agent-framework's own minimum, stops the load, naming it.
 
-`externalContent`, at the recipe's top level, marks text third parties
-wrote as outside content, passed to agent-framework as its
-`FrameworkConfig.externalContent`: each channel message, push, backscroll
-item or context injection from a server in `sources`, and each result of a
-tool on a server in `toolServers` (a browser, a web fetch, a chat server's
-history tool), arrives in a block
-`<<external src="…" from="…" signed="no" n="<nonce>">> … <</external n="<nonce>">>`,
-so the model can tell it from the host's and operator's own lines.
+`externalContent`, at the recipe's top level, is agent-framework's
+`FrameworkConfig.externalContent` (see "External content marking" in its
+README), with its two exemption functions given as lists (`exemptTags`,
+`flood.exemptAuthors`) and `hostLinePattern` as a string. A start stops if
+the installed agent-framework lacks the option.
 
 ```json
 "externalContent": {
@@ -263,23 +260,6 @@ so the model can tell it from the host's and operator's own lines.
   "toolServers": ["discord", "browser", "web"]
 }
 ```
-
-`labels` names a server in `src`; `signed` lists servers that verify the
-author themselves; a body line matching `hostLinePattern` (a regular
-expression) gets a leading `\`; a message carrying a tag in `exemptTags`
-passes untouched. `cap`: a body over `maxChars` (default 8000) arrives as
-a `previewChars` preview (default 3000) and the path of its full text under
-`external/` in the agent's first writable workspace mount. `flood`: past
-`maxMessages` (default 30) or `maxChars` (default 60000) from one sender in
-`windowMs` (default 10 minutes), a run of messages is kept in such a file
-and stored as one line that doesn't wake the agent; a message addressed to
-the agent is never held, and `exemptAuthors` lists author ids it never
-holds. `capToolResults` gives those servers' tool results the cap. `sources`
-doesn't mark a server's tool results: list a chat server in `toolServers`
-too, for its history tools. The marking itself is agent-framework's, described in the
-"External content marking" section of its README. It needs an
-agent-framework with that option; with an older one, a start stops, naming
-it, rather than run with outside content unmarked.
 
 ### Prose routing
 

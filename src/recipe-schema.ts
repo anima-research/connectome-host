@@ -2629,12 +2629,7 @@ const dendrite = z.strictObject({
   collapseDerivationNoticesAfter: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
 }, takes('an object'));
 
-/**
- * External content marking (agent-framework FrameworkConfig.externalContent),
- * in the JSON a recipe can hold: the framework's two functions become lists
- * (`exemptTags`, `flood.exemptAuthors`) and its RegExp a pattern string.
- * The mapping is externalContentOption (external-content-option.ts).
- */
+/** agent-framework's externalContent with its functions as lists and its RegExp as a string (externalContentOption). */
 export type RecipeExternalContent = z.output<typeof externalContent>;
 const serverIds = (what: string) => listOf(nonEmptyText(), `a list of ${what}`);
 const regexSource = () => textWhere('a regular expression', (s) => { try { new RegExp(s); return s !== ''; } catch { return false; } });
@@ -2710,11 +2705,7 @@ const recipeShape = {
    *  `collapseDerivationNoticesAfter`, which only spaces those lines out, has no
    *  effect here. */
   dendrite: dendrite.optional(),
-  /**
-   * Marks inbound content from the named MCPL servers, and the named tool
-   * servers' results, as external (agent-framework `externalContent`); see
-   * README "External content".
-   */
+  /** agent-framework's `externalContent`; see README. */
   externalContent: externalContent.optional(),
   /**
    * MCPL RFC-008 operator class overrides: tool-name pattern → classes. The

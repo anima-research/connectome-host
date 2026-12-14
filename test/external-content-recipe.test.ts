@@ -1,9 +1,3 @@
-/**
- * Recipe `externalContent` (agent-framework FrameworkConfig.externalContent,
- * agent-framework#1084): schema validation, the mapping of the recipe's
- * lists and pattern string to the framework's functions and RegExp, and the refusal to start on an agent-framework without
- * the option (it would ignore the key, leaving outside content unmarked).
- */
 import { describe, test, expect } from 'bun:test';
 import { validateRecipe } from '../src/recipe.js';
 import { externalContentOption, externalContentUnsupported } from '../src/external-content-option.js';
