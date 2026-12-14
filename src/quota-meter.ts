@@ -104,7 +104,6 @@ export class QuotaMeter {
           : { provider: this.source.provider, windows: [], fetchedAt: 0, error };
       })
       .then(() => {
-        // A read begun for a credential since replaced reports nothing.
         if (generation !== this.generation) return this.snapshot;
         this.inFlight = null;
         const snapshot = this.snapshot!;
@@ -118,12 +117,8 @@ export class QuotaMeter {
     return flight;
   }
 
-  /**
-   * The credential the source reads with was replaced: what the old one read
-   * (a spent window, an error and its backoff) says nothing about the new
-   * one. Drops it, so the next refresh reads at once; a read still under way
-   * for the old credential is discarded when it lands.
-   */
+  /** The source's credential was replaced: drop the old readings and backoff,
+   *  and discard any read still under way when it lands. */
   forgetReadings(): void {
     this.generation++;
     this.inFlight = null;
