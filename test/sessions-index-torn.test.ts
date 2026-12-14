@@ -26,7 +26,7 @@ beforeEach(() => {
 });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-const NO_COPY = "This host wasn't started through an install's entry point, so it can't name a copy; if it is a fleet child of an install, its data directory is in that install's copy, under <install root>/copy.";
+const NO_COPY = "This host wasn't started through an install's entry point, so it can't name a copy; if it is a fleet child of an install that has switched releases since the child first ran, its data directory is in that install's copy, under <install root>/copy.";
 const words = (data: string, why: string, found = '', copy = NO_COPY) =>
   `The sessions index, ${join(data, 'sessions.json')}, isn't the JSON the host wrote (${why}). It is as it was, and the ` +
   `sessions' stores are untouched in ${join(data, 'sessions')}${found}. To go on, move the file aside: the next start begins ` +
@@ -165,7 +165,7 @@ describe('the sessions index is written whole', () => {
 });
 
 describe('an index torn while the host runs', () => {
-  test('/session reports it as its own refusal, on every surface, rather than ending the host', () => {
+  test('/session reports it as its own refusal through handleCommand, rather than throwing (batch-mode runs the surface)', () => {
     const unreadable = new SessionsIndexUnreadable("The sessions index, x/sessions.json, isn't the JSON the host wrote (y).");
     const throwing = () => { throw unreadable; };
     const sessionManager = { load: throwing, listSessions: throwing, getActiveSession: throwing, findSession: throwing, getActiveSessionId: throwing };

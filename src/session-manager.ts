@@ -26,7 +26,7 @@ export class SessionsIndexUnreadable extends Error {
 }
 
 /** Why an entry of the index isn't one the host's readers can use, or undefined when it is. */
-function entryFault(key: string, entry: unknown): string | undefined {
+function entryFault(entry: unknown): string | undefined {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return `is ${entry === null ? 'null' : Array.isArray(entry) ? 'an array' : `a ${typeof entry}`}, not an object`;
   const e = entry as Record<string, unknown>;
   // The id may differ from the key: a start finds the store by the id the
@@ -139,7 +139,7 @@ export class SessionManager {
     const active = (parsed as { activeSessionId?: unknown }).activeSessionId;
     if (typeof active !== 'string') throw this.unreadable(`it parses, but its "activeSessionId" is ${active === undefined ? 'missing' : `a ${typeof active}`}, not a string`);
     for (const [key, entry] of Object.entries(sessions as Record<string, unknown>)) {
-      const fault = entryFault(key, entry);
+      const fault = entryFault(entry);
       if (fault !== undefined) throw this.unreadable(`it parses, but its entry ${JSON.stringify(key)} ${fault}`);
     }
     return parsed as SessionIndex;
@@ -161,7 +161,7 @@ export class SessionManager {
       'with string "id", "name", "createdAt" and "lastAccessedAt"). ' +
       (root !== null
         ? `Where this install has switched releases, an update's copy of the data directory is under ${join(root, 'copy')}, whose copy.json names each copied item's path and which release and time the copy is from; it lists no session made since.`
-        : "This host wasn't started through an install's entry point, so it can't name a copy; if it is a fleet child of an install, its data directory is in that install's copy, under <install root>/copy."),
+        : "This host wasn't started through an install's entry point, so it can't name a copy; if it is a fleet child of an install that has switched releases since the child first ran, its data directory is in that install's copy, under <install root>/copy."),
     );
   }
 

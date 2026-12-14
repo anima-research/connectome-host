@@ -209,6 +209,48 @@ describe('batch mode end to end', () => {
     expect(closed).toBeGreaterThan(note);
   }, 60_000);
 
+  test('a sessions index torn while the run goes on is refused by /session, and the run still stops cleanly and exits 0', async () => {
+    const { dir, recipePath } = setup(false);
+    const child = spawn(process.execPath, [INDEX_PATH, recipePath], {
+      cwd: dir,
+      env: { ...process.env, DATA_DIR: join(dir, 'data') },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    child.stdout!.on('data', (c: Buffer) => { stdout += c.toString('utf-8'); });
+    child.stderr!.on('data', () => { });
+    const exited = new Promise<number | null>((r) => child.on('close', (code) => r(code)));
+    const index = join(dir, 'data', 'sessions.json');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let outcome: number | null | 'still running';
+    try {
+      await waitFor(() => stdout.includes(batchModeStartNotice()) && statSync(index, { throwIfNoEntry: false }) !== undefined, 30_000, 'the host to start and write its index');
+      // What a stop mid-write left before #740: a prefix of the JSON.
+      writeFileSync(index, readFileSync(index, 'utf-8').slice(0, 20));
+      child.stdin!.end('/session list\n');
+      outcome = await Promise.race([
+        exited,
+        new Promise<'still running'>((r) => { timer = setTimeout(() => r('still running'), EXIT_WELL_INSIDE_TURN_CAP_MS); }),
+      ]).finally(() => clearTimeout(timer));
+    } finally {
+      child.kill('SIGKILL');
+      await exited;
+    }
+    expect(outcome).toBe(0);
+
+    const out = stdout;
+    const refusal = out.indexOf('sessions.json');
+    const done = out.indexOf('Done.');
+    const teardown = out.indexOf(batchTeardownNotice(['fake']));
+    expect(refusal).toBeGreaterThanOrEqual(0);
+    expect(done).toBeGreaterThan(refusal);
+    expect(teardown).toBeGreaterThan(done);
+
+    const log = findFile(join(dir, 'data'), join('mcpl-stderr', 'fake.log'));
+    expect(log).not.toBeNull();
+    expect(readFileSync(log!, 'utf-8')).toContain(BATCH_MCPL_LOG_NOTE);
+  }, 60_000);
+
   test("a /auth token line is echoed without its credential", async () => {
     const { dir, recipePath } = setup(false);
     const run = startBatch(dir, recipePath, '/auth token sk-ant-oat01-batch-echo-secret\n');

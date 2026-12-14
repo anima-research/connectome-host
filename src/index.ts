@@ -843,13 +843,13 @@ async function runPiped(app: AppContext) {
     console.log('Done.');
     const serverIds = app.framework.listMcplServers().map((s) => s.id);
     console.log(batchTeardownNotice(serverIds));
-    const session = app.sessionManager.getActiveSession();
-    if (session) {
-      const dir = mcplStderrLogDir(app.sessionManager.getStorePath(session.id));
-      const now = Date.now();
-      await mkdir(dir, { recursive: true }).catch(() => {});
-      await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
-    }
+    // The running session's id is in hand, so the index isn't read again
+    // here: one torn while the run went on is /session's refusal (#740),
+    // and the run still stops cleanly.
+    const dir = mcplStderrLogDir(app.sessionManager.getStorePath(app.frameworkSessionId));
+    const now = Date.now();
+    await mkdir(dir, { recursive: true }).catch(() => {});
+    await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
     await stopFramework(app.framework);
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
