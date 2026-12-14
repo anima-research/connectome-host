@@ -69,3 +69,25 @@ export function getDefaultModelLimits(modelId: string): ModelLimits | undefined 
     modelId === r.id || (modelId.startsWith(`${r.id}-`) && /^\d{8}$/.test(modelId.slice(r.id.length + 1))));
   return row && { maxContextTokens: row.maxContextTokens, maxOutputTokens: row.maxOutputTokens };
 }
+
+// Windows of the Codex backend (provider "openai-codex"), measured against
+// it, since nothing published states them. #628 sent prompts of a known size
+// through the host's own adapter on 2026-11-08: gpt-6.1-sol accepted 912,515
+// input tokens and refused 925,015 with `context_length_exceeded`. A
+// gpt-6-astra tool loop was accepted at 921,080 input tokens on 2026-12-11
+// and refused on its next round. The figure is the largest size #628 saw
+// accepted, rounded down, so it sits under the real window, which neither
+// measurement places more closely than that. The maximum output is unmeasured.
+const CODEX_WINDOW_TOKENS = 912_000;
+
+const CODEX_WINDOW_MODELS: readonly string[] = ['gpt-6.1-sol', 'gpt-6-astra'];
+
+/**
+ * The prompt size the Codex backend is known to accept for `modelId`, in
+ * tokens; undefined for a model nobody measured there. A lower bound on the
+ * window, not the window: enough to stop a request before the backend refuses
+ * it, not to say how large a budget could be.
+ */
+export function codexWindowTokens(modelId: string): number | undefined {
+  return CODEX_WINDOW_MODELS.includes(modelId) ? CODEX_WINDOW_TOKENS : undefined;
+}

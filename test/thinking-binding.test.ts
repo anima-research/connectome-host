@@ -14,7 +14,7 @@ import {
   thinkingBindingSettings,
 } from '../src/framework-agent-config.js';
 import { validateRecipe } from '../src/recipe.js';
-import { getDefaultModelLimits } from '../src/model-limits.js';
+import { codexWindowTokens, getDefaultModelLimits } from '../src/model-limits.js';
 import { SubagentModule, describeSubagentLaunch } from '../src/modules/subagent-module.js';
 
 const DROP_BLOCK = { prefix_mismatch_behavior: 'drop_block' };
@@ -340,6 +340,24 @@ describe('thinkingBindingSettings and the agent config', () => {
     }
   });
 
+  test.each(['gpt-6.1-sol', 'gpt-6-astra'])('%s on openai-codex gets the window measured there, and no binding', (model) => {
+    expect(codexWindowTokens(model)).toBe(912_000);
+    expect(thinkingBindingSettings(model, 'openai-codex')).toEqual({ physicalWindowTokens: 912_000 });
+  });
+
+  test('the measured window is the Codex backend\'s: the same model on another route has none', () => {
+    for (const provider of ['openai-responses', 'openrouter', 'anthropic', undefined]) {
+      expect(thinkingBindingSettings('gpt-6-astra', provider)).toEqual({});
+    }
+  });
+
+  test('a model nobody measured on openai-codex has no window, a variant of a measured one included', () => {
+    for (const model of ['gpt-5.4', 'gpt-6-sol', 'gpt-6-astra-law', 'gpt-6.1-sol-20261101']) {
+      expect(codexWindowTokens(model)).toBeUndefined();
+      expect(thinkingBindingSettings(model, 'openai-codex')).toEqual({});
+    }
+  });
+
   const recipe = (provider?: string) => validateRecipe({
     name: 'binding',
     agent: { systemPrompt: 'Be yourself.', ...(provider ? { provider } : {}) },
@@ -359,6 +377,14 @@ describe('thinkingBindingSettings and the agent config', () => {
     expect(older.thinkingBinding).toBeUndefined();
     expect(older.physicalWindowTokens).toBeUndefined();
     expect(older.systemPrompt).toBe('Be yourself.');
+  });
+
+  test('buildFrameworkAgentConfig gives a measured model on openai-codex its window, and an unmeasured one none', () => {
+    const astra = build('gpt-6-astra', 'openai-codex');
+    expect(astra.physicalWindowTokens).toBe(912_000);
+    expect(astra.thinkingBinding).toBeUndefined();
+    expect(build('gpt-5.4', 'openai-codex').physicalWindowTokens).toBeUndefined();
+    expect(build('gpt-6-astra', 'openai-responses').physicalWindowTokens).toBeUndefined();
   });
 });
 

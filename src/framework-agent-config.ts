@@ -5,7 +5,7 @@ import type { SubagentModuleConfig } from './modules/subagent-module.js';
 import { DEFAULT_RECIPE_CLOCK, resolveProvider } from './recipe.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from './recipe-fit.js';
 import { leavesOutChangedThinking, modelThinking } from './logging-adapter.js';
-import { getDefaultModelLimits } from './model-limits.js';
+import { codexWindowTokens, getDefaultModelLimits } from './model-limits.js';
 
 type AgentConfig = Parameters<typeof AgentFramework.create>[0]['agents'][number];
 
@@ -111,13 +111,24 @@ export type FrameworkAgentConfig = AgentConfig & {
  *  they were tried on (anima-research/context-manager#155). Where the start-up
  *  probe found the account still shows the model a block whose earlier
  *  conversation changed, neither the binding nor the control goes: the
- *  thinking is the model's to read, and the control would have it dropped. */
+ *  thinking is the model's to read, and the control would have it dropped.
+ *
+ *  On `openai-codex` the window goes alone, for the models measured there
+ *  (model-limits.ts, #628). A turn's tool rounds are appended to its request
+ *  without a compile, and the framework's other limit on that growth,
+ *  `maxStreamTokens`, counts only input the provider didn't serve from cache,
+ *  so a well-cached turn can reach the backend's window far inside it and is
+ *  refused there, which ends the turn. With the window set, the framework
+ *  starts a fresh stream from a new compile before that request is sent. */
 export function thinkingBindingSettings(model: string, provider: string | undefined): {
   thinkingBinding?: { binds: true; dropBlock: boolean };
   physicalWindowTokens?: number;
 } {
   const facts = modelThinking(model);
-  if (!facts.binds) return {};
+  if (!facts.binds) {
+    const measured = provider === 'openai-codex' ? codexWindowTokens(model) : undefined;
+    return measured !== undefined ? { physicalWindowTokens: measured } : {};
+  }
   const direct = provider === 'anthropic';
   const window = direct && facts.windowShownByRefusal ? getDefaultModelLimits(model)?.maxContextTokens : undefined;
   return {
