@@ -1,16 +1,8 @@
 import { execFile } from 'node:child_process';
 
-/** How long a server's tokenCommand may run before its dial goes on without it. */
 export const TOKEN_COMMAND_TIMEOUT_MS = 30_000;
 
-/**
- * A server's `accessProvider` from its recipe `tokenCommand`: the command,
- * run without a shell for each dial (the first connect and every
- * reconnect), and the credential it prints on stdout, trimmed. A command
- * that fails, times out or prints nothing rejects with what it wrote last to
- * stderr; what it printed on stdout is never repeated, since it may be a
- * credential.
- */
+/** A server's `accessProvider` from its `tokenCommand`. A failure reports stderr, never stdout, which may be a credential. */
 export function tokenCommandProvider(
   serverId: string,
   argv: readonly string[],
