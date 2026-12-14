@@ -1764,11 +1764,7 @@ const instructions = z.strictObject({
   maxBytes: numberWhere('a positive integer', (v) => Number.isInteger(v) && v > 0).optional(),
   /** Where the block lands: 'system' (default) | 'beforeUser' (deprecated) | 'afterUser'. */
   position: oneOf(['system', 'beforeUser', 'afterUser']).optional(),
-  /**
-   * How long a turn waits for the document, in ms, before it goes without
-   * it and the operator is alerted. Wall time: a turn whose assembly holds
-   * the host busy for seconds (a large context) needs more. Default 2000.
-   */
+  /** How long a turn waits for the document, in ms (default 2000). */
   timeoutMs: numberWhere('a positive integer (ms)', (v) => Number.isInteger(v) && v > 0).optional(),
 }, takes('true, false or an object'));
 
