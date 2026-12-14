@@ -132,4 +132,39 @@ describe('the host builds its mock from agent.mock', () => {
       await done;
     }
   }, 60_000);
+
+  test('a start with a malformed IDENTITY_HOME is refused for the home, not for an access that names it right', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chost-identity-home-'));
+    dirs.push(dir);
+    const recipePath = join(dir, 'recipe.json');
+    writeFileSync(recipePath, JSON.stringify({
+      name: 'Home Check',
+      agent: { name: 'agent', provider: 'mock', systemPrompt: 'mock' },
+      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, identity: true },
+      mcpServers: { docs: { url: 'wss://docs.example', access: 'docs@id.example' } },
+    }));
+    const child = spawn(process.execPath, [INDEX_PATH, recipePath], {
+      cwd: dir,
+      // The overlay path is pinned inside the scratch directory: an inherited MCPL_AGENT_OVERLAY_FILE that
+      // tombstones a server called docs would make the start check skip it, and the case pass without the fix.
+      env: { ...process.env, DATA_DIR: join(dir, 'data'), IDENTITY_HOME: 'https://id.example', MCPL_AGENT_OVERLAY_FILE: join(dir, 'mcpl-servers.agent.json') },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let err = '';
+    child.stderr!.on('data', (c: Buffer) => { err += c.toString('utf-8'); });
+    let closed = false;
+    const done = new Promise<number | null>((r) => child.on('close', (c) => { closed = true; r(c); }));
+    // stdin ended: a host a regression lets start runs in batch mode and would wait on it until the timeout.
+    child.stdin!.end();
+    try {
+      const code = await Promise.race([done, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 30_000))]);
+      const refusedHome = err.includes('is a URL');
+      const refusedAccess = err.includes("names a home this host isn't set up with");
+      const output = code === 1 && refusedHome && !refusedAccess ? '' : `stderr (tail):\n${err.slice(-4000)}`;
+      expect({ code, refusedHome, refusedAccess, output }).toEqual({ code: 1, refusedHome: true, refusedAccess: false, output: '' });
+    } finally {
+      if (!closed) child.kill('SIGKILL');
+      await done;
+    }
+  }, 60_000);
 });

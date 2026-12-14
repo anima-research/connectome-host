@@ -465,9 +465,24 @@ describe('mcpl_deploy', () => {
     );
     expect(calls).toEqual([]);
     expect(readAgentOverlay(overlayPath)).toEqual({});
+    mod.setIdentity({ accessFor: async () => 'grant-token', accessFaultForAgent: (named) => named.endsWith('@id.exmaple') ? "names an identity service this host isn't set up with: its identity services are id.example; name one of them after the @, or none for id.example." : undefined });
+    const wrongHome = await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: 'docs@id.exmaple' });
+    expectSays(wrongHome.error, 'Nothing was deployed or saved', '`access` "docs@id.exmaple" names an identity service this host isn\'t set up with', 'its identity services are id.example; name one of them after the @, or none for id.example.');
+    expect(calls).toEqual([]);
+    expect(readAgentOverlay(overlayPath)).toEqual({});
+    // A wrong home and a missing name are told together, not one restart apart.
+    const noName = await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: '@id.exmaple' });
+    expectSays(noName.error, 'Nothing was deployed or saved', '`access` "@id.exmaple" names an identity service this host isn\'t set up with', 'The entry would be malformed: its access');
+    expect(readAgentOverlay(overlayPath)).toEqual({});
     mod.setIdentity({ accessFor: async () => 'grant-token' });
     expect((await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: '  eidoverse  ' })).success).toBe(true);
     expect(readAgentOverlay(overlayPath).world).toEqual({ url: 'ws://localhost:3101', transport: 'websocket', access: 'eidoverse' });
+    // A stdio server never uses its access, so a wrong home there is saved, not refused: the refusing stub stays in and is never asked.
+    let asked = 0;
+    mod.setIdentity({ accessFor: async () => 'grant-token', accessFaultForAgent: () => { asked++; return 'names an identity service this host isn\'t set up with'; } });
+    expect((await call(mod, 'mcpl_deploy', { id: 'local', command: 'node', access: 'docs@id.exmaple' })).success).toBe(true);
+    expect(asked).toBe(0);
+    expect(readAgentOverlay(overlayPath).local).toMatchObject({ command: 'node', access: 'docs@id.exmaple' });
   });
 
   test('refuses a credential over ws:// to another machine, in a field or in the url, saving nothing, and takes wss:// or this machine', async () => {
