@@ -251,6 +251,7 @@ export function subagentModuleConfig(
     defaultMaxTokens: subagentConfig.defaultMaxTokens,
     ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
     ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
+    ...(recipe.agent.denyTools ? { denyTools: recipe.agent.denyTools } : {}),
     timeZone,
   };
 }
@@ -296,6 +297,7 @@ export function buildFrameworkAgentConfig(
     ...(recipe.agent.allowedTools !== undefined
       ? { allowedTools: recipe.agent.allowedTools }
       : {}),
+    ...(recipe.agent.denyTools ? { denyToolsAtDispatch: recipe.agent.denyTools } : {}),
     maxTokens: effectiveMaxTokens(recipe, model),
     maxStreamTokens: recipe.agent.maxStreamTokens
       ?? (recipe.agent.contextBudgetTokens === undefined ? contextBudgetTokens + 20_000 : 150_000),

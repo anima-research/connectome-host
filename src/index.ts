@@ -512,7 +512,7 @@ async function createFramework(
 
   const extensionModules: Module[] = [];
   for (const entry of extensionRegistry.modules) {
-    const instance = entry.factory({ timeZone, storePath, model, config: entry.config });
+    const instance = entry.factory({ timeZone, storePath, model, config: entry.config, denyTools: recipe.agent.denyTools ?? [] });
     extensionModules.push(instance);
     moduleInstances.push(instance);
   }
