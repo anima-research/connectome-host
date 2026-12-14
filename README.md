@@ -1162,7 +1162,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `AGENT_TIMEZONE` | process timezone | Agent-facing clock when the recipe sets no `agent.timezone` |
 | `SLEEP_PRIVILEGED_FILE` | `./sleep-privileged.json` | Who may wake the agent during `sleep` |
 | `OBSERVERS_FILE` | `$DATA_DIR/observers.json` | Web UI observer grants |
-| `IDENTITY_HOME_URL` | — | `modules.identity.homeUrls` for the default home, when the recipe names none for it: a nearer base URL (https, or http to a loopback or tailnet host; no user, query or fragment) tried before `https://<home>/` once it answers as the home. A token or service request falls back to `https://<home>/` within the same 15 s (5 s) deadline; a registration falls back only when the near URL refused the connection. A near URL that can't be reached is passed over for 60 s |
+| `IDENTITY_HOME_URL` | — | `modules.identity.homeUrls` for the default home, when the recipe names none for it |
 | `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity`: the key file and `home`, a host name as it stands in `https://<home>/`. The registration's record is beside the key (`identity-key.json`) and names its home. That pair stays that home's whichever home the recipe makes the default; every other home's key and record are beside it, named for the home (`identity-key.<home>.pem`, `.json`) |
 | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
 | `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |

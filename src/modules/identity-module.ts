@@ -90,12 +90,7 @@ export interface IdentityModuleConfig {
   home: string;
   /** Further homes this host can register with, each with a key of its own. */
   homes?: string[];
-  /** A nearer base URL per home (e.g. "http://127.0.0.1:7360" for a home on
-   *  this machine), used once it answers as that home at
-   *  /.well-known/mcpl-identity. Statements still name the home; only where
-   *  its requests go changes. A token or service request it can't answer
-   *  goes to https://<home>; a registration does only when it couldn't
-   *  connect at all (homeFetch). */
+  /** A nearer base URL per home, tried before https://<home> (homeFetch). */
   homeUrls?: Record<string, string>;
   defaultAudience?: string;
   services?: Record<string, string>;
@@ -114,11 +109,8 @@ const DEFAULT_SERVICES: Record<string, string> = {
 const SERVICES_TTL_MS = 60_000;
 const SERVICES_TIMEOUT_MS = 5_000;
 const IDENTITY_TIMEOUT_MS = 15_000;
-/** How long the near base gets to say which home it is (Home.nearBase). */
 const NEAR_CHECK_TIMEOUT_MS = 3_000;
-/** How long a near base that couldn't be reached is passed over. */
 const NEAR_RETRY_MS = 60_000;
-/** A proxy's answers for a home it couldn't get an answer from. */
 const GATEWAY_STATUSES = new Set([502, 503, 504]);
 
 /** Whether a fetch failed before it connected, so the request reached no one. */
@@ -909,7 +901,6 @@ class Home {
     private readonly role: 'only' | 'default' | 'other',
     private readonly services: Record<string, string> | undefined,
     private readonly fetchImpl: typeof fetch | undefined,
-    /** Tried before https://<home> (IdentityModuleConfig.homeUrls). */
     private readonly homeUrl?: string,
   ) {
     this.recordPath = keyPath.replace(/\.pem$/, '') + '.json';
@@ -1078,9 +1069,7 @@ class Home {
     renameSync(this.recordPath + '.tmp', this.recordPath);
   }
 
-  /** The near base, once it has answered as this home: undefined while it
-   *  isn't known to (NEAR_RETRY_MS after it couldn't be reached), and for
-   *  good after it answered as another. */
+  /** The near base, once it has answered as this home at /.well-known/mcpl-identity. */
   private nearBase(): Promise<string | undefined> {
     const near = this.homeUrl?.replace(/\/+$/, '');
     if (!near || near === `https://${this.home}` || Date.now() < this.nearDownUntil) return Promise.resolve(undefined);
@@ -1106,13 +1095,10 @@ class Home {
     this.nearDownUntil = Date.now() + NEAR_RETRY_MS;
   }
 
-  /** One request to the home and its reply read, within `timeoutMs` in all:
-   *  at the near base first when there is one (given at most half the time),
-   *  then at https://<home>. `retry` says when the second base is tried:
-   *  'any' after an error or a gateway status (a token or the service list,
-   *  which the home can answer twice), 'unconnected' only after an error that
-   *  shows no connection was made (a registration, which uses up its
-   *  invite: any later failure is an unknown outcome, not a retry). */
+  /** One request within `timeoutMs` in all, at the near base first, then at
+   *  https://<home>. A registration uses up its invite, so it retries
+   *  ('unconnected') only when no connection was made; any later failure is
+   *  an unknown outcome. */
   private async homeFetch<T>(
     path: string,
     init: RequestInit,

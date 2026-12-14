@@ -2199,9 +2199,7 @@ const modulesShape = {
    * default for `token` calls. `homes` lists further home nodes the agent
    * can enroll at, each with a keypair of its own: an `access` or service
    * name with no "@" is of `home`, and "<name>@<home>" is of the home it
-   * names. `homeUrls` maps a home to a nearer base URL tried first (e.g.
-   * "http://127.0.0.1:7360" for a home on this machine; IDENTITY_HOME_URL
-   * does it for the default home), used once it answers as that home.
+   * names. `homeUrls` maps a home to a nearer base URL tried first.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**

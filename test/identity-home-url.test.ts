@@ -97,7 +97,6 @@ describe('identity homeUrls: registration', () => {
   });
 
   test('is sent once when the near URL took it and then failed: the outcome is unknown, as without a near URL', async () => {
-    // The home registered the host, then its reply was lost (a timeout) or a proxy answered 504.
     for (const lost of [() => Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }), () => json({ error: 'gateway' }, 504)]) {
       const { seen, m } = enrolling((u) => (u.origin === NEAR ? lost() : json({ error: 'invite exhausted' }, 403)));
       const result = await accept(m);
