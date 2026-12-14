@@ -36,7 +36,7 @@ import type { BranchState, CommandResult } from '../commands.js';
 import type { CallLedger } from '../call-ledger.js';
 import type { QuotaMeter } from '../quota-meter.js';
 import type { CredentialMonitor } from '../credential-state.js';
-import { handleCommand } from '../commands.js';
+import { handleCommand, releaseProviderWaitFor } from '../commands.js';
 import {
   PANEL_OPS_THAT_CHANGE_THE_SESSION,
   refusedForAnotherSession,
@@ -224,6 +224,10 @@ function refusalReply(
       const text = refusal(message.type);
       return text ? { type: 'error', corrId: message.corrId, message: text } : null;
     }
+    case 'release-provider-wait': {
+      const text = refusal(message.type);
+      return text ? { type: 'command-result', corrId: message.corrId, lines: [{ text, style: 'system' }] } : null;
+    }
     default: {
       if (!PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type)) return null;
       if (isChildScope((message as { scope?: string }).scope)) return null;
@@ -231,6 +235,16 @@ function refusalReply(
       return text ? { type: 'error', message: text } : null;
     }
   }
+}
+
+/** A Release frame's corrId, for an error that refuses the frame before it
+ *  is read (a malformed one, an observer's), so the answer row it sent ends
+ *  on that error rather than waiting for its timeout. Other frames' errors
+ *  stay as they were. */
+export function releaseCorrIdOf(frame: unknown): { corrId?: string } {
+  if (typeof frame !== 'object' || frame === null) return {};
+  const { type, corrId } = frame as { type?: unknown; corrId?: unknown };
+  return type === 'release-provider-wait' && typeof corrId === 'string' ? { corrId } : {};
 }
 
 export function switchRefusalFor(
@@ -271,7 +285,8 @@ export function releaseQuiesceRefusalFor(
   message: WebUiClientMessage,
 ): WebUiServerMessage | null {
   const changes = message.type === 'rollback' || message.type === 'suppress' || message.type === 'fleet-stop' ||
-    message.type === 'fleet-restart' || PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type);
+    message.type === 'fleet-restart' || message.type === 'release-provider-wait' ||
+    PANEL_OPS_THAT_CHANGE_THE_SESSION.has(message.type);
   if (!changes) return null;
   return refusalReply(message, (what) => refusedWhileSwitchQuiesced(app, what));
 }
@@ -280,6 +295,7 @@ const CHANGES_STAMPED_WITH_THEIR_SESSION: ReadonlySet<string> = new Set([
   'rollback',
   'suppress',
   'cancel-subagent',
+  'release-provider-wait',
   ...PANEL_OPS_THAT_CHANGE_THE_SESSION,
 ]);
 
@@ -1140,7 +1156,15 @@ export class WebUiModule implements Module {
       const app = this.panelApp();
       if (!app) return Response.json({ error: 'app not bound yet' }, { status: 503 });
       try {
-        const snapshot = { ...buildHealthSnapshot(app), agentPhases: sharedServer!.agentPhases.snapshot() };
+        // sessionId: the session this snapshot was read in, which a
+        // provider-wait row's Release button names. An observer without the
+        // ops scope reads it blank (HEALTH_STRINGS doesn't keep it); one with
+        // ops reads it, but has no button either way (observerMaySend).
+        const snapshot = {
+          ...buildHealthSnapshot(app),
+          agentPhases: sharedServer!.agentPhases.snapshot(),
+          sessionId: sharedServer!.app!.frameworkSessionId,
+        };
         return Response.json(keptStrings ? keepNamedStrings(snapshot, keptStrings) : snapshot);
       } catch (err) {
         const status = err instanceof PanelError ? err.status : 500;
@@ -1788,7 +1812,7 @@ export class WebUiModule implements Module {
       return;
     }
     if (!isClientMessage(parsed)) {
-      this.send(client, { type: 'error', message: 'unknown message shape' });
+      this.send(client, { type: 'error', ...releaseCorrIdOf(parsed), message: 'unknown message shape' });
       return;
     }
 
@@ -1802,12 +1826,15 @@ export class WebUiModule implements Module {
     }
     if (client.auth === 'pending') return;
     if (client.auth === 'observer' && !this.observerMaySend(client, parsed.type)) {
-      this.send(client, { type: 'error', message: `forbidden for observer scope (${parsed.type})` });
+      this.send(client, { type: 'error', ...releaseCorrIdOf(parsed), message: `forbidden for observer scope (${parsed.type})` });
       return;
     }
 
     if (!sharedServer?.app) {
-      this.send(client, { type: 'error', message: 'host not ready' });
+      // A Release's not-ready is tied to its frame, so its answer row ends on it.
+      this.send(client, parsed.type === 'release-provider-wait'
+        ? { type: 'error', corrId: parsed.corrId, message: 'host not ready' }
+        : { type: 'error', message: 'host not ready' });
       return;
     }
     const app = sharedServer.app;
@@ -1835,6 +1862,18 @@ export class WebUiModule implements Module {
 
       case 'command': {
         void this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true);
+        return;
+      }
+
+      case 'release-provider-wait': {
+        // Observers never get here (observerMaySend), and the requester is
+        // this connection's, never the frame's: releaseProviderWaitFor
+        // checks it again, and refuses a release chosen in another session
+        // or during a release switch's quiesce (sessionRefusalFor and
+        // releaseQuiesceRefusalFor above have already).
+        const result = releaseProviderWaitFor(app, { agent: parsed.agent, model: parsed.model, sessionId: parsed.sessionId },
+          this.requesterFor(client));
+        this.send(client, { type: 'command-result', corrId: parsed.corrId, lines: result.lines });
         return;
       }
 
@@ -2555,8 +2594,9 @@ export class WebUiModule implements Module {
           peek(name?: string): Promise<Array<{
             name: string;
             status: string;
-            messageCount: number;
-            lastMessageSnippet: string;
+            messageCount?: number;
+            lastMessageSnippet?: string;
+            contextError?: string;
             currentStream: string;
             pendingToolCalls: Array<{ name: string; input?: unknown }>;
             elapsedMs: number;
@@ -2585,8 +2625,9 @@ export class WebUiModule implements Module {
       peek(name?: string): Promise<Array<{
         name: string;
         status: string;
-        messageCount: number;
-        lastMessageSnippet: string;
+        messageCount?: number;
+        lastMessageSnippet?: string;
+        contextError?: string;
         currentStream: string;
         pendingToolCalls: Array<{ name: string; input?: unknown }>;
         elapsedMs: number;
@@ -2606,7 +2647,7 @@ export class WebUiModule implements Module {
 
     const headerBits: string[] = [
       `status=${snap.status}`,
-      `msgs=${snap.messageCount}`,
+      snap.contextError ?? `msgs=${snap.messageCount}`,
       `elapsed=${Math.round(snap.elapsedMs / 1000)}s`,
     ];
     if (snap.isZombie) headerBits.push('zombie');

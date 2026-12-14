@@ -136,7 +136,9 @@ The module accepts three credentials:
   gets health without the text of failures, which are `ops`'s: the words of
   an error, a failed read or a provider's wait come empty, the credential's
   message among them, while its numbers, times, names and codes stay, and so
-  does a pending device-code login. The host's mode and its quiesce traces
+  does a pending device-code login. `/healthz`'s `sessionId` comes empty to
+  such an observer too; one with `ops` reads it. Neither can release a
+  provider wait. The host's mode and its quiesce traces
   still carry the reason an operator gave for quiescing, an operator's own
   words. Observers are read-only; `/files/…` and `/debug/retrieval*` stay
   password-only. An observer page's context panels (makeup and coverage,
@@ -211,6 +213,7 @@ EnvironmentFile=/etc/connectome-host/env
 ExecStart=/home/connectome/.bun/bin/bun src/index.ts recipes/admin.json --headless
 Restart=on-failure
 RestartSec=5
+KillMode=mixed
 StandardOutput=journal
 StandardError=journal
 
@@ -221,6 +224,24 @@ WantedBy=multi-user.target
 `--headless` keeps the daemon alive without a TTY. The webui module
 serves the admin UI; the headless IPC socket is a separate channel
 (intended for parent-process supervision; not used by the WebUI).
+
+`KillMode=mixed` sends the stop's SIGTERM to the host alone, so the host
+closes its MCP servers itself, once its own stop has drained what it waits
+for (streams, scripts, a compression in flight): each server gets SIGTERM,
+a short grace, then SIGKILL, and agent-framework's stop doesn't report them
+as an outage or try to reconnect them. systemd's default, `control-group`,
+signals every process in the cgroup at once: a server that closes on
+SIGTERM can be gone before the host's stop begins, and the host then logs
+an outage and a reconnect at its own shutdown. The other half of `mixed`:
+anything still running when the host exits (a server's own child processes,
+the Codex app-server, fleet children a Web UI quit left detached, or
+everything after a crash) is SIGKILLed at once rather than sent SIGTERM;
+under systemd, detach doesn't keep children running in either mode.
+systemd's `TimeoutStopSec` (90 s by default) bounds the host's whole stop,
+compression in flight included; past it everything left in the unit is
+SIGKILLed at once, so a lower value means slow stops end with servers that
+never saw a SIGTERM. Leave it at the default unless a stop is measured to
+need more.
 
 ## Tailscale-style hostnames
 
@@ -238,7 +259,7 @@ travel over the WebSocket.
 | `/`, `/assets/…` | the SPA (other unknown paths fall back to `index.html`; missing assets 404) |
 | `/ws` | the WebSocket (Origin-checked) |
 | `/auth/basic` | password sign-in (above) |
-| `/healthz` | health JSON: gate state, queued work, per-agent status and last inference |
+| `/healthz` | health JSON: gate state, queued work, per-agent status and last inference (with each agent's provider waits), and `sessionId`, the session the snapshot was read in, which the Web UI's provider-wait Release button sends so the host refuses it once another session is open. A `?scope=<child>` answer is the child's health without `sessionId`, and the Release button is offered only from this host's own snapshot |
 | `/quota` | subscription quota windows (`{"subscription": false}` on API keys) |
 | `/media/<messageId>/<block>[?agent=]` | one inline transcript image |
 | `/files/<mount>/<path>` | a workspace file, with `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy` under which an HTML or SVG file runs no script. Such a page shows its text and inline styles, stylesheets from the Web UI's `/files/`, and images, fonts, audio and video from its `/files/` or `data:` URLs. Its scripts, forms, frames that load a page, a link that opens a new window, and a download it starts stay off, and it loads nothing from another host, nor from a Web UI route other than `/files/` and the static app shell; a plain link in it still navigates the tab. A download from a file's own `/files/` URL isn't affected. `403` for: a path no mount holds or one leading out of its mount; one its mount's `include` doesn't cover; one in another mount's directory nested in it (refused from agent-framework's release with anima-research/agent-framework#460), or reached through a link into one (from the release with anima-research/agent-framework#468); a file that is itself a link, on a mount that doesn't follow links (its `followSymlinks`, off unless the recipe sets it), or one reached through such a link among its directories (refused from agent-framework's release with anima-research/agent-framework#468); and one whose canonical path leaves its mount. `404` for a file the read can't give, such as one in a mount whose directory has gone, until agent-framework's release with anima-research/agent-framework#533. `503` with no workspace, or for a mount the read refuses as unavailable, which from that release includes a mount whose directory has gone |

@@ -49,6 +49,12 @@ await runHeadless({
       appendFileSync(join(process.env.DATA_DIR!, 'nudged'), `${by}\n`);
       return { ok: true, agentName: 'fixture', agentStatus: 'idle' };
     },
+    // A release the socket's command reached: none should
+    // (test/release-provider-wait.test.ts).
+    releaseProviderWait: (agent: string, model: string | undefined, by: string) => {
+      appendFileSync(join(process.env.DATA_DIR!, 'released'), `${agent} ${model ?? '*'} ${by}\n`);
+      return [];
+    },
     puppetToolCall: async (_agent: string, _tool: string, input: Record<string, string>) => {
       while (!existsSync(input.release!)) await Bun.sleep(10);
       // The command's promise continuations (including reply writes) drain

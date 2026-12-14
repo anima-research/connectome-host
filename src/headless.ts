@@ -17,7 +17,9 @@
  * its parent opened.  PID lives at {DATA_DIR}/headless.pid for parent-side
  * liveness.
  *
- * One client at a time.  Client disconnect does NOT exit the process —
+ * One client at a time.  `connectome quarantine` uses a socket of its own,
+ * {DATA_DIR}/quarantine.sock (src/quarantine-operator.ts), and never takes
+ * the client's place.  Client disconnect does NOT exit the process —
  * children stay up across parent restarts and accept the next connection.
  *
  * See docs/fleet-protocol.md for the protocol reference.
@@ -27,6 +29,7 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, type WriteStream } from 'node:fs';
 import { sessionMarker } from './session-marker.js';
+import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
@@ -44,6 +47,8 @@ import {
   trackOperatorWork,
 } from './session-switch.js';
 import { STOPPED_READING_MS, watchForStall } from './client-stall.js';
+import { RELEASE_STOP_WAIT_MS, releasesSettled, releasesSettledWithin, serveQuarantineRequests } from './quarantine-operator.js';
+import { quarantineSocketOf } from './quarantine-socket-path.js';
 
 interface HeadlessOptions {
   socketPath?: string;
@@ -85,7 +90,7 @@ export function endHeadlessLog(): Promise<void> {
   });
 }
 
-export async function runHeadless(app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number } = {}): Promise<void> {
+export async function runHeadless(app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number } = {}): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
   const socketPath = opts.socketPath ?? join(dataDir, 'ipc.sock');
@@ -750,6 +755,13 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     log(`server error: ${String(err)}`);
   });
 
+  // connectome quarantine's own socket, asked to listen before ipc.sock: its connections never become currentClient.
+  // A --socket-path naming its path keeps it for ipc.sock, as before there was one.
+  const quarantinePath = quarantineSocketOf(dataDir);
+  const closeQuarantineSocket = resolve(quarantinePath) === resolve(socketPath)
+    ? (log(`quarantine socket not opened: --socket-path ${socketPath} is its path, and ipc.sock keeps it`), () => {})
+    : serveQuarantineRequests(app, quarantinePath, { pid: process.pid, recipe: app.recipe.name }, log, stoppedReadingMs);
+
   await new Promise<void>((resolveListen, rejectListen) => {
     server.listen(socketPath, () => {
       log(`socket listening at ${socketPath}`);
@@ -774,11 +786,22 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       if (app.switching) log('waiting for the session switch under way to settle, so what it made can be stopped');
       if ((await switchUnderWay).madeStopFailed) exitCode = 1;
     }
-    try { await app.framework.stop(); } catch (err) {
+    if (releasesSettled(app)) {
+      // Bounded: a release stuck on the compression-state lock mustn't keep the stop from ever stopping the framework.
+      const releaseStopWaitMs = testing.releaseStopWaitMs ?? RELEASE_STOP_WAIT_MS;
+      log('waiting for the quarantine release under way to answer, so the stop doesn\'t cut it off');
+      if (await releasesSettledWithin(app, releaseStopWaitMs) === 'timed-out') {
+        exitCode = 1;
+        log(`quarantine release failed to answer within ${releaseStopWaitMs / 1000} s of the stop; ` +
+          'stopping anyway, so whether it cleared that generation is unknown');
+      }
+    }
+    try { await stopFramework(app.framework); } catch (err) {
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);
     }
     try { server.close(); } catch (err) { log(`server.close() failed: ${String(err)}`); }
+    closeQuarantineSocket();
     try { if (existsSync(socketPath)) unlinkSync(socketPath); } catch (err) { log(`socket unlink failed: ${String(err)}`); }
     try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
     selfRestart.recordExit(reason, exitCode);

@@ -1136,6 +1136,24 @@ export interface CredentialActionMessage {
   token?: string;
 }
 
+/**
+ * Lift a provider wait: a provider-wait row's Release button. `agent` and
+ * `model` are the wait's as the health snapshot recorded them, sent as they
+ * are rather than as a command line (a model may have whitespace in it).
+ * `model` omitted, or `*`, is every model's. `sessionId` is the session the
+ * snapshot was read in (its `sessionId`): the host refuses the release once
+ * another session is open, rather than lift the same-named agent's wait
+ * there. The host answers with a `command-result`; only a full-authority
+ * client may send it.
+ */
+export interface ReleaseProviderWaitMessage {
+  type: 'release-provider-wait';
+  agent: string;
+  model?: string;
+  sessionId: string;
+  corrId?: string;
+}
+
 /** Revert named settings to their recipe values (all four when omitted). */
 export interface SettingsResetMessage {
   type: 'settings-reset';
@@ -1304,6 +1322,7 @@ export type WebUiClientMessage =
   | SettingsCancelTransitionMessage
   | RequestCredentialMessage
   | CredentialActionMessage
+  | ReleaseProviderWaitMessage
   | RequestWorkspaceMountsMessage
   | RequestWorkspaceTreeMessage
   | RequestWorkspaceFileMessage
@@ -1434,6 +1453,13 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
       }
       return v.token === undefined;
     }
+    case 'release-provider-wait':
+      // The model's own test is the host's (releaseProviderWaitFor), which
+      // answers a malformed one in words rather than as an unknown frame.
+      return isNonEmptyString(v.agent)
+        && isNonEmptyString(v.sessionId)
+        && (v.model === undefined || typeof v.model === 'string')
+        && (v.corrId === undefined || typeof v.corrId === 'string');
     case 'request-workspace-mounts':
       return v.scope === undefined || typeof v.scope === 'string';
     case 'request-workspace-tree':

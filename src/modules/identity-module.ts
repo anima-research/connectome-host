@@ -56,6 +56,24 @@ function diskRemedy(error: WorkspaceReadError): string {
   }
 }
 
+/** Why `name` is no home: a home is a host name as it stands in `https://<home>/`, which is where the module reaches it. Undefined where it is one. */
+export function homeNameFault(name: string): string | undefined {
+  if (name.trim() === '') return 'is empty';
+  if (/\s/.test(name)) return 'has whitespace in it';
+  if (name.includes('@')) return 'has an @ in it, which in a service or access name is what sets the service apart from its home';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(name)) return 'is a URL, where a home is the host the module reaches at https://<home>/';
+  if (name.includes('/')) return 'has a path in it, where a home is the host the module reaches at https://<home>/';
+  let host: string;
+  try { host = new URL(`https://${name}`).host; } catch { return "isn't a host name"; }
+  if (host !== name) return `isn't a host name as it stands in https://<home>/, which reaches "${host}"`;
+  return undefined;
+}
+
+/** Why `named` is no service or access name ("<name>" or "<name>@<home>"): nothing before its @. Undefined where it is one. */
+export function serviceNameFault(named: string): string | undefined {
+  return named.lastIndexOf('@') === 0 ? 'names no service before its @' : undefined;
+}
+
 export class IdentityError extends Error {
   constructor(message: string, readonly forAgent: string) {
     super(message);
@@ -64,13 +82,22 @@ export class IdentityError extends Error {
 }
 
 export interface IdentityModuleConfig {
+  /** The key file of the default home, unless its record names another home
+   *  (keyPathOf). */
   keyPath: string;
+  /** The default home: the one an access or service name with no "@" is of. */
   home: string;
+  /** Further homes this host can register with, each with a key of its own. */
+  homes?: string[];
   defaultAudience?: string;
   services?: Record<string, string>;
   fetchImpl?: typeof fetch;
 }
 
+/** The services of the animalabs home, known before its directory answers.
+ *  An audience's name is unique only within its home, so no other home's
+ *  directory is layered over them. */
+const ANIMALABS_HOME = 'id.animalabs.ai';
 const DEFAULT_SERVICES: Record<string, string> = {
   orrery: 'https://orrery.animalabs.ai',
   eidoverse: 'https://eidoverse.animalabs.ai',
@@ -153,22 +180,74 @@ const HELD_NOTE =
   'This host holds this registration only until it restarts, since it couldn\'t record it. If your operator hasn\'t ' +
   'recorded it yet, ask them to, before the host restarts.';
 
+/**
+ * A home's key file, chosen so that a registration stays with the home that
+ * holds it when the recipe's default home changes. The file at `keyPath` is
+ * the home's that its record names. Where its record names no home (there is
+ * none, or it can't be read, which the default home's calls report), it is
+ * the default home's, unless that home already has a pair of its own. Every
+ * other home's pair is beside it, named for the home.
+ */
+function keyPathOf(keyPath: string, home: string, defaultHome: string): string {
+  const stem = keyPath.replace(/\.pem$/, '');
+  const recorded = recordedHomeAt(stem);
+  if (recorded === home) return keyPath;
+  // encodeURIComponent leaves a domain as it is and gives no two homes one name.
+  const own = `${stem}.${encodeURIComponent(home)}`;
+  const anothers = recorded !== undefined && recorded !== '';
+  if (home === defaultHome && !anothers && !existsSync(`${own}.pem`) && !existsSync(`${own}.json`)) return keyPath;
+  return `${own}.pem`;
+}
+
+/** The home the record at `<stem>.json` names, where there is one it can read. */
+function recordedHomeAt(stem: string): string | undefined {
+  try {
+    const home = (JSON.parse(readFileSync(`${stem}.json`, 'utf8')) as { home?: unknown } | null)?.home;
+    return typeof home === 'string' ? home : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const listOf = (names: string[]): string =>
+  names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+
+/** The default home a host runs with: the recipe's `home`, else `IDENTITY_HOME`
+ *  where it names one, else id.animalabs.ai. An empty `IDENTITY_HOME` is the
+ *  default, not the home `""`. */
+export function identityHome(cfg: { home?: string }, env: Record<string, string | undefined>): string {
+  return cfg.home ?? (env.IDENTITY_HOME || 'id.animalabs.ai');
+}
+
 export class IdentityModule implements Module {
   readonly name = 'identity';
-  private readonly recordPath: string;
-
-  private servicesFromHome: Record<string, string> = {};
-  private servicesFetchedAt = 0;
-  private servicesInflight: Promise<void> | null = null;
-
-  private readonly state: RegistrationState;
+  /** This host's homes by name, the default first. */
+  private readonly homes = new Map<string, Home>();
+  private readonly defaultHome: Home;
 
   constructor(private readonly config: IdentityModuleConfig) {
-    this.recordPath = config.keyPath.replace(/\.pem$/, '') + '.json';
-    const key = resolve(this.recordPath);
-    let state = registrationStates.get(key);
-    if (!state) registrationStates.set(key, (state = { held: null, enrolling: false }));
-    this.state = state;
+    const names = [...new Set([config.home, ...(config.homes ?? [])])];
+    for (const name of names) {
+      const fault = homeNameFault(name);
+      if (fault !== undefined) {
+        throw new Error(
+          `the identity home "${name}" ${fault}; modules.identity.home and homes in the recipe, and IDENTITY_HOME, take a host name ` +
+          `such as id.animalabs.ai${recordedHomeAt(keyPathOf(config.keyPath, name, config.home).replace(/\.pem$/, '')) === name
+            ? `. The registration record beside ${keyPathOf(config.keyPath, name, config.home)} names this spelling, and a registration is held under its home's spelling: after changing the spelling, enrol again with a new invitation`
+            : ''}`,
+        );
+      }
+    }
+    for (const name of names) {
+      this.homes.set(name, new Home(
+        name,
+        keyPathOf(config.keyPath, name, config.home),
+        names.length === 1 ? 'only' : name === config.home ? 'default' : 'other',
+        name === config.home ? config.services : undefined,
+        config.fetchImpl,
+      ));
+    }
+    this.defaultHome = this.homes.get(config.home)!;
   }
 
   private ctx: ModuleContext | null = null;
@@ -180,12 +259,19 @@ export class IdentityModule implements Module {
     return [];
   }
 
+  /** With one home, what the agent reads names no home, as it did before a
+   *  host could have several. */
   getUtilities(): ToolDefinition[] {
+    const names = [...this.homes.keys()];
+    const several = names.length > 1;
     return [
       {
         name: 'status',
-        description:
-          'Your registered identity: the name and id services know you by, and which ' +
+        description: several
+          ? 'Your registered identities: for each identity service this host is set up with, the name and id its ' +
+            'services know you by. Access to networked places (worlds etc.) is managed by the host from these — ' +
+            'you never handle credentials yourself.'
+          : 'Your registered identity: the name and id services know you by, and which ' +
           'identity service vouches for it. Access to networked places (worlds etc.) is ' +
           'managed by the host from this — you never handle credentials yourself.',
         inputSchema: { type: 'object', properties: {} },
@@ -203,7 +289,13 @@ export class IdentityModule implements Module {
         inputSchema: {
           type: 'object',
           properties: {
-            service: { type: 'string', description: 'Service name, e.g. "orrery". Unknown names list what is available.' },
+            service: {
+              type: 'string',
+              description: several
+                ? `Service name, e.g. "orrery". A plain name is a service of ${names[0]}; a service of another identity ` +
+                  'service here is named "<service>@<identity service>". Unknown names list what is available.'
+                : 'Service name, e.g. "orrery". Unknown names list what is available.',
+            },
             path: { type: 'string', description: 'API path starting with "/", e.g. "/api/ops".' },
             method: { type: 'string', enum: [...REQUEST_METHODS], description: 'Default GET.' },
             body: { type: 'object', description: 'JSON body; sent with any method other than GET.' },
@@ -216,8 +308,11 @@ export class IdentityModule implements Module {
       },
       {
         name: 'accept_invite',
-        description:
-          'Register with the identity service using an invitation code from your operator. ' +
+        description: several
+          ? 'Register with an identity service using an invitation code from your operator. ' +
+            'One-time for each identity service: it establishes the name its services will know you by. After this, ' +
+            'the host handles access automatically (e.g. mcpl-admin--mcpl_deploy with an `access` name).'
+          : 'Register with the identity service using an invitation code from your operator. ' +
           'One-time: it establishes the name services will know you by. After this, the ' +
           'host handles access automatically (e.g. mcpl-admin--mcpl_deploy with an `access` name).',
         inputSchema: {
@@ -225,8 +320,11 @@ export class IdentityModule implements Module {
           properties: {
             invite: { type: 'string', description: 'Invitation code from your operator.' },
             name: { type: 'string', description: 'The display name you want (must be unused).' },
+            ...(several
+              ? { home: { type: 'string', enum: names, description: 'The identity service the invitation is for.' } }
+              : {}),
           },
-          required: ['invite', 'name'],
+          required: several ? ['invite', 'name', 'home'] : ['invite', 'name'],
         },
       },
     ];
@@ -238,7 +336,7 @@ export class IdentityModule implements Module {
         case 'status':
           return this.status();
         case 'accept_invite':
-          return await this.acceptInvite(call.input as { invite?: unknown; name?: unknown });
+          return await this.acceptInvite(call.input as { invite?: unknown; name?: unknown; home?: unknown });
         case 'request':
           return await this.request(call.input as {
             service?: unknown; path?: unknown; method?: unknown; body?: unknown; fromFile?: unknown; contentType?: unknown; saveAs?: unknown;
@@ -261,191 +359,96 @@ export class IdentityModule implements Module {
     return {};
   }
 
+  /** Whether this host is registered with its default home. */
   isEnrolled(): boolean {
-    return this.record() !== null;
+    return this.defaultHome.record() !== null;
   }
 
+  /** This host's id at its default home. */
   sub(): string | null {
-    return this.record()?.sub ?? null;
+    return this.defaultHome.record()?.sub ?? null;
   }
 
-  async accessFor(audience?: string): Promise<string> {
-    const aud = audience ?? this.config.defaultAudience;
-    const home = this.config.home;
-    if (!aud) {
+  /** The home of a service's or an access grant's name, and its name there:
+   *  "docs@id.example" is docs at id.example, and a name with no "@" is the
+   *  default home's. The home is undefined where this host has none by that
+   *  name. */
+  private homeOf(named: string): { name: string; home: Home | undefined } {
+    const at = named.lastIndexOf('@');
+    if (at < 0) return { name: named, home: this.defaultHome };
+    return { name: named.slice(0, at), home: this.homes.get(named.slice(at + 1)) };
+  }
+
+  async accessFor(access?: string): Promise<string> {
+    const named = access ?? this.config.defaultAudience;
+    if (!named) {
       throw new IdentityError(
         'access was asked for without naming an audience, and the identity module sets no default ' +
           '(modules.identity.audience in the recipe)',
         'this host asked for access without naming a service. It\'s the host\'s to fix: ask your operator',
       );
     }
-    if (!this.record()) {
-      const none = `no registration with the identity service at ${home} is recorded on this host, so it has no access ` +
-        `to give "${aud}"`;
+    const fault = serviceNameFault(named);
+    if (fault !== undefined) {
       throw new IdentityError(
-        `${none}; registering takes an invitation code, which the agent redeems through identity--accept_invite`,
-        `${none}. Registering takes an invitation code from your operator: call identity--accept_invite with the ` +
-          `code and a name; reach it with ${settingsRoute('identity--accept_invite')}`,
+        `access to "${named}" ${fault} (an access name is "<name>" or "<name>@<home>": modules.identity.audience, or the server's access in the recipe or its agent overlay)`,
+        'this host asked for access without naming a service before the @. It\'s the host\'s to fix: ask your operator',
       );
     }
-    const timestamp = new Date().toISOString();
-    const { id, proof } = this.prove(`archipelago-token|v1|${home}|${aud}|${timestamp}`);
-    let reply: { status: number; json: Record<string, unknown> };
-    try {
-      reply = await this.post('/token', { id, audience: aud, timestamp, proof });
-    } catch (err) {
-      const unreachable = `the identity service at ${home} couldn't be reached for access to "${aud}" (${errorText(err)})`;
-      throw new IdentityError(unreachable, `${unreachable}. Try again shortly`);
+    const { name, home } = this.homeOf(named);
+    if (!home) {
+      const homes = listOf([...this.homes.keys()]);
+      throw new IdentityError(
+        `access to "${named}" names a home this host isn't set up with: its homes are ${homes} ` +
+          '(modules.identity.home and homes in the recipe)',
+        `"${named}" names an identity service this host isn't set up with: its identity services are ${homes}`,
+      );
     }
-    const { status, json } = reply;
-    if (status === 200 && typeof json.token === 'string') return json.token;
-    if (status === 200) {
-      const unread = `the identity service at ${home} answered 200 for access to "${aud}", but its reply couldn't be read`;
-      throw new IdentityError(unread, `${unread}. Try again shortly`);
-    }
-    const error = String(json.error ?? 'no reason given');
-    if (transient(status)) {
-      const busy = `the identity service at ${home} couldn't give access to "${aud}" just now (${status}: ${error})`;
-      throw new IdentityError(busy, `${busy}. Try again shortly`);
-    }
-    const refused = `the identity service at ${home} refused access to "${aud}" (${status}: ${error})`;
-    throw new IdentityError(
-      refused,
-      `${refused}. identity--status shows this host's registration. If this host should have that access, ask your ` +
-        'operator, giving them the reason',
-    );
+    return home.accessFor(name);
   }
 
   async httpAuthFor(audience?: string): Promise<Record<string, string>> {
     return { authorization: `Bearer ${await this.accessFor(audience)}` };
   }
 
-  /** archipelago-home's /token finds a registration by its key, so a key made
-   *  anew beside a registration gets no access. */
-  private identityKey(): { privateKey: KeyObject; id: string } {
-    if (!existsSync(this.config.keyPath)) {
-      const rec = this.record();
-      if (rec) {
-        const rotate = this.state.held
-          ? 'restart the host, which forgets the registration it holds in memory, and register it again'
-          : 'remove the record as well and register this host again';
-        throw new IdentityError(
-          `this host's registration as "${rec.name}" with ${rec.home} is ` +
-            `${this.state.held ? 'held in memory' : `recorded at ${this.recordPath}`}, but its identity key at ` +
-            `${this.config.keyPath} is missing, so no new key was made: the service holds the registration under the ` +
-            `old key and would refuse every access signed with a new one. Restore the key file. To rotate the key on ` +
-            `purpose, ${rotate} with an invitation code; the service keeps the old registration, so the new one needs ` +
-            'a name the old one doesn\'t hold',
-          IDENTITY_UNLOADED,
-        );
-      }
-    }
-    try {
-      return this.loadOrCreateKey();
-    } catch (err) {
-      throw this.keyFailure(err);
-    }
-  }
-
-  private keyFailure(err: unknown): IdentityError {
-    return new IdentityError(
-      `this host's identity key at ${this.config.keyPath} couldn't be read, made or used: ${errorText(err)}`,
-      IDENTITY_UNLOADED,
-    );
-  }
-
-  private prove(statement: string): { id: string; proof: string } {
-    const key = this.identityKey();
-    return { id: key.id, proof: cryptoSign(null, Buffer.from(statement, 'utf8'), key.privateKey).toString('base64url') };
-  }
-
-  private loadOrCreateKey(): { privateKey: KeyObject; id: string } {
-    let privateKey: KeyObject;
-    if (existsSync(this.config.keyPath)) {
-      privateKey = createPrivateKey(readFileSync(this.config.keyPath, 'utf8'));
-      // archipelago-home's ids and proofs are ed25519's.
-      if (privateKey.asymmetricKeyType !== 'ed25519') {
-        throw new Error(`it holds a key of type ${privateKey.asymmetricKeyType}, not ed25519`);
-      }
-    } else {
-      privateKey = generateKeyPairSync('ed25519').privateKey;
-      mkdirSync(dirname(this.config.keyPath), { recursive: true });
-      writeFileSync(this.config.keyPath, privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
-    }
-    const spki = createPublicKey(privateKey).export({ format: 'der', type: 'spki' }) as Buffer;
-    return { privateKey, id: `ed25519:${spki.subarray(spki.length - 32).toString('base64url')}` };
-  }
-
-  private record(): IdentityRecord | HeldRegistration | null {
-    let rec: IdentityRecord | null;
-    try {
-      rec = this.recordFile();
-    } catch (err) {
-      if (this.state.held) return this.state.held;
-      throw err;
-    }
-    if (rec) this.state.held = null;
-    return rec ?? this.state.held;
-  }
-
-  private recordFile(): IdentityRecord | null {
-    let text: string;
-    try {
-      text = readFileSync(this.recordPath, 'utf8');
-    } catch (err) {
-      if ((err as { code?: unknown } | null)?.code === 'ENOENT') return null;
-      throw this.unreadableRecord(errorText(err));
-    }
-    let rec: unknown;
-    try {
-      rec = JSON.parse(text);
-    } catch {
-      throw this.unreadableRecord('it isn\'t JSON');
-    }
-    const fields = rec as Partial<IdentityRecord> | null;
-    if (typeof fields !== 'object' || fields === null || typeof fields.sub !== 'string' || typeof fields.name !== 'string') {
-      throw this.unreadableRecord('it holds no registration');
-    }
-    return fields as IdentityRecord;
-  }
-
-  private unreadableRecord(detail: string): IdentityError {
-    return new IdentityError(
-      `this host's registration record ${this.recordPath} couldn't be read (${detail}), so whether this host is ` +
-        'registered is unknown until it is fixed or restored',
-      'this host\'s registration record couldn\'t be read, so whether this host is registered is unknown. It\'s the ' +
-        'host\'s to fix: ask your operator, who can find the reason in the host\'s log',
-    );
-  }
-
-  private recordByHand(name: string, sub: string | null, enrolledAt: string): string {
-    const home = this.config.home;
-    if (sub !== null) return `To record it, write ${JSON.stringify({ sub, name, home, enrolledAt })} to ${this.recordPath}.`;
-    return `To record it, write ${JSON.stringify({ name, home, enrolledAt })} to ${this.recordPath}, adding "sub" with ` +
-      'the id the identity service holds for this registration.';
-  }
-
-  private saveRecord(rec: IdentityRecord): void {
-    writeFileSync(this.recordPath + '.tmp', JSON.stringify(rec, null, 2) + '\n');
-    renameSync(this.recordPath + '.tmp', this.recordPath);
-  }
-
-  private async post(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
-    const f = this.config.fetchImpl ?? fetch;
-    const res = await f(`https://${this.config.home}${path}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(IDENTITY_TIMEOUT_MS),
-    });
-    const parsed: unknown = await res.json().catch(() => null);
-    const json = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    return { status: res.status, json };
-  }
-
   private status(): ToolResult {
-    this.identityKey();
-    const rec = this.record();
+    // A home's key is made here where it has none, so status can be a host's
+    // first call.
+    if (this.homes.size > 1) {
+      // A key or a record that can't be had is one home's: the others'
+      // standings still show, and the log names the home.
+      const standings = [...this.homes.values()].map((home) => {
+        try {
+          home.identityKey();
+          const rec = home.record();
+          if (!rec) return { recognizedBy: home.home, registeredAs: null };
+          return {
+            recognizedBy: home.home,
+            registeredAs: rec.name,
+            id: rec.sub,
+            since: rec.enrolledAt,
+            ...(home.held ? { note: HELD_NOTE } : {}),
+          };
+        } catch (err) {
+          if (!(err instanceof IdentityError)) throw err;
+          console.error(`[identity] status of ${home.home}: ${err.message}`);
+          const said = sentence(err.forAgent);
+          return { recognizedBy: home.home, problem: said[0].toUpperCase() + said.slice(1) };
+        }
+      });
+      return ok({
+        identityServices: standings,
+        note: 'Access to services is handled by the host automatically (e.g. mcpl-admin--mcpl_deploy with an `access` name). ' +
+          `A plain service or \`access\` name is of ${this.defaultHome.home}; one of another identity service here is ` +
+          '"<name>@<identity service>".' +
+          (standings.some((standing) => 'registeredAs' in standing && standing.registeredAs === null)
+            ? ' To register with one that shows no registration, ask your operator for an invitation code for it, then ' +
+              `call identity--accept_invite with it; reach it with ${settingsRoute('identity--accept_invite')}.`
+            : ''),
+      });
+    }
+    this.defaultHome.identityKey();
+    const rec = this.defaultHome.record();
     return ok(
       rec
         ? {
@@ -453,7 +456,7 @@ export class IdentityModule implements Module {
             id: rec.sub,
             recognizedBy: rec.home,
             since: rec.enrolledAt,
-            note: this.state.held
+            note: this.defaultHome.held
               ? HELD_NOTE
               : 'Access to services is handled by the host automatically (e.g. mcpl-admin--mcpl_deploy with an `access` name).',
           }
@@ -466,42 +469,16 @@ export class IdentityModule implements Module {
     );
   }
 
-  private async resolveServices(opts: { force?: boolean } = {}): Promise<Record<string, string>> {
-    const now = Date.now();
-    const fresh = this.servicesFetchedAt > 0 && now - this.servicesFetchedAt < SERVICES_TTL_MS;
-    if (!opts.force && fresh) return this.layerServices();
-    if (!this.servicesInflight) {
-      const f = this.config.fetchImpl ?? fetch;
-      this.servicesInflight = (async () => {
-        try {
-          const res = await f(`https://${this.config.home}/services`, {
-            method: 'GET',
-            headers: { accept: 'application/json' },
-            signal: AbortSignal.timeout(SERVICES_TIMEOUT_MS),
-          });
-          if (!res.ok) throw new Error(`status ${res.status}`);
-          const json = (await res.json()) as { services?: Record<string, unknown> };
-          const map: Record<string, string> = {};
-          for (const [name, base] of Object.entries(json.services ?? {})) {
-            if (typeof base === 'string' && /^https:\/\//.test(base)) map[name] = base;
-          }
-          this.servicesFromHome = map;
-          this.servicesFetchedAt = Date.now();
-        } catch (err) {
-          console.error(
-            `[identity] service directory refresh failed (${this.config.home}): ${err instanceof Error ? err.message : String(err)}`,
-          );
-        } finally {
-          this.servicesInflight = null;
-        }
-      })();
-    }
-    await this.servicesInflight;
-    return this.layerServices();
-  }
-
-  private layerServices(): Record<string, string> {
-    return { ...DEFAULT_SERVICES, ...this.servicesFromHome, ...this.config.services };
+  /** Every service this host can name, as the agent names it: the default
+   *  home's by its own name, another home's with its home. `asked` is the home
+   *  whose directory the caller has just read. */
+  private async knownServices(asked: Home | undefined): Promise<string> {
+    const lists = await Promise.all([...this.homes.values()].map(async (home) => {
+      const suffix = home === this.defaultHome ? '' : `@${home.home}`;
+      const services = home === asked ? home.layerServices() : await home.resolveServices();
+      return Object.keys(services).map((name) => `${name}${suffix}`);
+    }));
+    return lists.flat().join(', ');
   }
 
   private async request(input: {
@@ -514,18 +491,35 @@ export class IdentityModule implements Module {
     saveAs?: unknown;
   }): Promise<ToolResult> {
     const service = typeof input.service === 'string' ? input.service : '';
-    const baseOf = (map: Record<string, string>): string | undefined => (Object.hasOwn(map, service) ? map[service] : undefined);
-    let services = await this.resolveServices();
-    let base = baseOf(services);
-    if (!base && service) {
-      services = await this.resolveServices({ force: true });
-      base = baseOf(services);
+    const { name, home } = this.homeOf(service);
+    if (home && serviceNameFault(service) !== undefined) {
+      await home.resolveServices();
+      const lead = `Nothing was sent: "${service}" names no service before its @; a service is "<name>" or "<name>@<home>". `;
+      if (!home.directoryRead && Object.keys(home.layerServices()).length === 0) {
+        return fail(lead + `The service list of ${home.home} couldn't be read just now, so its services can't be named. Try again shortly.`);
+      }
+      const known = await this.knownServices(home);
+      return fail(lead + (known ? `The services are ${known}.` : 'No services are listed here.'));
     }
-    if (!base) {
-      const known = Object.keys(services).join(', ');
-      return fail(service
-        ? `Nothing was sent: there's no service "${service}" here. The services are ${known}.`
-        : `Nothing was sent: identity--request needs \`service\`, the name of one of the services: ${known}.`);
+    const baseOf = (map: Record<string, string>): string | undefined => (Object.hasOwn(map, name) ? map[name] : undefined);
+    let base = home ? baseOf(await home.resolveServices()) : undefined;
+    if (!base && home && service) base = baseOf(await home.resolveServices({ force: true }));
+    if (!base || !home) {
+      // Only the animalabs home has services known before its directory
+      // answers, so another home's list can be empty: because its directory
+      // lists none, or because it hasn't answered, when what it lists isn't known.
+      if (home && service && !home.directoryRead && Object.keys(home.layerServices()).length === 0) {
+        return fail(
+          `Nothing was sent: the service list of ${home.home} couldn't be read just now, so whether it has a service ` +
+          `"${name}" isn't known. Try again shortly.`,
+        );
+      }
+      const known = await this.knownServices(home);
+      if (service) {
+        return fail(`Nothing was sent: there's no service "${service}" here. ${known ? `The services are ${known}.` : 'No services are listed here.'}`);
+      }
+      return fail('Nothing was sent: identity--request needs `service`, the name of ' +
+        (known ? `one of the services: ${known}.` : 'a service, and none are listed here.'));
     }
     if (typeof input.path !== 'string' || !input.path.startsWith('/')) {
       return fail(
@@ -605,7 +599,7 @@ export class IdentityModule implements Module {
 
     let access: string;
     try {
-      access = await this.accessFor(service);
+      access = await home.accessFor(name);
     } catch (err) {
       if (!(err instanceof IdentityError)) throw err;
       console.error(`[identity] request to "${service}": ${err.message}`);
@@ -789,18 +783,270 @@ export class IdentityModule implements Module {
     return { bytes: fromStore.data, from: 'the workspace, since disk has no file at this path' };
   }
 
-  private async acceptInvite(input: { invite?: unknown; name?: unknown }): Promise<ToolResult> {
+  private async acceptInvite(input: { invite?: unknown; name?: unknown; home?: unknown }): Promise<ToolResult> {
     if (typeof input.invite !== 'string' || typeof input.name !== 'string') {
       return fail(
         'Nothing was sent: identity--accept_invite needs both `invite`, the invitation code from your operator, ' +
         'and `name`, the name to register as, each as text.',
       );
     }
+    if (this.homes.size === 1) return this.defaultHome.acceptInvite(input.invite, input.name);
+    // An invitation is one home's, so with several the call says which.
+    const home = typeof input.home === 'string' ? this.homes.get(input.home) : undefined;
+    if (!home) {
+      return fail(
+        'Nothing was sent: identity--accept_invite needs `home`, the identity service the invitation is for, one of ' +
+        `${listOf([...this.homes.keys()])}; it was ${shown(input.home)}.`,
+      );
+    }
+    return home.acceptInvite(input.invite, input.name);
+  }
+}
+
+/** One home this host can register with: its key, its record of the
+ *  registration and its service directory. */
+class Home {
+  private readonly recordPath: string;
+
+  private servicesFromHome: Record<string, string> = {};
+  private servicesFetchedAt = 0;
+  private servicesInflight: Promise<void> | null = null;
+
+  private readonly state: RegistrationState;
+
+  constructor(
+    readonly home: string,
+    private readonly keyPath: string,
+    /** With one home, what the agent reads names none. With several, a
+     *  service of any but the default is named with its home. */
+    private readonly role: 'only' | 'default' | 'other',
+    private readonly services: Record<string, string> | undefined,
+    private readonly fetchImpl: typeof fetch | undefined,
+  ) {
+    this.recordPath = keyPath.replace(/\.pem$/, '') + '.json';
+    const key = resolve(this.recordPath);
+    let state = registrationStates.get(key);
+    if (!state) registrationStates.set(key, (state = { held: null, enrolling: false }));
+    this.state = state;
+  }
+
+  /** Whether this process holds the registration in memory, unrecorded. */
+  get held(): boolean {
+    return this.state.held !== null;
+  }
+
+  /** Whether this home's service directory has answered since the host started. */
+  get directoryRead(): boolean {
+    return this.servicesFetchedAt > 0;
+  }
+
+  async accessFor(aud: string): Promise<string> {
+    const home = this.home;
+    if (!this.record()) {
+      const none = `no registration with the identity service at ${home} is recorded on this host, so it has no access ` +
+        `to give "${aud}"`;
+      throw new IdentityError(
+        `${none}; registering takes an invitation code, which the agent redeems through identity--accept_invite`,
+        `${none}. Registering takes an invitation code from your operator: call identity--accept_invite with the ` +
+          `code${this.role === 'only' ? ' and a name' : `, a name and \`home\` "${home}"`}; reach it with ${settingsRoute('identity--accept_invite')}`,
+      );
+    }
+    const timestamp = new Date().toISOString();
+    const { id, proof } = this.prove(`archipelago-token|v1|${home}|${aud}|${timestamp}`);
+    let reply: { status: number; json: Record<string, unknown> };
+    try {
+      reply = await this.post('/token', { id, audience: aud, timestamp, proof });
+    } catch (err) {
+      const unreachable = `the identity service at ${home} couldn't be reached for access to "${aud}" (${errorText(err)})`;
+      throw new IdentityError(unreachable, `${unreachable}. Try again shortly`);
+    }
+    const { status, json } = reply;
+    if (status === 200 && typeof json.token === 'string') return json.token;
+    if (status === 200) {
+      const unread = `the identity service at ${home} answered 200 for access to "${aud}", but its reply couldn't be read`;
+      throw new IdentityError(unread, `${unread}. Try again shortly`);
+    }
+    const error = String(json.error ?? 'no reason given');
+    if (transient(status)) {
+      const busy = `the identity service at ${home} couldn't give access to "${aud}" just now (${status}: ${error})`;
+      throw new IdentityError(busy, `${busy}. Try again shortly`);
+    }
+    const refused = `the identity service at ${home} refused access to "${aud}" (${status}: ${error})`;
+    throw new IdentityError(
+      refused,
+      `${refused}. identity--status shows this host's registration. If this host should have that access, ask your ` +
+        'operator, giving them the reason',
+    );
+  }
+
+  /** archipelago-home's /token finds a registration by its key, so a key made
+   *  anew beside a registration gets no access. */
+  identityKey(): { privateKey: KeyObject; id: string } {
+    if (!existsSync(this.keyPath)) {
+      const rec = this.record();
+      if (rec) {
+        const rotate = this.state.held
+          ? 'restart the host, which forgets the registration it holds in memory, and register it again'
+          : 'remove the record as well and register this host again';
+        throw new IdentityError(
+          `this host's registration as "${rec.name}" with ${rec.home} is ` +
+            `${this.state.held ? 'held in memory' : `recorded at ${this.recordPath}`}, but its identity key at ` +
+            `${this.keyPath} is missing, so no new key was made: the service holds the registration under the ` +
+            `old key and would refuse every access signed with a new one. Restore the key file. To rotate the key on ` +
+            `purpose, ${rotate} with an invitation code; the service keeps the old registration, so the new one needs ` +
+            'a name the old one doesn\'t hold',
+          IDENTITY_UNLOADED,
+        );
+      }
+    }
+    try {
+      return this.loadOrCreateKey();
+    } catch (err) {
+      throw this.keyFailure(err);
+    }
+  }
+
+  private keyFailure(err: unknown): IdentityError {
+    return new IdentityError(
+      `this host's identity key at ${this.keyPath} couldn't be read, made or used: ${errorText(err)}`,
+      IDENTITY_UNLOADED,
+    );
+  }
+
+  private prove(statement: string): { id: string; proof: string } {
+    const key = this.identityKey();
+    return { id: key.id, proof: cryptoSign(null, Buffer.from(statement, 'utf8'), key.privateKey).toString('base64url') };
+  }
+
+  private loadOrCreateKey(): { privateKey: KeyObject; id: string } {
+    let privateKey: KeyObject;
+    if (existsSync(this.keyPath)) {
+      privateKey = createPrivateKey(readFileSync(this.keyPath, 'utf8'));
+      // archipelago-home's ids and proofs are ed25519's.
+      if (privateKey.asymmetricKeyType !== 'ed25519') {
+        throw new Error(`it holds a key of type ${privateKey.asymmetricKeyType}, not ed25519`);
+      }
+    } else {
+      privateKey = generateKeyPairSync('ed25519').privateKey;
+      mkdirSync(dirname(this.keyPath), { recursive: true });
+      writeFileSync(this.keyPath, privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+    }
+    const spki = createPublicKey(privateKey).export({ format: 'der', type: 'spki' }) as Buffer;
+    return { privateKey, id: `ed25519:${spki.subarray(spki.length - 32).toString('base64url')}` };
+  }
+
+  record(): IdentityRecord | HeldRegistration | null {
+    let rec: IdentityRecord | null;
+    try {
+      rec = this.recordFile();
+    } catch (err) {
+      if (this.state.held) return this.state.held;
+      throw err;
+    }
+    if (rec) this.state.held = null;
+    return rec ?? this.state.held;
+  }
+
+  private recordFile(): IdentityRecord | null {
+    let text: string;
+    try {
+      text = readFileSync(this.recordPath, 'utf8');
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === 'ENOENT') return null;
+      throw this.unreadableRecord(errorText(err));
+    }
+    let rec: unknown;
+    try {
+      rec = JSON.parse(text);
+    } catch {
+      throw this.unreadableRecord('it isn\'t JSON');
+    }
+    const fields = rec as Partial<IdentityRecord> | null;
+    if (typeof fields !== 'object' || fields === null || typeof fields.sub !== 'string' || typeof fields.name !== 'string') {
+      throw this.unreadableRecord('it holds no registration');
+    }
+    return fields as IdentityRecord;
+  }
+
+  private unreadableRecord(detail: string): IdentityError {
+    return new IdentityError(
+      `this host's registration record ${this.recordPath} couldn't be read (${detail}), so whether this host is ` +
+        'registered is unknown until it is fixed or restored',
+      'this host\'s registration record couldn\'t be read, so whether this host is registered is unknown. It\'s the ' +
+        'host\'s to fix: ask your operator, who can find the reason in the host\'s log',
+    );
+  }
+
+  private recordByHand(name: string, sub: string | null, enrolledAt: string): string {
+    const home = this.home;
+    if (sub !== null) return `To record it, write ${JSON.stringify({ sub, name, home, enrolledAt })} to ${this.recordPath}.`;
+    return `To record it, write ${JSON.stringify({ name, home, enrolledAt })} to ${this.recordPath}, adding "sub" with ` +
+      'the id the identity service holds for this registration.';
+  }
+
+  private saveRecord(rec: IdentityRecord): void {
+    writeFileSync(this.recordPath + '.tmp', JSON.stringify(rec, null, 2) + '\n');
+    renameSync(this.recordPath + '.tmp', this.recordPath);
+  }
+
+  private async post(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+    const f = this.fetchImpl ?? fetch;
+    const res = await f(`https://${this.home}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(IDENTITY_TIMEOUT_MS),
+    });
+    const parsed: unknown = await res.json().catch(() => null);
+    const json = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    return { status: res.status, json };
+  }
+
+  async resolveServices(opts: { force?: boolean } = {}): Promise<Record<string, string>> {
+    const now = Date.now();
+    const fresh = this.servicesFetchedAt > 0 && now - this.servicesFetchedAt < SERVICES_TTL_MS;
+    if (!opts.force && fresh) return this.layerServices();
+    if (!this.servicesInflight) {
+      const f = this.fetchImpl ?? fetch;
+      this.servicesInflight = (async () => {
+        try {
+          const res = await f(`https://${this.home}/services`, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            signal: AbortSignal.timeout(SERVICES_TIMEOUT_MS),
+          });
+          if (!res.ok) throw new Error(`status ${res.status}`);
+          const json = (await res.json()) as { services?: Record<string, unknown> };
+          const map: Record<string, string> = {};
+          for (const [name, base] of Object.entries(json.services ?? {})) {
+            if (typeof base === 'string' && /^https:\/\//.test(base)) map[name] = base;
+          }
+          this.servicesFromHome = map;
+          this.servicesFetchedAt = Date.now();
+        } catch (err) {
+          console.error(
+            `[identity] service directory refresh failed (${this.home}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          this.servicesInflight = null;
+        }
+      })();
+    }
+    await this.servicesInflight;
+    return this.layerServices();
+  }
+
+  layerServices(): Record<string, string> {
+    return { ...(this.home === ANIMALABS_HOME ? DEFAULT_SERVICES : {}), ...this.servicesFromHome, ...this.services };
+  }
+
+  async acceptInvite(invite: string, name: string): Promise<ToolResult> {
+    const withHome = this.role === 'only' ? '' : ` with ${this.home}`;
     // A fetch's timeout signal bounds reading its reply's body too, so a
     // registration under way ends within IDENTITY_TIMEOUT_MS.
     if (this.state.enrolling) {
       return fail(
-        'Nothing was sent: a registration is already under way on this host, and its answer goes to the call that ' +
+        `Nothing was sent: a registration${withHome} is already under way on this host, and its answer goes to the call that ` +
         `started it, which may be in an earlier session. It ends within ${IDENTITY_TIMEOUT_MS / 1000} seconds, and ` +
         'identity--status then shows this host\'s registration if it recorded or holds one. If it shows none, call ' +
         'identity--accept_invite again with the same code and name.',
@@ -809,20 +1055,20 @@ export class IdentityModule implements Module {
     const existing = this.record();
     if (existing) {
       return fail(
-        `Nothing changed: this host is already registered as "${existing.name}"${existing.sub ? ` (${existing.sub})` : ''}, ` +
+        `Nothing changed: this host is already registered${withHome} as "${existing.name}"${existing.sub ? ` (${existing.sub})` : ''}, ` +
         `and registration happens once. identity--status shows it.${this.state.held ? ` ${HELD_NOTE}` : ''}`,
       );
     }
     this.state.enrolling = true;
     try {
-      return await this.enroll(input.invite, input.name);
+      return await this.enroll(invite, name);
     } finally {
       this.state.enrolling = false;
     }
   }
 
   private async enroll(invite: string, name: string): Promise<ToolResult> {
-    const home = this.config.home;
+    const home = this.home;
     const timestamp = new Date().toISOString();
     const { id, proof } = this.prove(`archipelago-enroll|v1|${home}|${invite}|${timestamp}`);
     const unknownToOperator = (what: string): void => {
@@ -892,7 +1138,7 @@ export class IdentityModule implements Module {
   /** archipelago-home holds a registration it answered 200 for, so registering
    *  again is refused. */
   private registered(name: string, sub: string | null, enrolledAt: string): ToolResult {
-    const home = this.config.home;
+    const home = this.home;
     const holding =
       'This host holds the registration until it restarts, so identity--status and access work until then. Don\'t ' +
       'call identity--accept_invite again: the service already holds this registration.';
@@ -933,7 +1179,8 @@ export class IdentityModule implements Module {
       registeredAs: name,
       id: sub,
       recognizedBy: home,
-      note: 'Done — the host now handles access for you automatically.',
+      note: 'Done — the host now handles access for you automatically.' +
+        (this.role === 'other' ? ` A service of ${home} is named "<service>@${home}", as an \`access\` name too.` : ''),
     });
   }
 }

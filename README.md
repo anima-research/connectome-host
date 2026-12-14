@@ -156,21 +156,36 @@ them through its merged view.
 **Memory defaults**: `agent.strategy` may be omitted entirely. The default is
 the autobiographical memory strategy with adaptive resolution, **kv-unified
 folding** (a cost-aware solver that weighs budget fit, prompt-cache cost and
-continuity), a context budget with a verbatim tail of 40% of it, compression by
+continuity), a context budget with a verbatim tail, compression by
 the agent's own model, and summaries voiced as the agent itself
 (`summaryParticipant` defaults to the agent's name), each introduced by
 context-manager's default label unless a recipe sets its own
-(`summaryContextLabel`). On a model the host knows a
+(`summaryContextLabel`). The sizes come in two sets, and the model picks one
+(`src/memory-defaults.ts`). A model that binds a reply's thinking to its
+request (Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, the Mythos
+models, and a Claude model the host doesn't list) loses the thinking behind
+every reply after a fold's first change, on an account that enforces the
+binding. So its set folds seldom, and far each
+time: a budget of 830k, a tail of 40% of the budget up to 100k, 32,000 for
+`maxTokens` where the recipe leaves the budget out too (beside a budget of its
+own it is 16,384, so that budget keeps the room it had), and a solver block
+that holds the layout while recent thinking is
+live and then folds to 60-71% of the budget. Every other model (OpenAI's and
+Gemini's, and Claude up to Fable 5 and Opus 5) keeps its thinking across a
+fold, so its set folds a little at a time: a budget of 300k, a tail of 40% of
+the budget, and 16,384 for `maxTokens`. On a model the host knows a
 window for (Claude from 4.5 on, on Anthropic's API), with an `agent.maxTokens`
 that is unset or a positive number, the budget is the smaller
-of 300k and the window less the system prompt and 32k for the tools: 300k (a
-120k tail) on a 1M-window model with a system prompt under 668k tokens, and on
+of its set's budget and the window less the system prompt and 32k for the
+tools. On a 1M-window model that is 830k (a 100k tail) with a system prompt
+under 138k tokens, or 300k (a 120k tail) with one under 668k, and on
 a 200k-window model 168k less the system prompt, so a compile that keeps to
-the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Otherwise it's 300k, so set
+the budget less `maxTokens` leaves `maxTokens` of the window for the reply. Otherwise it's 300k in either set, so set
 `agent.contextBudgetTokens` yourself. Where the
-head and a tail of 40% of the budget wouldn't fit in the budget less
+head and that tail wouldn't fit in the budget less
 `maxTokens` (with context-manager's over-budget grace), the tail is 40% of the
-budget less `maxTokens`. On Anthropic's API
+budget less `maxTokens`, and on a model that binds, no more than the same
+100k. On Anthropic's API
 a recipe load that resolves the system prompt refuses a `maxTokens` over the
 model's maximum output, a budget that leaves the conversation too little room
 for the head and the tail once `maxTokens` is kept for the reply, or a budget
@@ -529,6 +544,52 @@ Each MCPL server can also be presented as a tab. `presentation` on its entry set
 
 Set it in the recipe, in `mcpl-servers.json`, or (for an agent's own servers) with `mcpl-admin--mcpl_deploy`'s `presentation`. A value other than those three stops the load, or in the agent's own overlay is left out, named in a startup line.
 
+### A resident's own settings (`ownSettings`)
+
+The top-level key `ownSettings` lets the resident read and change some of its own settings. The resident keeps its values in a file of its own, and the host applies that file at each start. The key takes one of three forms:
+
+- **A list of setting names**, such as `["agent.proseRouting", "agent.timezone"]`: the resident may read and change those settings, and no others. If the list names no setting of the table, the resident may read and change none, and the host parks the file, as below.
+- **`"all"`**: the resident may read and change every setting of the table below. When a release adds a setting to the table, `"all"` covers it too. `connectome doctor` lists the settings that `"all"` covers.
+- **`"read"`**: the resident may read every setting of the table, and change none.
+
+Without the key, the host adds no mount, offers no tool and applies no file. If an earlier grant left a file, the host parks it, as below.
+
+The resident's file is `own-settings/own.json` in the data directory. It holds one JSON object. Each key is a setting's name, and each value is the whole value that the recipe would hold at that path, such as `{"agent.proseRouting": "explicit"}`. Where the grant lets the resident change a setting and the workspace is on, the host adds the mount `_settings` over that directory. The resident then writes `_settings/own.json` with its file tools. Any agent of the host that can call `workspace--write` can write it too, such as a subagent or a fork of the resident's. The mount is direct, and it holds that file and `own.not-used.json` and nothing else. A recipe that has `ownSettings` can't name a mount of its own `_settings`. Without a workspace, the resident's tool gives the file's path on disk.
+
+At each start, the host checks each entry of the file:
+- Its name is in the table and in the grant.
+- Its setting is available on this host.
+- Its value is one that the setting takes. A numeric setting takes a whole number from the file, up to 9007199254740991, the largest safe integer. If the setting's words say what 0 does, the number can be 0. Otherwise it must be 1 or more. `agent.strategy.summaryTargetTokens` takes at most 10666, so that a summary request asks for no more output than the default's 16000 tokens. `agent.strategy.summaryParticipant` takes at most 64 characters, `agent.strategy.summaryContextLabel` 200, and `agent.strategy.identityReminder` 2000. The recipe's own value can be any value that the recipe takes.
+
+The host then adds the entries to the recipe one at a time. It keeps each entry with which the recipe still passes the load's checks. An entry that fails costs only that entry, and the start goes on. A value of the file gets no `${VAR}` substitution. The recipe file and the saved recipe never hold a resident's value. A change takes effect at the next start. While the grant names a setting, the resident's value wins over the recipe's.
+
+The resident's tool is `settings--own`, a utility in the built-in `settings` toolset. It changes nothing. For each setting that the resident may read, it shows the value in force, where that value comes from, and what the setting takes. It also shows what the file changes at the next start. The tool answers only the recipe's agent. The host adds a note to that agent's conversation at a start only when the file did not take effect as written, or when the host moves the file. Where the recipe gives a setting by a `${VAR}` reference, the tool and the start's log show the reference as written, and not its value.
+
+The recipe can stop letting the resident change settings: the key is left out, it is `"read"`, or it is a list that names no setting of the table. Then the host parks `own.json` as `own.not-used.json`, and tells the resident. A later start's recipe can let the resident change a setting again. If there is then no `own.json`, the host applies the parked file, puts it back, and tells the resident. It does this only if it can read the parked file as a plain file of 5 MiB or less. Otherwise it leaves the parked file where it is, and its note says why. The host moves the file only after the framework has started and the note is written. So a start that fails before then moves nothing, and the next start does the same again, with its note.
+
+The operator can see the resident's values in three places:
+- **The file itself.**
+- **The start's log.** It has a line for each entry in force, with the recipe's own value, and a line for each entry not used. Of the entries that are no setting of the table, it lists the first 20 and a count of the rest.
+- **`connectome doctor`.** It prints what the next start would do with the file. It reads the recipe that the service's unit names, and it works with the host up or down. A recipe can be given by URL. With the host up, doctor fetches it only if the own-settings directory is there, so a host that has not used the key costs no fetch.
+
+The start and `connectome doctor` give these warnings:
+- The list names a setting whose resident value the host doesn't use on this host.
+- An `agent.allowedTools` list leaves out `settings--own`.
+- An `agent.allowedTools` list leaves out `workspace--write`, where the grant lets the resident change a setting and the workspace is on.
+- The list names a setting that the table doesn't hold. If the name is a setting of the recipe, the warning says that. Otherwise, if a name of the table is near it, the warning gives that name. Such a name loads, and it grants nothing. So a recipe written for an earlier release still starts, even if that release's table held a setting that this one doesn't.
+
+| Setting | Available |
+| --- | --- |
+| `agent.proseRouting`, `agent.timezone`, `agent.autoContinue`, `agent.clock`, `agent.refusalHandling.autoRewind`, `speech.locus` | on every host |
+| `agent.strategy.maxLiveImages`, `agent.strategy.imageStripDepthTokens`, `agent.strategy.toolResultMaxLastN`, `agent.strategy.toolUseInputMaxTokens`, `agent.strategy.maxMessageTokens`, `agent.strategy.summaryTargetTokens`, `agent.strategy.summaryParticipant`, `agent.strategy.summaryContextLabel`, `agent.strategy.identityReminder` | with the strategy `autobiographical` (the default) or `frontdesk` |
+| `tuneOut.announce` | with a reader (`subconscious`) on |
+| `modules.retrieval.maxInjected` | with `modules.retrieval` and `modules.lessons` on |
+| `modules.subagents.orientation` | with `modules.subagents` on |
+| `modules.ttsRelay.notifyOnInterruption` | with the voice relay on |
+| `modules.wake.judge.onError` | with the gate on and its reply judge not switched off |
+
+An entry never switches a module on. The words that the resident reads about each setting are in `src/own-settings-table.ts`. Two settings can leave a resident unable to read its tools' results: `agent.strategy.toolResultMaxLastN: 0`, and a small `agent.strategy.maxMessageTokens`. The resident's words for each setting say so.
+
 ### Code execution (`codeExecution`)
 
 `"codeExecution": { "enabled": true }`, at the top level beside `modules`, gives the agent agent-framework's `code_execution` tool. The agent writes JavaScript that calls its own tools by name, such as `await tools["module--tool"]({...})`. Only what the script writes or returns comes back, with how each call ended. The calls, and the results between them, stay out of the context. So reading ten files, querying every channel or paging through a log takes one tool round instead of ten. The window keeps the answer, not the haystack.
@@ -753,10 +814,15 @@ unknown-key warning, like those at the other levels.
 
 **Keeping one agent alive**
 
+- **Service home** (`modules.notices.home`, opt-in) — host-only Zulip status
+  and incident notices without a model turn. Fixed operator-attested binding,
+  bounded private journal and no retry of ambiguous delivery; see
+  [trust limits and later-pilot preconditions](docs/agent-service-home.md).
 - **Autobiographical memory** — context-manager folds older history into
-  memories the agent writes in its own voice, fitted to a context budget the
-  agent and operator can change at runtime (`agent_settings`, WebUI
-  Settings); nothing is deleted from Chronicle
+  memories the agent writes in its own voice by default (see
+  [compression instructions](docs/compression-instructions.md)). The memories
+  are fitted to a context budget the agent and operator can change at runtime
+  (`agent_settings`, WebUI Settings); nothing is deleted from Chronicle
 - **Prompt-cache economics** — cache-stable folding, a 1-hour cache by
   default (`agent.cacheTtl`), and `agent.cacheKeepalive` (on by default for
   `anthropic`) refreshing an idle agent's cache before it expires
@@ -765,8 +831,10 @@ unknown-key warning, like those at the other levels.
   spent window
 - **Attention** — the wake gate (`modules.wake`, on) decides which events
   start a turn; agents edit their own rules. `subscriptionGc` (on) closes
-  channels that flood context; `channelMode` (on) switches a channel between
-  mentions-only and debounced ambient. See
+  channels that flood context, on one server (`discord` unless its `serverId`
+  names another), and says so where the host has no such server;
+  `channelMode` (on) switches a channel between mentions-only and debounced
+  ambient. See
   [`docs/ATTENTION-AND-GATING.md`](docs/ATTENTION-AND-GATING.md)
 - **Workspace** (`modules.workspace`, on) — mounted directories backed by
   Chronicle: the agent's durable, verbatim notes. Default mounts `input`
@@ -823,7 +891,13 @@ unknown-key warning, like those at the other levels.
 - **Shared instructions** (opt-in, `modules.instructions`) — see below
 - **Identity** (opt-in, `modules.identity`) — the agent's own key-based
   identity, used to obtain access to services without credentials entering
-  its context
+  its context. `home` names its home node (`id.animalabs.ai` unless set) and
+  `homes` lists further ones, each with a key and a registration of its own.
+  A home is a host name as it stands in `https://<home>/`: no scheme, path
+  or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and a
+  service's name are of `home` unless they name another home, as
+  `"<name>@<home>"`: what follows the last `@` is the home, so a name can
+  hold an `@` only to say that
 - **Conversations** (top-level `conversations` — **deprecated, not
   recommended**) — per-channel conversation forks spawned from a dormant trunk
   agent. Being retired
@@ -1025,10 +1099,12 @@ raises the alert instead.
   thinking to everything before it, every reply after its old place loses its
   thinking.
 - `"beforeUser"` is deprecated
-  ([agent-framework#171](https://github.com/anima-research/agent-framework/issues/171)).
-  It's spliced in again before the newest user message at every compile, so
-  it moves, at `afterUser`'s cost, and it can split a tool call from its
-  result. Use `"afterUser"` or `"system"`.
+  ([anima-research/agent-framework#171](https://github.com/anima-research/agent-framework/issues/171)).
+  It is placed before the newest user-role message, and a tool result is one,
+  so a request rebuilt mid-turn (a retry) can put it between a tool call and
+  its result. It moves as `"afterUser"` does, missing the prompt cache from
+  its old place whenever a newer user message arrives, and losing the replies'
+  thinking after that place on a model that binds it.
 
 Compared to **lessons** (`modules.lessons`): lessons are a
 structured, confidence-scored store with model-driven retrieval; instructions
@@ -1056,6 +1132,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `ANTHROPIC_OAUTH_CREDENTIALS_FILE` | — | JSON credentials file (`accessToken` + `refreshToken` + `expiresAt`, Claude Code's shape or flat); a refresh token makes the credential host-rotatable. Use a COPY, never `~/.claude/.credentials.json` itself |
 | `ANTHROPIC_OAUTH_AUTO_REFRESH` | off | `1`/`true`: rotate on a 401 without an operator action |
 | `ANTHROPIC_BASE_URL` | Anthropic API | Route Anthropic calls through a gateway |
+| `MODEL_FACTS` | on; off behind `ANTHROPIC_BASE_URL` | `off`: neither read the Models API for the recipe's models nor load `data/model-facts.json`; `on`: read it behind a gateway too, if the gateway serves `/v1/models` |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | — | `openai-responses` recipes |
 | `OPENAI_COMPATIBLE_API_KEY` | — | Key for `openai-compatible` recipes (no `OPENAI_API_KEY` fallback by design); omit for local servers |
 | `OPENROUTER_API_KEY` | — | `openrouter` recipes |
@@ -1073,9 +1150,9 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `AGENT_TIMEZONE` | process timezone | Agent-facing clock when the recipe sets no `agent.timezone` |
 | `SLEEP_PRIVILEGED_FILE` | `./sleep-privileged.json` | Who may wake the agent during `sleep` |
 | `OBSERVERS_FILE` | `$DATA_DIR/observers.json` | Web UI observer grants |
-| `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity` |
+| `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity`: the key file and `home`, a host name as it stands in `https://<home>/`. The registration's record is beside the key (`identity-key.json`) and names its home. That pair stays that home's whichever home the recipe makes the default; every other home's key and record are beside it, named for the home (`identity-key.<home>.pem`, `.json`) |
 | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
-| `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel |
+| `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |
 | `LLM_CALLS_FULL_PAYLOADS` | off | `1`/`true`: keep the full request on every llm-calls log entry (large; a line over 16 MiB drops it) |
 | `THINKING_BINDING_PROBE` | on | `off`: skip the start-up check of what the account does with a signed thinking block whose earlier conversation changed (see `docs/DEPLOYMENTS.md`'s "Refusals and signed thinking"); agents on a model whose thinking binds then leave such thinking out, as on an account that refuses it |
 | `GATE_TELEMETRY` | off | `1`: send `x-gate-*` telemetry headers — only when `ANTHROPIC_BASE_URL` is also set |
@@ -1161,7 +1238,15 @@ locally running host.
 ## Slash commands
 
 The same commands work in the TUI, readline mode, the web UI and over the
-headless socket.
+headless socket, except `/release-provider-wait`: of the host's own
+surfaces, only its console (TUI, readline, piped) and a full Web UI client
+can give it, and a headless socket's client, a fleet parent and an observer
+are refused. agent-framework's own ways in stay open as agent-framework
+sets them: its API's `host.releaseProviderWait` (behind its `adminToken`
+when one is configured), and the `release-provider-wait` host command of any
+MCPL server the recipe gives `allowHostCommands: true` (as a Discord server
+with admins gets). Those call the framework's release directly, without the
+host's session-switch and release-switch refusals.
 
 | Command | Effect |
 |---------|--------|
@@ -1195,6 +1280,7 @@ headless socket.
 | `/auth [status\|refresh\|login\|recheck\|token <tok>]` | Subscription credential state and operator actions (see docs/subscription-transport.md) |
 | `/session [list\|new\|switch\|rename\|delete]` | Session management; `delete` requires `--confirm` |
 | `/fleet [list\|status\|view\|peek\|stop\|restart]` | Fleet children (see [`docs/fleet-protocol.md`](docs/fleet-protocol.md)) |
+| `/release-provider-wait [agent] [model\|*]` | Lift a provider's stated retry-after wait (agent-framework records one for any provider error that states a retry-after: a usage limit, or an ordinary 429/529) as an operator override, and list what was lifted. No agent: the host's agent; no model, or `*`: every model's (a lone `*` is every model of the host's agent). Host console and full Web UI client only (the Web UI's alert row has a Release button) |
 | `/update [check\|install\|restart [wait\|now\|resume\|<version>]\|back [(keep\|restore) [<version>]]]` | Whether a newer release is out and what it costs (`check`, or `/update` alone); on an install set up to update itself, install it, restart onto it, or go back. A version, as the Web UI sends it, makes Restart or Go back refuse unless that's still the release it would act on ("Updating an install" in [`docs/DEPLOYMENTS.md`](docs/DEPLOYMENTS.md)) |
 
 The commands that move the head (`/checkout`, `/restore`, `/branchto`) and
@@ -1234,11 +1320,14 @@ the window again.
 While a session switch is under way, these are refused, each saying
 nothing changed: `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`,
 `/nudge`, `/puppet`, `/session new`, `/session switch`, `/session rename`,
-`/session delete`, `/fleet stop` and `/fleet restart`, and `/checkpoint`, `/restore` and `/budget` given a name or
+`/session delete`, `/fleet stop` and `/fleet restart`, `/release-provider-wait`, and `/checkpoint`, `/restore` and `/budget` given a name or
 a value. The forms of those three that only list or show answer as they do
 without a switch. The same goes for the fleet view's stop and restart keys,
 and for the Web UI's rollback, suppress, fleet stop and restart, host
-quiesce and resume, and pin and settings changes. A pin or settings change
+quiesce and resume, provider-wait Release, and pin and settings changes.
+`/release-provider-wait` and the Web UI's Release are also refused while the
+host is quiesced for a release switch, since that switch's stop can cut a
+release off. A pin or settings change
 made for a fleet child is passed on to it. The child refuses it while
 its own session is switching, and while it is quiesced for a release
 switch. Once the switch has stopped the old
