@@ -1,12 +1,9 @@
 /**
  * The recipe's `externalContent` as agent-framework's
  * FrameworkConfig.externalContent (agent-framework#1084): the recipe's
- * lists become the framework's exemption functions, its pattern string a
- * RegExp, and a missing `spillDir`, where the framework needs one,
- * `external-content/` in the session's store directory (removed with the
- * session, like its `blobs/`).
+ * lists become the framework's exemption functions, and its pattern string
+ * a RegExp.
  */
-import { join } from 'node:path';
 import type { RecipeExternalContent } from './recipe.js';
 
 export interface ExternalContentMessage {
@@ -17,11 +14,10 @@ export interface ExternalContentMessage {
   tags?: string[];
 }
 
-export function externalContentOption(recipe: { externalContent?: RecipeExternalContent }, storePath: string): { externalContent?: object } {
+export function externalContentOption(recipe: { externalContent?: RecipeExternalContent }): { externalContent?: object } {
   const e = recipe.externalContent;
   if (!e) return {};
-  const { exemptTags, hostLinePattern, flood, spillDir, ...rest } = e;
-  const needsSpill = e.cap !== undefined || flood !== undefined || (e.capToolResults?.length ?? 0) > 0;
+  const { exemptTags, hostLinePattern, flood, ...rest } = e;
   const tags = new Set(exemptTags ?? []);
   const authors = new Set(flood?.exemptAuthors ?? []);
   const { exemptAuthors: _authors, ...floodLimits } = flood ?? {};
@@ -36,7 +32,6 @@ export function externalContentOption(recipe: { externalContent?: RecipeExternal
           ...(authors.size > 0 ? { exempt: (m: ExternalContentMessage) => m.authorId !== undefined && authors.has(m.authorId) } : {}),
         },
       } : {}),
-      ...(spillDir ? { spillDir } : needsSpill ? { spillDir: join(storePath, 'external-content') } : {}),
     },
   };
 }

@@ -2654,7 +2654,6 @@ const externalContent = z.strictObject({
   }, takes('an object')).optional(),
   capToolResults: serverIds('server ids').optional(),
   toolServers: serverIds('server ids').optional(),
-  spillDir: nonEmptyText().optional(),
 }, takes('an object'));
 
 const TOOL_CLASS_LIST = `a non-empty list of: ${TOOL_CLASSES.join(', ')}`;

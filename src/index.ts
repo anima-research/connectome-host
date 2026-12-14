@@ -586,7 +586,7 @@ agents: [agentConfig],
     ...dendriteCreateOptions(recipe, model, timeZone, extensionRegistry),
     ...(toolClassConfig(recipe) as object),
     // agent-framework#1084 (a start without it stops above).
-    ...externalContentOption(recipe, storePath),
+    ...externalContentOption(recipe),
     maintenanceIntervalMs: recipe.maintenanceIntervalMs,
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,

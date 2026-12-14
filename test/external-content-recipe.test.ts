@@ -1,17 +1,14 @@
 /**
  * Recipe `externalContent` (agent-framework FrameworkConfig.externalContent,
  * agent-framework#1084): schema validation, the mapping of the recipe's
- * lists and pattern string to the framework's functions and RegExp, the
- * default spillDir, and the refusal to start on an agent-framework without
+ * lists and pattern string to the framework's functions and RegExp, and the refusal to start on an agent-framework without
  * the option (it would ignore the key, leaving outside content unmarked).
  */
 import { describe, test, expect } from 'bun:test';
-import { join } from 'node:path';
 import { validateRecipe } from '../src/recipe.js';
 import { externalContentOption, externalContentUnsupported } from '../src/external-content-option.js';
 
 const baseRecipe = (extra: Record<string, unknown> = {}) => ({ name: 'Test', agent: { name: 'a', systemPrompt: 'test' }, ...extra });
-const STORE = join('data', 'sessions', 'abc');
 
 const FULL = {
   sources: ['discord', 'mail'],
@@ -29,7 +26,7 @@ describe('validateRecipe: externalContent', () => {
   test('absent is accepted and maps to nothing', () => {
     const recipe = validateRecipe(baseRecipe());
     expect(recipe.externalContent).toBeUndefined();
-    expect(externalContentOption(recipe, STORE)).toEqual({});
+    expect(externalContentOption(recipe)).toEqual({});
   });
 
   test('a full block is accepted as written', () => {
@@ -50,12 +47,12 @@ describe('validateRecipe: externalContent', () => {
 
 describe('externalContentOption: what the host hands AgentFramework.create()', () => {
   test('lists become the exemption functions, the pattern a RegExp; the rest passes through', () => {
-    const { externalContent } = externalContentOption(validateRecipe(baseRecipe({ externalContent: FULL })), STORE) as {
+    const { externalContent } = externalContentOption(validateRecipe(baseRecipe({ externalContent: FULL }))) as {
       externalContent: Record<string, any>;
     };
     expect(externalContent).toMatchObject({
       sources: ['discord', 'mail'], labels: { discord: 'chat' }, signed: ['mail'], cap: { maxChars: 8000 },
-      capToolResults: ['web'], toolServers: ['browser', 'web'], spillDir: join(STORE, 'external-content'),
+      capToolResults: ['web'], toolServers: ['browser', 'web'],
     });
     expect(externalContent.hostLinePattern).toBeInstanceOf(RegExp);
     expect(externalContent.hostLinePattern.test('[host] ready')).toBe(true);
@@ -69,14 +66,16 @@ describe('externalContentOption: what the host hands AgentFramework.create()', (
     expect(externalContent.flood.exempt({ serverId: 'mail', where: 'x', authorId: 'eve' })).toBe(false);
   });
 
-  test('a spillDir is passed only where the framework needs one, and a recipe\'s own wins', () => {
-    const map = (block: object) => (externalContentOption(validateRecipe(baseRecipe({ externalContent: block })), STORE) as {
+  test('limits pass through as written, with nothing added', () => {
+    const map = (block: object) => (externalContentOption(validateRecipe(baseRecipe({ externalContent: block }))) as {
       externalContent: Record<string, unknown>;
     }).externalContent;
     expect(map({ sources: ['chat'], toolServers: ['browser'] })).toEqual({ sources: ['chat'], toolServers: ['browser'] });
-    expect(map({ sources: ['chat'], flood: {} }).spillDir).toBe(join(STORE, 'external-content'));
-    expect(map({ sources: ['chat'], capToolResults: ['web'] }).spillDir).toBe(join(STORE, 'external-content'));
-    expect(map({ sources: ['chat'], cap: {}, spillDir: '/var/spill' }).spillDir).toBe('/var/spill');
+    expect(map({ sources: ['chat'], cap: {}, capToolResults: ['web'] })).toEqual({ sources: ['chat'], cap: {}, capToolResults: ['web'] });
+  });
+
+  test('a spillDir stops the load: the framework keeps those texts in the workspace', () => {
+    expect(() => validateRecipe(baseRecipe({ externalContent: { sources: ['chat'], cap: {}, spillDir: '/var/spill' } }))).toThrow(/externalContent/);
   });
 });
 
