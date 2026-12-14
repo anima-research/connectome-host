@@ -1,11 +1,10 @@
 # Main-final-refusal reactions (experimental)
 
 `mainRefusalReactions` replaces the framework's built-in refusal reactions with
-host-selected connector drivers. **It requires the version-1 main-refusal bridge
-from agent-framework#1018, which is not yet released.** The locked AF dependency
-does not support this option. Omit it to retain the framework's normal behavior:
-the built-in Discord reaction marks the message the turn answers, if any.
-There is no supported released installation recipe for enabling it yet.
+host-selected connector drivers. It uses agent-framework's version-1
+main-refusal bridge, which the host's agent-framework floor (0.37.2) has; startup
+checks for it. Omit the option to retain the framework's normal behavior: the
+built-in Discord reaction marks the message the turn answers, if any.
 
 ## Configuration and ownership
 
@@ -33,17 +32,21 @@ policy remains unchanged.
 Each selected server must be a unique configured stdio child with an explicit
 child environment (`inheritEnv: true` and network transports are unsupported).
 Wrong source revisions and mismatched Zulip child environments also fail
-startup. Recipe shapes are validated at load, then connector/environment checks
-run again during preparation and installation.
+startup. Recipe shapes, including a non-empty server list and the Zulip realm tag and
+emoji names, are validated at load; connector/environment checks run again
+during preparation and installation.
 
 Bridge availability and child configuration are checked **before**
 `AgentFramework.create`. Installation runs **after** create has connected startup
 servers. Ownership requires every selected server to be connected and supported,
 with a bridge binding and epoch. If a selected server is closed or wasn't
 connected at install, the host starts without taking ownership. The built-in
-Discord reactions stay enabled framework-wide for the run, and one
-`refusal-reaction-unavailable` alert names the first unavailable server and why.
-When the host does acquire ownership at startup, teardown calls its disposer.
+Discord reactions stay enabled framework-wide for the run, and each unavailable
+server gets a `refusal-reaction-unavailable` alert that says why and names the
+others. That alert is raised while the framework is created, before the TUI,
+piped mode and the Web UI attach, so they don't show it: it is on stderr, in
+`logs/failures.log`, and in a headless host's boot replay. When the host does
+acquire ownership at startup, teardown calls its disposer.
 
 ## Discord
 
@@ -124,8 +127,9 @@ background health checks: stale state is detected while handling a refusal. The
 driver doesn't replay runtime alerts to later viewers. The TUI can retain
 received alerts in memory, and the notices module can track them in an episode
 if configured to do so. Other repeat failures on the same server appear only
-in diagnostics. A denied or failed Discord `filters_get` call reports the
-tool error, not an unsupported suppression source. Check the status, connector
+in diagnostics. A denied, failed or thrown Discord `filters_get` call reports
+its category (never the returned error text), not an unsupported suppression
+source. Check the status, connector
 availability, advertised schema, capabilities and suppression policy; after
 correcting the recipe, start the host again with the recipe's path (a bare start
 reloads the saved snapshot).
@@ -146,13 +150,9 @@ is provided. No grants, subscriptions, operator filter files or DM policies chan
 
 ## Tests
 
-`bun test test/refusal-reactions.test.ts test/refusal-recipe.test.ts` exercises
-host behavior with public-surface doubles. Source-backed connector tests require
+`bun test test/refusal-*.test.ts` runs the host's checks with public-surface
+doubles, the locked agent-framework with an offline stdio fixture, and opted-in
+host startups. Source-backed connector tests also need
 `REFUSAL_CONNECTOR_SOURCE_DIR` containing `discord-source/` and `zulip-source/`
-checkouts at the revisions above. For AF integration, build and pack AF #1018
-locally, then replace `node_modules/@animalabs/agent-framework` with the unpacked
-tarball in a lockfile install (or link a coherent local build). Set
-`LOCAL_AF_SOURCE_ROOT` to the same AF source tree for the offline stream fixtures
-and run `bun test test/refusal-framework-integration.test.ts test/refusal-startup.test.ts`. Published-AF integration coverage
-remains blocked on the bridge release. No live bot or realm qualification is
+checkouts at the revisions above. No live bot or realm qualification is
 claimed by these offline tests.
