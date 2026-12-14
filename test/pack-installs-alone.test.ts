@@ -171,6 +171,15 @@ test("a notices file with no section for a dependency web/package.json bundles f
   );
 }, TIMEOUT_MS);
 
+test("a package web/src's CSS imports needs a section too, and is named when it has none", async () => {
+  const result = await check(standIn({}, HOST, { "web/src/styles.css": '@import "zz-css";\n@import "./local.css";\n' }));
+  assert.equal(result.code, 1);
+  assert.match(
+    result.stderr,
+    /pack-installs-alone: dist\/web\/THIRD-PARTY-NOTICES\.txt in the installed zz-host-1\.0\.0\.tgz has no section for zz-css, which web\/package\.json bundles: /,
+  );
+}, TIMEOUT_MS);
+
 test("a package whose files leave tsconfig.json out fails: a consumer typechecks the source with it", async () => {
   const result = await check(standIn({ files: ["src", "recipes", "dist/web"] }));
   assert.equal(result.code, 1);
