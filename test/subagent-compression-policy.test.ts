@@ -10,10 +10,6 @@ import { SubagentModule } from '../src/modules/subagent-module.js';
 import type { SubagentModuleConfig } from '../src/modules/subagent-module.js';
 import { validateRecipe } from '../src/recipe.js';
 
-// A subagent's strategy got none of the resident's compression refusal
-// recovery settings, so a chunk its compression model refused was never
-// folded, however the recipe said to recover one.
-
 const RECOVERY = {
   compressionSourceOnlyFallback: true,
   compressionSplitFallback: true,

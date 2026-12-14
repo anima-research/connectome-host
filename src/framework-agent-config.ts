@@ -248,12 +248,7 @@ export function subagentModuleConfig(
   };
 }
 
-/**
- * The strategy settings a subagent shares with the resident: how a refused
- * compression is recovered. Without them a subagent's chunk that the
- * compression model refuses is never folded, whatever the recipe says.
- * Windows, model and prompts stay the subagent's own.
- */
+/** How a refused compression is recovered: the strategy settings a subagent shares with the resident. */
 const SUBAGENT_COMPRESSION_KEYS = [
   'compressionSourceOnlyFallback',
   'compressionSplitFallback',

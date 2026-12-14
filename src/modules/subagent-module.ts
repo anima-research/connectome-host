@@ -60,11 +60,7 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
-  /**
-   * The resident's compression refusal recovery settings
-   * (`subagentCompressionPolicy`), for each subagent's strategy. They come
-   * from the current config on a resume too, as the cache settings do.
-   */
+  /** The resident's compression refusal recovery settings (`subagentCompressionPolicy`). */
   compressionPolicy?: SubagentCompressionPolicy;
 }
 
