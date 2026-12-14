@@ -21,6 +21,7 @@ import {
   type WorkspaceModule,
 } from '@animalabs/agent-framework';
 import { settingsRoute, unknownToolResult } from './unknown-tool.js';
+import { homeUrlFault } from '../home-url.js';
 
 /** agent-framework's disk read reports a file disk lacks as not_found with
  *  ENOENT (nothing there, or a link that leads nowhere), ENOTDIR (a parent
@@ -89,11 +90,12 @@ export interface IdentityModuleConfig {
   home: string;
   /** Further homes this host can register with, each with a key of its own. */
   homes?: string[];
-  /** A nearer base URL per home (e.g. "http://127.0.0.1:7361" for a home on
-   *  this machine), tried before https://<home>. Statements still name the
-   *  home; only where its requests go changes. A network error or a gateway
-   *  status (502, 503, 504: the request never reached the home) falls back
-   *  to https://<home>. */
+  /** A nearer base URL per home (e.g. "http://127.0.0.1:7360" for a home on
+   *  this machine), used once it answers as that home at
+   *  /.well-known/mcpl-identity. Statements still name the home; only where
+   *  its requests go changes. A token or service request it can't answer
+   *  goes to https://<home>; a registration does only when it couldn't
+   *  connect at all (homeFetch). */
   homeUrls?: Record<string, string>;
   defaultAudience?: string;
   services?: Record<string, string>;
@@ -112,6 +114,19 @@ const DEFAULT_SERVICES: Record<string, string> = {
 const SERVICES_TTL_MS = 60_000;
 const SERVICES_TIMEOUT_MS = 5_000;
 const IDENTITY_TIMEOUT_MS = 15_000;
+/** How long the near base gets to say which home it is (Home.nearBase). */
+const NEAR_CHECK_TIMEOUT_MS = 3_000;
+/** How long a near base that couldn't be reached is passed over. */
+const NEAR_RETRY_MS = 60_000;
+/** A proxy's answers for a home it couldn't get an answer from. */
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+/** Whether a fetch failed before it connected, so the request reached no one. */
+function neverConnected(err: unknown): boolean {
+  const codes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN', 'ConnectionRefused']);
+  const code = (e: unknown) => (e as { code?: unknown } | null)?.code;
+  return codes.has(String(code(err))) || codes.has(String(code((err as { cause?: unknown } | null)?.cause)));
+}
 
 const REQUEST_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 
@@ -280,6 +295,15 @@ export class IdentityModule implements Module {
             ? `. The registration record beside ${keyPathOf(config.keyPath, name, config.home)} names this spelling, and a registration is held under its home's spelling: after changing the spelling, enrol again with a new invitation`
             : ''}`,
         );
+      }
+    }
+    for (const [name, url] of Object.entries(config.homeUrls ?? {})) {
+      if (!names.includes(name)) {
+        throw new Error(`modules.identity.homeUrls names "${name}", which is neither this host's home nor one of its homes`);
+      }
+      const fault = homeUrlFault(url);
+      if (fault !== undefined) {
+        throw new Error(`the near URL for the identity home "${name}" (modules.identity.homeUrls or IDENTITY_HOME_URL) ${fault}`);
       }
     }
     for (const name of names) {
@@ -920,7 +944,7 @@ class Home {
     const { id, proof } = this.prove(`archipelago-token|v1|${home}|${aud}|${timestamp}`);
     let reply: { status: number; json: Record<string, unknown> };
     try {
-      reply = await this.post('/token', { id, audience: aud, timestamp, proof });
+      reply = await this.post('/token', { id, audience: aud, timestamp, proof }, 'any');
     } catch (err) {
       const unreachable = `the identity service at ${home} couldn't be reached for access to "${aud}" (${errorText(err)})`;
       throw new IdentityError(unreachable, `${unreachable}. Try again shortly`);
@@ -1054,41 +1078,85 @@ class Home {
     renameSync(this.recordPath + '.tmp', this.recordPath);
   }
 
-  /** The bases this home is reached at, in order: homeUrl (if any), then https://<home>. */
-  private bases(): string[] {
-    const pub = `https://${this.home}`;
+  /** The near base, once it has answered as this home: undefined while it
+   *  isn't known to (NEAR_RETRY_MS after it couldn't be reached), and for
+   *  good after it answered as another. */
+  private nearBase(): Promise<string | undefined> {
     const near = this.homeUrl?.replace(/\/+$/, '');
-    return near && near !== pub ? [near, pub] : [pub];
+    if (!near || near === `https://${this.home}` || Date.now() < this.nearDownUntil) return Promise.resolve(undefined);
+    this.nearChecked ??= (async () => {
+      const f = this.fetchImpl ?? fetch;
+      try {
+        const res = await f(`${near}/.well-known/mcpl-identity`, { signal: AbortSignal.timeout(NEAR_CHECK_TIMEOUT_MS) });
+        const json = await res.json().catch(() => null) as { domain?: unknown } | null;
+        if (json?.domain === this.home) return near;
+        console.error(`[identity] ${near} doesn't answer as ${this.home} (${res.status}${json?.domain ? `, as ${String(json.domain)}` : ''}); using https://${this.home}`);
+        return undefined;
+      } catch (err) {
+        console.error(`[identity] ${near} unreachable (${errorText(err)}); using https://${this.home} for ${NEAR_RETRY_MS / 1000} s`);
+        this.nearDown();
+        return undefined;
+      }
+    })();
+    return this.nearChecked;
   }
 
-  /** One request to the home, at the next base after a network error or a
-   *  gateway status. Each try has its own timeout, which also bounds reading
-   *  the reply's body. */
-  private async homeFetch(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  private nearDown(): void {
+    this.nearChecked = null;
+    this.nearDownUntil = Date.now() + NEAR_RETRY_MS;
+  }
+
+  /** One request to the home and its reply read, within `timeoutMs` in all:
+   *  at the near base first when there is one (given at most half the time),
+   *  then at https://<home>. `retry` says when the second base is tried:
+   *  'any' after an error or a gateway status (a token or the service list,
+   *  which the home can answer twice), 'unconnected' only after an error that
+   *  shows no connection was made (a registration, which uses up its
+   *  invite: any later failure is an unknown outcome, not a retry). */
+  private async homeFetch<T>(
+    path: string,
+    init: RequestInit,
+    timeoutMs: number,
+    retry: 'any' | 'unconnected',
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
     const f = this.fetchImpl ?? fetch;
-    const bases = this.bases();
+    const deadline = Date.now() + timeoutMs;
+    const near = await this.nearBase();
+    const bases = near ? [near, `https://${this.home}`] : [`https://${this.home}`];
     for (let i = 0; ; i++) {
       const last = i === bases.length - 1;
+      const left = Math.max(1, deadline - Date.now());
+      const signal = AbortSignal.timeout(last ? left : Math.ceil(left / 2));
       try {
-        const res = await f(`${bases[i]}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-        if (last || (res.status !== 502 && res.status !== 503 && res.status !== 504)) return res;
-        console.error(`[identity] ${bases[i]}${path} answered ${res.status}; trying ${bases[i + 1]}`);
+        const res = await f(`${bases[i]}${path}`, { ...init, signal });
+        if (!last && retry === 'any' && GATEWAY_STATUSES.has(res.status)) {
+          void res.body?.cancel().catch(() => {});
+          console.error(`[identity] ${bases[i]}${path} answered ${res.status}; trying ${bases[i + 1]}`);
+          continue;
+        }
+        return await read(res);
       } catch (err) {
-        if (last) throw err;
-        console.error(`[identity] ${bases[i]}${path} unreachable (${err instanceof Error ? err.message : String(err)}); trying ${bases[i + 1]}`);
+        if (last || (retry === 'unconnected' && !neverConnected(err))) throw err;
+        this.nearDown();
+        console.error(`[identity] ${bases[i]}${path} failed (${errorText(err)}); trying ${bases[i + 1]}`);
       }
     }
   }
 
-  private async post(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
-    const res = await this.homeFetch(path, {
+  private nearChecked: Promise<string | undefined> | null = null;
+  private nearDownUntil = 0;
+
+  private async post(path: string, body: unknown, retry: 'any' | 'unconnected'): Promise<{ status: number; json: Record<string, unknown> }> {
+    return this.homeFetch(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
-    }, IDENTITY_TIMEOUT_MS);
-    const parsed: unknown = await res.json().catch(() => null);
-    const json = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    return { status: res.status, json };
+    }, IDENTITY_TIMEOUT_MS, retry, async (res) => {
+      const parsed: unknown = await res.json().catch(() => null);
+      const json = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+      return { status: res.status, json };
+    });
   }
 
   async resolveServices(opts: { force?: boolean } = {}): Promise<Record<string, string>> {
@@ -1098,12 +1166,13 @@ class Home {
     if (!this.servicesInflight) {
       this.servicesInflight = (async () => {
         try {
-          const res = await this.homeFetch('/services', {
+          const json = await this.homeFetch('/services', {
             method: 'GET',
             headers: { accept: 'application/json' },
-          }, SERVICES_TIMEOUT_MS);
-          if (!res.ok) throw new Error(`status ${res.status}`);
-          const json = (await res.json()) as { services?: Record<string, unknown> };
+          }, SERVICES_TIMEOUT_MS, 'any', async (res) => {
+            if (!res.ok) throw new Error(`status ${res.status}`);
+            return (await res.json()) as { services?: Record<string, unknown> };
+          });
           const map: Record<string, string> = {};
           for (const [name, base] of Object.entries(json.services ?? {})) {
             if (typeof base === 'string' && /^https:\/\//.test(base)) map[name] = base;
@@ -1177,7 +1246,7 @@ class Home {
     };
     let reply: { status: number; json: Record<string, unknown> };
     try {
-      reply = await this.post('/enroll', { invite, id, name, timestamp, proof });
+      reply = await this.post('/enroll', { invite, id, name, timestamp, proof }, 'unconnected');
     } catch (err) {
       return unknownOutcome(`gave no reply (${errorText(err)})`);
     }

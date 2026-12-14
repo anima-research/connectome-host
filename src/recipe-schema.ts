@@ -10,6 +10,7 @@ import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
 import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
+import { homeUrlFault } from './home-url.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
@@ -1836,12 +1837,8 @@ const history = z.strictObject({
 const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
-  homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host', (s) => {
-    try {
-      const u = new URL(s);
-      return u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackOrTailnetHost(u.hostname));
-    } catch { return false; }
-  }), 'an object of home name to base URL').optional(),
+  homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query or fragment',
+    (s) => homeUrlFault(s) === undefined), 'an object of home name to base URL').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
@@ -2203,9 +2200,8 @@ const modulesShape = {
    * can enroll at, each with a keypair of its own: an `access` or service
    * name with no "@" is of `home`, and "<name>@<home>" is of the home it
    * names. `homeUrls` maps a home to a nearer base URL tried first (e.g.
-   * "http://127.0.0.1:7361" for a home on this machine; IDENTITY_HOME_URL
-   * does it for the default home), falling back to https://<home> on a
-   * network error or a 502/503/504.
+   * "http://127.0.0.1:7360" for a home on this machine; IDENTITY_HOME_URL
+   * does it for the default home), used once it answers as that home.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**
