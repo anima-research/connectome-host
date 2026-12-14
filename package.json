@@ -34,7 +34,7 @@
     "@animalabs/chronicle": "^0.8.0",
     "@animalabs/context-manager": "^0.30.0",
     "@animalabs/membrane": "^0.10.4",
-    "@opentui/core": "^0.2.16",
+    "@opentui/core": "^0.9.17",
     "turndown": "^7.2.5",
     "zod": "^4.6.7"
   },

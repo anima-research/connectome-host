@@ -462,7 +462,7 @@ export async function runTui(app: AppContext): Promise<void> {
 
   function clearFleetBox(): void {
     for (const child of [...fleetBox.getChildren()]) {
-      fleetBox.remove(child.id);
+      fleetBox.remove(child);
       child.destroy();
     }
   }
@@ -609,7 +609,7 @@ export async function runTui(app: AppContext): Promise<void> {
       if (child === currentStreamText) continue;
       // OpenTUI's remove() only detaches a renderable; destroy() frees its
       // native text buffer.
-      scrollBox.remove(child.id);
+      scrollBox.remove(child);
       child.destroy();
     }
   }
@@ -1176,7 +1176,7 @@ export async function runTui(app: AppContext): Promise<void> {
       }
       const out = undone(record.id);
       if (record.appended && !out) {
-        scrollBox.remove(record.line.id);
+        scrollBox.remove(record.line);
         record.line.destroy();
         continue;
       }
@@ -1221,7 +1221,7 @@ export async function runTui(app: AppContext): Promise<void> {
     if (draw) {
       const children = [...scrollBox.getChildren()];
       for (const child of children) {
-        scrollBox.remove(child.id);
+        scrollBox.remove(child);
         child.destroy();
       }
       messageCounter = 0;
@@ -2888,7 +2888,7 @@ export async function runTui(app: AppContext): Promise<void> {
         if (streaming) clearedStream = endStream();
         const children = [...scrollBox.getChildren()];
         for (const child of children) {
-          scrollBox.remove(child.id);
+          scrollBox.remove(child);
           child.destroy();
         }
         // A redraw waiting for a root turn's end is taken up here, drawing
