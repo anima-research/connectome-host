@@ -1107,12 +1107,12 @@ class Home {
     read: (res: Response) => Promise<T>,
   ): Promise<T> {
     const f = this.fetchImpl ?? fetch;
-    const deadline = Date.now() + timeoutMs;
     const near = await this.nearBase();
     const bases = near ? [near, `https://${this.home}`] : [`https://${this.home}`];
+    const deadline = Date.now() + timeoutMs;
     for (let i = 0; ; i++) {
       const last = i === bases.length - 1;
-      const left = Math.max(1, deadline - Date.now());
+      const left = i === 0 ? timeoutMs : Math.max(1, deadline - Date.now());
       const signal = AbortSignal.timeout(last ? left : Math.ceil(left / 2));
       try {
         const res = await f(`${bases[i]}${path}`, { ...init, signal });
