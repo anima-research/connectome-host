@@ -1,4 +1,2 @@
-- A subagent's stream routes its `tool:started`, `tool:completed` and
-  `tool:failed` events by call id before it reads a trace's `agentName`, so
-  it keeps showing a subagent's tool calls when agent-framework names the
-  calling agent on those events (agent-framework#1087).
+- A subagent's stream routes tool events by call id even when they name the
+  calling agent (agent-framework#1087), so it keeps showing the subagent's tool calls.

@@ -2,10 +2,6 @@ import { describe, test, expect } from 'bun:test';
 import type { AgentFramework, TraceEvent } from '@animalabs/agent-framework';
 import { SubagentModule } from '../src/modules/subagent-module.js';
 
-// agent-framework#1087 names the calling agent on tool:started, tool:completed
-// and tool:failed. A subagent's stream still gets its tool events, which are
-// routed by call id, whether or not they carry agentName.
-
 function harness() {
   let deliver!: (event: TraceEvent) => void;
   const subagent = new SubagentModule({ parentAgentName: 'parent' });

@@ -1072,14 +1072,9 @@ export class SubagentModule implements Module {
     this.framework = framework;
 
     framework.onTrace((event: TraceEvent) => {
-      // A tool event is routed by its call, which says whose stream it is;
-      // it may name the calling agent too, so it is read before the
-      // agent-named events below.
-      if (event.type === 'tool:started' || event.type === 'tool:completed' || event.type === 'tool:failed') {
-        this.routeToolTrace(event);
-        return;
-      }
-      const agentName = 'agentName' in event ? (event as { agentName: string }).agentName : null;
+      // A tool event may name the calling agent too, but its call id says whose stream it is.
+      const toolEvent = event.type === 'tool:started' || event.type === 'tool:completed' || event.type === 'tool:failed';
+      const agentName = 'agentName' in event && !toolEvent ? (event as { agentName: string }).agentName : null;
 
       if (agentName) {
         const displayName = this.frameworkNameIndex.get(agentName);
@@ -1157,33 +1152,33 @@ export class SubagentModule implements Module {
         }
         return;
       }
-    });
-  }
 
-  /** A tool event, to the stream of the subagent whose call it is. */
-  private routeToolTrace(event: TraceEvent): void {
-    const callId = 'callId' in event ? (event as { callId: string }).callId : null;
-    const displayName = callId ? this.callIdIndex.get(callId) : undefined;
-    if (!callId || !displayName) return;
-    switch (event.type) {
-      case 'tool:started': {
-        const e = event as { tool: string; input?: unknown };
-        this.emit(displayName, { type: 'tool:started', tool: e.tool, input: e.input });
-        break;
+      const callId = 'callId' in event ? (event as { callId: string }).callId : null;
+      if (callId) {
+        const displayName = this.callIdIndex.get(callId);
+        if (!displayName) return;
+
+        switch (event.type) {
+          case 'tool:started': {
+            const e = event as { tool: string; input?: unknown };
+            this.emit(displayName, { type: 'tool:started', tool: e.tool, input: e.input });
+            break;
+          }
+          case 'tool:completed': {
+            const e = event as { tool: string; durationMs: number };
+            this.callIdIndex.delete(callId);
+            this.emit(displayName, { type: 'tool:completed', tool: e.tool, durationMs: e.durationMs });
+            break;
+          }
+          case 'tool:failed': {
+            const e = event as { tool: string; error: string };
+            this.callIdIndex.delete(callId);
+            this.emit(displayName, { type: 'tool:failed', tool: e.tool, error: e.error });
+            break;
+          }
+        }
       }
-      case 'tool:completed': {
-        const e = event as { tool: string; durationMs: number };
-        this.callIdIndex.delete(callId);
-        this.emit(displayName, { type: 'tool:completed', tool: e.tool, durationMs: e.durationMs });
-        break;
-      }
-      case 'tool:failed': {
-        const e = event as { tool: string; error: string };
-        this.callIdIndex.delete(callId);
-        this.emit(displayName, { type: 'tool:failed', tool: e.tool, error: e.error });
-        break;
-      }
-    }
+    });
   }
 
   private getFramework(): AgentFramework {
