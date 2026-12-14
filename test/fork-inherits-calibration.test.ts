@@ -1,8 +1,3 @@
-/**
- * A fork's copy of its parent's context is priced at the parent's
- * calibration multiplier from its first compile (context-manager#526's
- * inheritCalibration), not at the base estimate.
- */
 import { describe, test, expect } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -62,14 +62,8 @@ export interface SubagentModuleConfig {
   timeZone?: string;
 }
 
-/**
- * A fork starts from a copy of its parent's context in a store of its own,
- * with no calibration record, so it would price that copy at the base
- * estimate until its first provider sample. It takes its parent's
- * multiplier instead, as a provisional one its own first sample replaces.
- * A context-manager without `inheritCalibration` (before
- * context-manager#526) leaves the fork as it was.
- */
+/** A fork's new store has no calibration, so it would price its copy of the
+ *  parent's context at the base estimate until its first provider sample. */
 function inheritParentCalibration(
   child: { getStrategy(): unknown },
   parent: { getRenderStats(): { calibration?: { multiplier?: number } } | null },
