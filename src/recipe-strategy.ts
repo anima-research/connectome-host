@@ -55,6 +55,7 @@ export const PASSTHROUGH_KEYS = [
   'compressionInstructions',
   'identityReminder',
   'witnessedIdentityReminder',
+  'dreamRecallRule',
 ] as const satisfies ReadonlyArray<keyof RecipeStrategy>;
 
 export function validateBuiltinStrategy(strategy: Record<string, unknown>): void {

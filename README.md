@@ -889,6 +889,49 @@ unknown-key warning, like those at the other levels.
   unless `includePrivateTools: false` — and `/session delete` does not remove
   the remote index
 - **Shared instructions** (opt-in, `modules.instructions`) — see below
+- **Dreams** (opt-in, `modules.dreams`) — the agent's dreams: rows of the
+  record marked as dreams. With the default `placement: "history"` each one
+  is placed once in the agent's own history (to the primary agent alone by
+  default), labelled at the start of its text (`[dream]`, `[dream · DD.MM]`;
+  `dreaming.labels.dream` and `.datedDream` word them), and compressed with
+  the history around it, so old dreams fade as old events do and no change
+  reaches the system prompt; a categorised seed file (`seedFile`) is placed
+  once as the oldest history after the head. `placement: "block"` shows
+  them in a system block instead, kept out of the conversation and its
+  compression. `scripts/import-dreams.ts` seeds them, `dreams--record` writes one the
+  agent tells, and `dreams--dream` (or `dreaming.trigger`) generates one by a
+  separate model call from the events the agent is shown and the seeds,
+  within a per-dream and daily token budget, marked sensitive and with
+  secrets redacted. At most one written dream per
+  `dreaming.minIntervalMinutes` (default 60; an attempt that wrote nothing
+  doesn't start it; 0 is no limit, allowed only without a trigger, and with
+  one it is at least 5); an answer cut off at `maxOutputTokens` (1500) is
+  asked for once more with `retryOutputTokens` (twice as many by default) if
+  the day's budget has room, both calls charged; cut off again (or with no
+  room for the retry), the answer is kept as generated, marked `cut` and
+  shown with a marker after its text (`[the dream broke off]`;
+  `dreaming.labels.cut` words it), and it starts the interval as any written
+  dream does. The dreamer's examples
+  (`dreaming.seeds`, default 3) are seed dreams and the agent's own generated
+  dreams, the own ones' share growing with how many there are:
+  own / (own + `dreaming.ownHalf`), default 12, at most `dreaming.maxOwnShare`,
+  default 0.75; the 2 newest own dreams are never examples, and
+  `basedOn.seedDreams` / `basedOn.ownDreams` say which were which.
+  `dreams--dream` takes a `mode`: `"window"` (the default, and the trigger's)
+  dreams from the recent events; `"memory"` dreams around one of the agent's
+  older compressed memories (a summary of any level, chosen at random, not
+  one of the last 5 dreamt of), with `dreaming.memoryPrompt` and
+  `dreaming.labels.memory` to word it, and is refused while there are none.
+  The block's and the dreamer's words are English by
+  default; `header`, `labels`, `dreaming.prompt` and `dreaming.labels` give
+  a recipe's own. See `modules.dreams` in `src/recipe-schema.ts`
+- **Future** (opt-in, `modules.future`) — forecasts and to-dos:
+  `future--note` adds, updates, drops and resolves them, with calibration
+  over resolved forecasts, and a block at the tail of the agent's history
+  (an `afterUser` injection the framework stores as a row, a new row only
+  when its text changes) rebuilt at a start, after the session's first
+  note, after a generated dream, with compression once stale, and at once
+  when resolved misses cluster (`missCluster`), never on a timer
 - **Identity** (opt-in, `modules.identity`) — the agent's own key-based
   identity, used to obtain access to services without credentials entering
   its context. `home` names its home node (`id.animalabs.ai` unless set) and
@@ -1110,6 +1153,172 @@ Compared to **lessons** (`modules.lessons`): lessons are a
 structured, confidence-scored store with model-driven retrieval; instructions
 are one free-form curated document, always present verbatim.
 
+### Dreams and future
+
+Both modules are opt-in: a recipe without `modules.dreams` and
+`modules.future` runs exactly as before. A dream here is the agent reworking
+its own record: a short scene in its own voice, drawn from what it was shown,
+stored labelled as a dream and never presented as an event. The future
+module keeps the agent's forecasts and to-dos, with calibration once they
+resolve.
+
+A recipe with both on, every key shown (all of them optional except the
+module keys themselves):
+
+```json
+{
+  "name": "Dreaming resident",
+  "agent": {
+    "name": "resident",
+    "model": "claude-opus-4-6",
+    "timezone": "Europe/Berlin",
+    "systemPrompt": "You are a helpful resident agent."
+  },
+  "modules": {
+    "history": true,
+    "dreams": {
+      "placement": "history",
+      "seedFile": "dreams/seed.json",
+      "maxDreamChars": 4000,
+      "dreaming": {
+        "model": "claude-sonnet-4-5",
+        "minIntervalMinutes": 60,
+        "maxInputTokens": 8000,
+        "maxOutputTokens": 1500,
+        "maxTokensPerDay": 50000,
+        "timeoutMs": 120000,
+        "events": 40,
+        "seeds": 3,
+        "ownHalf": 12,
+        "maxOwnShare": 0.75,
+        "channels": ["general", "team-*"],
+        "unchanneled": false,
+        "sensitivity": "private",
+        "redact": ["INTERNAL-[0-9]{6}"],
+        "trigger": { "idleMinutes": 240 },
+        "labels": {
+          "dream": "[dream]",
+          "datedDream": "[dream · {date}]",
+          "cut": "[the dream broke off]",
+          "redacted": "[secret redacted]"
+        }
+      }
+    },
+    "future": {
+      "minRebuildMs": 300000,
+      "staleAfterMs": 21600000,
+      "freezeDays": 3,
+      "missCluster": { "count": 2, "windowMs": 86400000, "confidentAt": 0.8 }
+    }
+  }
+}
+```
+
+What each part does:
+
+- `history: true` is not required. With it, `history--extract`, `search` and
+  `semantic_search` mark each dream (`isDream`) and take a `dreams` filter
+  (`"include"`, `"exclude"` or `"only"`).
+- `dreams.placement`: `"history"` (the default) places each dream once in
+  the agent's own history, as a stored row that starts with its label, and
+  compresses it with the rows around it, so old dreams fade as old events
+  do. `"block"` shows them in a system block instead, and `"inline"` shows
+  the dream rows in the conversation as well as the block.
+- `dreams.seedFile`: the dreams the agent starts with (format below), read
+  from the data dir when the path is relative, written to the record once
+  and placed as the oldest history after the head window.
+- `dreams.maxDreamChars`: one dream's length; `dreams--record` refuses a
+  longer one.
+- `dreams.dreaming`: generated dreams, a separate model call outside the
+  agent's turn (`model` defaults to the agent's). `minIntervalMinutes` and
+  the three token budgets bound the cost; failed and unmetered calls are
+  charged too. `events` and `seeds` are how many events and example dreams
+  the dreamer is shown, the agent's own earlier dreams taking a growing
+  share (`ownHalf`, `maxOwnShare`). `channels` and `unchanneled` limit
+  where events may come from, `sensitivity` marks each generated dream, and
+  `redact` adds patterns to the built-in secret shapes removed from what the
+  dreamer is sent. `trigger` dreams on its own after `idleMinutes` of quiet
+  or `afterEvents` new events; without it the agent dreams only when it
+  calls `dreams--dream`. `labels` rewords the dreamer's request and the
+  history labels (`{date}` is DD.MM in `agent.timezone`, `cut` the marker
+  after a dream cut off at its output limit), in any language.
+- `future`: one tool, `future--note` (add, update, drop, resolve, list).
+  The block is rebuilt at a start, after the session's first note, after a
+  generated dream, and with compression once older than `staleAfterMs`,
+  never more often than `minRebuildMs`. `missCluster` makes it stale at
+  once when forecasts resolved as misses cluster: `count` misses within
+  `windowMs`, or one miss whose stated probability for what didn't happen
+  was `confidentAt` or more (a miss: "no" over 50%, "yes" under 50%,
+  "partial" at `confidentAt` or more either way); `false` turns it off.
+  Within `freezeDays` of its check
+  date a forecast can no longer be edited, only resolved.
+- `"dreams": true` and `"future": true` take every default.
+
+The seed file (`seedFile`) is a set of groups, each a few dreams and one line
+on what repeats in them. Each group is written as one labelled row, keyed by
+`set` and `key`, so a restart does not write it again and a new `set` id adds
+a new set beside the old one:
+
+```json
+{
+  "set": "starter-2026-01",
+  "groups": [
+    {
+      "key": "G01",
+      "name": "Unowned work",
+      "patterns": ["P01 Nobody owns it"],
+      "description": "What repeats: a task everyone sees and nobody takes.",
+      "dreams": [
+        {
+          "id": "S1",
+          "title": "The list",
+          "text": "I dream of a list with forty open items. Every name beside them is my own, written in someone else's hand."
+        },
+        {
+          "id": "S2",
+          "title": "The late reply",
+          "text": "I dream I answer a question on the ninth day. The person who asked has already left, and the room is full of chairs.",
+          "sensitivity": "general"
+        }
+      ]
+    }
+  ]
+}
+```
+
+For `placement: "block"`, `scripts/import-dreams.ts` imports a flat
+`dreams.json` instead (an array of `{ id, title, text, pattern, sensitivity }`,
+or the same under `"dreams"`) into a stopped agent's session. Imported dreams
+are not placed in the history.
+
+**Turning it off.** `"dreaming": false` keeps the module (and the dreams
+already written, still labelled and kept out of the conversation) but stops
+all generated dreams and their model calls. Without `trigger` no dream is
+generated unless the agent asks. Removing `modules.future` removes its tool
+and block; its notes stay in the record. Removing `modules.dreams` (or
+`"dreams": false`) after dreams were written also removes the filter that
+keeps the dream rows out of the conversation, so prefer `"dreaming": false`
+on an agent that already has dreams. Placed dreams are part of the history
+either way.
+
+**Cache and compression.** With `placement: "history"` nothing about dreams
+or the future is rendered into the system prompt: each dream is one stored
+row at the tail when it is placed, and the future block is a stored row at
+the tail, written again only when its text changes. The cached prefix before
+them is byte-identical, so a new dream or forecast costs a cache write of
+the tail only. Placed dreams are compressed with the history around them,
+and with dreams on, every compression instruction gets context-manager's
+`dreamRecallRule` (unless `agent.strategy.dreamRecallRule` sets it), so a
+summary retells a dream as "I dreamt that..." and never as an event. With
+`placement: "block"` the block sits in the system prompt, and each change to
+it (a new dream, a rollback) misses the prompt cache from the system prompt
+on. Generated dreams are separate calls and do not touch the agent's cache.
+
+Dreams need agent-framework's strategy view filter (`subconscious.viewFilter`,
+`HistoryModule.rowFilter`) and context-manager's `ContextStrategy.viewFilter`
+and `dreamRecallRule`. With an older context-manager the host warns at
+start that dreams will also appear among events.
+
 ## Prerequisites
 
 - [Bun](https://bun.sh/) 1.4.3+ runs the host. In a clone, [Node.js](https://nodejs.org/) 22.12+ and npm build the web UI; the npm package carries it built
@@ -1230,6 +1439,7 @@ endpoints are covered in [`docs/webui-deployment.md`](docs/webui-deployment.md).
 - Usage panel: per-agent costs and a billing-grade call ledger with cache verdicts; quota windows on subscriptions
 - `/healthz` (health JSON for doctor/fleet tooling), `/quota`, `/curve` (compression-curve visualization), `/debug/context/*` ([`docs/debug-context-api.md`](docs/debug-context-api.md)), `/debug/tool-classes` — authenticated like the rest of the surface, and answerable by a fleet child with `?scope=<child>`
 - `/debug/retrieval/view` — operator-only per-run lesson selection viewer (see `docs/retrieval-traces.md`)
+- Dreams tab and `/debug/dreams-future` — operator-only, read-only view of `modules.dreams` and `modules.future` (this host's own); the context makeup counts their system blocks, and any other module's, as segments
 - Read-only observer access via Ed25519 device keys with per-grant scopes; the agent can grant and revoke observers itself
 
 For SPA development: `cd web && bun run dev` proxies the Vite dev server onto a

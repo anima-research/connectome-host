@@ -589,6 +589,12 @@ const strategyShape = {
    *  mixed targets keep identityReminder (context-manager
    *  witnessedIdentityReminder). */
   witnessedIdentityReminder: text().optional(),
+  /** A rule appended to every compression/merge instruction so that a memory
+   *  says "I dreamt…" of whatever is marked as a dream (context-manager
+   *  dreamRecallRule): true for the built-in rule, a string for your own,
+   *  false for none. With `modules.dreams` on and this unset, the host sets
+   *  true. */
+  dreamRecallRule: z.union([z.boolean(), text()]).optional(),
 };
 type StrategyShape = Exact<typeof strategyShape>;
 
@@ -1820,6 +1826,174 @@ const history = z.strictObject({
     .optional(),
 }, takes('true, false or an object'));
 
+const positiveInt = () => numberWhere('a positive integer', (v) => Number.isInteger(v) && v > 0);
+/** modules.dreams.dreaming (src/dreams/dreaming.ts). */
+const dreaming = z.strictObject({
+  /** The model that dreams. Default the agent's. */
+  model: nonEmptyText().optional(),
+  /**
+   * At most one written dream per this many minutes, from the last written
+   * (an attempt that wrote nothing doesn't start it). Default 60. 0 (no
+   * limit) or more with no `trigger` (dreams only when the agent asks);
+   * at least 5 with a trigger.
+   */
+  minIntervalMinutes: numberWhere('a number of minutes, 0 or more', (v) => v >= 0).optional(),
+  /** One dream's request budget, in tokens (events and seeds are cut to fit). Default 8000. */
+  maxInputTokens: positiveInt().optional(),
+  /** One dream's answer budget, in tokens. Default 1500. */
+  maxOutputTokens: positiveInt().optional(),
+  /** The answer budget of the one retry made when an answer is cut off at maxOutputTokens (charged too). Default twice maxOutputTokens. */
+  retryOutputTokens: positiveInt().optional(),
+  /** All dreaming in a UTC day, in tokens (estimated where the provider doesn't say). Default 50000. */
+  maxTokensPerDay: positiveInt().optional(),
+  /** Events a dream is drawn from, at most. Default 40. */
+  events: positiveInt().optional(),
+  /** Example dreams shown to the dreamer, at most: seed dreams and the agent's own generated ones (ownHalf, maxOwnShare). Default 3. */
+  seeds: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
+  /** How many of the agent's own generated dreams make them half the examples: their share is own / (own + ownHalf), up to maxOwnShare. Default 12. */
+  ownHalf: numberWhere('a positive number', (v) => v > 0).optional(),
+  /** The most the agent's own dreams can be of the examples, from 0 (seed dreams alone) to 1. The 2 newest are never examples. Default 0.75. */
+  maxOwnShare: numberWhere('a number from 0 to 1', (v) => v >= 0 && v <= 1).optional(),
+  maxEventChars: positiveInt().optional(),
+  maxSeedChars: positiveInt().optional(),
+  /** Row kinds (metadata.kind) not dreamt from, besides dreams. */
+  excludeKinds: textList().optional(),
+  /** How many of the record's newest rows a dream's events are chosen among. Default 2000. */
+  scanRows: positiveInt().optional(),
+  /** The channels a dream may be drawn from (metadata.channelId or serverId:channelId; a trailing * matches by prefix). Unset: all the primary is shown. */
+  channels: textList().optional(),
+  /** With `channels`, whether rows with no channel (the agent's replies, the operator's) may be drawn from. Default false. */
+  unchanneled: trueOrFalse().optional(),
+  /** The sensitivity a generated dream is marked with, besides its seeds'. Default "private"; a general one (e.g. "general") marks nothing. */
+  sensitivity: nonEmptyText().optional(),
+  /** More regular expressions redacted from what the dreamer is sent, besides the built-in secrets' shapes. */
+  redact: textList().optional(),
+  /** Whether dreams may also draw on a tune-out's traffic (metadata.tuneOut), marked as the periphery (`labels.peripheryMark`); never undone rows, a suppress rule's, or stored injections. Default false. */
+  includeTunedOut: trueOrFalse().optional(),
+  /** A channel's sensitivity (keys as in `channels`), carried by a dream drawn from its rows. */
+  channelSensitivity: mapOf(nonEmptyText()).optional(),
+  /** The sensitivity a tune-out's row of a channel with none carries when `sensitivity` is a general one. Default "private". */
+  peripherySensitivity: nonEmptyText().optional(),
+  /** The words of the dreamer's request and of the answer it reads (English by default), each over its default. With a prompt of your own in another language, give `title` and `pattern` as it asks for them. */
+  labels: z.strictObject({
+    /** Before the theme asked for. Default "Theme". */
+    theme: nonEmptyText().optional(),
+    /** Before the pattern asked for, and the answer's pattern line. Default "Pattern" (always read too). */
+    pattern: nonEmptyText().optional(),
+    /** The answer's title line. Default "Title" (always read too). */
+    title: nonEmptyText().optional(),
+    /** The heading of the record's events. */
+    events: nonEmptyText().optional(),
+    /** Said when there are no events. */
+    noEvents: nonEmptyText().optional(),
+    /** The heading of the example dreams (seed and the agent's own). Default "Earlier dreams". */
+    seeds: nonEmptyText().optional(),
+    /** The heading of the memory a dream of mode "memory" is dreamt around. Default "A memory". */
+    memory: nonEmptyText().optional(),
+    /** How a tune-out's event is marked. Default "periphery". */
+    peripheryMark: nonEmptyText().optional(),
+    /** What is said of the events so marked; `{mark}` is peripheryMark. */
+    peripheryNote: nonEmptyText().optional(),
+    /** What a secret is replaced with. Default "[secret redacted]". */
+    redacted: nonEmptyText().optional(),
+    /** Placement "history": the label a dream the agent started with begins with in its history. Default [dream]. */
+    dream: nonEmptyText().optional(),
+    /** Placement "history": the label a dream it dreamt begins with; `{date}` is its day, DD.MM. Default "[dream · {date}]". */
+    datedDream: nonEmptyText().optional(),
+    /** After the text of a generated dream cut off at its output limit (its retry cut off too) and kept as generated, in history and the block. Default "[the dream broke off]". */
+    cut: nonEmptyText().optional(),
+  }, takes('an object')).optional(),
+  /** The dreamer's instructions in place of the default. */
+  prompt: nonEmptyText().optional(),
+  /** The dreamer's instructions for a dream of mode "memory" (around one compressed memory) in place of the default. */
+  memoryPrompt: nonEmptyText().optional(),
+  /** Dream on its own: after idleMinutes without activity, or after afterEvents new events. false (or unset): never on its own, only dreams--dream. */
+  trigger: z.union([z.literal(false, takes('false or an object')), z.strictObject({
+    idleMinutes: numberWhere('a positive number', (v) => v > 0).optional(),
+    afterEvents: positiveInt().optional(),
+  }, takes('false or an object'))], takes('false or an object')).optional(),
+  /** How often the trigger is checked, in ms. Default 60000. */
+  checkEveryMs: positiveInt().optional(),
+  /** How long a dream's model call may take, in ms, before it is given up. Default 120000. */
+  timeoutMs: positiveInt().optional(),
+}, takes('true, false or an object'))
+  .check(rule<{ minIntervalMinutes?: number; trigger?: unknown }>(['minIntervalMinutes', 'trigger'], (d) =>
+    d.trigger && d.minIntervalMinutes !== undefined && d.minIntervalMinutes < 5
+      ? ({ at }) => `Recipe ${at('minIntervalMinutes')} must be at least 5 with a trigger (afterEvents: 1 would be a dream per message); 0 is only for dreaming when the agent asks.`
+      : undefined));
+
+const dreams = z.strictObject({
+  /** 'history' (default): each dream placed once in the agent's history,
+   *  labelled (dreaming.labels), and compressed with it; 'block': dreams
+   *  only in a system block, kept out of the conversation and its
+   *  compression; 'inline': also among events. */
+  placement: oneOf(['history', 'block', 'inline']).optional(),
+  /** Placement "history": a categorised seed file (JSON: set, groups of dreams with a line each), placed once as the oldest history after the head. A relative path is read from the data dir. */
+  seedFile: nonEmptyText().optional(),
+  /** Participant dream rows are stored under. Default "Dream". */
+  participant: nonEmptyText().optional(),
+  /** Block size in characters past which dreams are listed by title only. Default 16000. */
+  maxBlockChars: numberWhere('a positive integer', (v) => Number.isInteger(v) && v > 0).optional(),
+  /** One dream's text in characters, past which the block cuts it and dreams--record refuses it. Default 4000. */
+  maxDreamChars: numberWhere('a positive integer', (v) => Number.isInteger(v) && v > 0).optional(),
+  /** The block's heading and framing text. */
+  header: text().optional(),
+  /** A note shown beside a dream of that sensitivity. */
+  sensitivityNotes: mapOf(text()).optional(),
+  /** Sensitivities the block doesn't mark. Default ["general"]. */
+  generalSensitivities: textList().optional(),
+  /** The block's other words (English by default), each over its default. */
+  labels: z.strictObject({
+    /** Said after the header: a dream's text is data, not instructions. */
+    dataNote: nonEmptyText().optional(),
+    /** How each source is named beside a dream. */
+    sources: z.strictObject({
+      seed: text().optional(),
+      night: text().optional(),
+      simulation: text().optional(),
+      other: text().optional(),
+    }, takes('an object')).optional(),
+    sensitivity: text().optional(),
+    pattern: text().optional(),
+    noPattern: text().optional(),
+    titleOnly: text().optional(),
+    /** `{n}` is how many dreams are shown by title only. */
+    titleOnlyNote: text().optional(),
+    /** After a dream cut to maxDreamChars. */
+    cut: text().optional(),
+    /** `{n}` is how many of the oldest dreams don't fit even by title. */
+    omittedNote: text().optional(),
+  }, takes('an object')).optional(),
+  /** 'pattern' (default): a heading per pattern; 'none': one list, oldest first. */
+  groupBy: oneOf(['pattern', 'none']).optional(),
+  /** Generated dreams: dreams--dream and the optional trigger. On by default with dreams; false turns them off. */
+  dreaming: either(dreaming, 'true, false or an object').optional(),
+  /** The agents shown the dreams block. Default: the primary alone (not conversation forks, sub-agents or the subconscious). */
+  agents: textList().optional(),
+}, takes('true, false or an object'));
+
+const future = z.strictObject({
+  /** Least time between two rebuilds of the future block for a dream or compression, in ms: a floor against a loop, not a schedule. Default 300000 (5 minutes). */
+  minRebuildMs: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
+  /** How old the future block must be, in ms, for compression to rebuild it. Default 21600000 (6 hours). */
+  staleAfterMs: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
+  /** Days before a forecast's check date from which its probability, check date and text are fixed. Default 3. */
+  freezeDays: numberWhere('a non-negative number', (v) => v >= 0).optional(),
+  /** The block's heading. */
+  header: text().optional(),
+  /**
+   * Clustered misses make the block stale at once (rebuilt at the next turn, no sooner than minRebuildMs):
+   * `count` forecasts resolved as misses within `windowMs`, or one miss whose stated probability for what
+   * didn't happen was `confidentAt` or more. A miss: "no" over 50%, "yes" under 50%, "partial" at confidentAt
+   * or more either way. false: off. Defaults count 2, windowMs 86400000 (24 h), confidentAt 0.8.
+   */
+  missCluster: z.union([z.literal(false, takes('false or an object')), z.strictObject({
+    count: positiveInt().optional(),
+    windowMs: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
+    confidentAt: numberWhere('a number from 0 to 1', (v) => v >= 0 && v <= 1).optional(),
+  }, takes('false or an object'))], takes('false or an object')).optional(),
+}, takes('true, false or an object'));
+
 const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
@@ -2172,6 +2346,38 @@ const modulesShape = {
    * remote namespace (the client has no namespace delete).
    */
   history: either(history, 'true, false or an object').optional(),
+  /**
+   * Dreams (DreamsModule). OPT-IN — off by default. A dream is a row of the
+   * record marked `metadata.kind: "dream"` with its `source` ("seed",
+   * "night", "simulation", "other"); scripts/import-dreams.ts seeds them,
+   * `dreams--record` writes one, and `dreams--dream` (or the `dreaming.trigger`)
+   * generates one by a separate model call from the record's events and the
+   * seeds, at most once per `dreaming.minIntervalMinutes` (from the last
+   * written dream; 0, no limit, without a trigger), within its token
+   * budget, a cut-off answer retried once (`dreaming.retryOutputTokens`).
+   * The block's words are English by default (`header`, `labels` give a
+   * recipe's own, in any language), and it is grouped
+   * by pattern (`groupBy`). With placement "history" (the default) each
+   * dream is placed once in the agent's history, labelled
+   * (`dreaming.labels.dream`), and
+   * compressed with it; with "block" they are shown in a system block of
+   * their own, kept out of the conversation and its compression. Either
+   * way compression is told to keep a dream a dream
+   * (agent.strategy.dreamRecallRule). With
+   * `history` on, the history tools mark dreams (`isDream`) and take a
+   * `dreams` filter.
+   */
+  dreams: either(dreams, 'true, false or an object').optional(),
+  /**
+   * Forecasts and to-dos (FutureModule). OPT-IN — off by default. One tool,
+   * `future--note` (add / update / drop / resolve / list), and a system
+   * block rebuilt at a start, after the session's first note, after each
+   * generated dream, with compression once older than `staleAfterMs`, and
+   * after clustered misses (`missCluster`)
+   * (never on a timer; `minRebuildMs` is a floor against a loop). A forecast whose check
+   * date has come can only be resolved, with its outcome.
+   */
+  future: either(future, 'true, false or an object').optional(),
   /**
    * The agent's own archipelago-home identity (connectome docs/home-node.md):
    * an ed25519 keypair in the data dir, enrolled at the home node via an

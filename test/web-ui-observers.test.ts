@@ -1259,6 +1259,9 @@ describe('WebUiModule observer flow (e2e)', () => {
     expect((await fetch(`${base()}/debug/context`, { headers: { cookie } })).status).toBe(PAST_THE_GATE_WITH_NO_APP);
     expect((await fetch(`${base()}/debug/retrieval`, { headers: { cookie } })).status).toBe(401);
     expect((await fetch(`${base()}/debug/retrieval/view`, { headers: { cookie } })).status).toBe(401);
+    // The dreams, sensitive ones whole, are the operator's: 'debug' isn't enough.
+    expect((await fetch(`${base()}/debug/dreams-future`, { headers: { cookie } })).status).toBe(401);
+    expect((await fetch(`${base()}/debug/dreams-future`, { headers: { authorization: BASIC } })).status).toBe(PAST_THE_GATE_WITH_NO_APP);
     expect((await fetch(`${base()}/healthz`, { headers: { authorization: BASIC } })).status).toBe(PAST_THE_GATE_WITH_NO_APP);
 
     ws.close();

@@ -13,6 +13,7 @@ import type { Membrane, NormalizedRequest } from '@animalabs/membrane';
 import { bodyBoundsIn, type BodyShard, type ContextInjection } from '@animalabs/context-manager';
 import type { LessonsModule, Lesson } from './lessons-module.js';
 import { storedInjectionMarkOf } from '@animalabs/agent-framework';
+import { isDreamMessage } from '../dreams/contract.js';
 import {
   RetrievalTraceStore,
   type RetrievalTraceListOptions,
@@ -523,10 +524,15 @@ export class RetrievalModule implements Module {
     // or it is an undone turn's), and a row a tune-out holds from the
     // residents `heldFromResidents` (stamped `metadata.tuneOut`), and shows a
     // resident neither.
+    // Dreams (modules.dreams: rows marked `metadata.kind: "dream"`) are
+    // scenes the agent dreamt, not the conversation: after a dream or a
+    // seeding the newest rows are all dreams, and lessons chosen by them
+    // would follow the dreams (and send their text, sensitive ones too, to
+    // the retrieval model). They are no context for a query.
     const { messages } = this.ctx.queryMessages({}, { forAgent: agentName });
     const shown = messages.filter(m =>
       m.held !== true && m.heldFromResidents !== true && !(m.metadata as { tuneOut?: unknown } | undefined)?.tuneOut
-      && storedInjectionMarkOf(m.metadata) === undefined);
+      && storedInjectionMarkOf(m.metadata) === undefined && !isDreamMessage(m));
     if (shown.length === 0) return null;
 
     const recent = shown.slice(-10);

@@ -164,6 +164,23 @@ const ALLOWED: Array<{ file: string; call: string; count: number; why: string }>
     why: 'The note after a self-restart, saying who asked, when, why and when the host came back: meant for every resident.',
   },
   {
+    file: 'src/modules/dreams-module.ts',
+    call: 'ctx.addMessage (untargeted)',
+    count: 2,
+    why: "A dream (writeDream: one the agent records with dreams--record, or one generated with dreams--dream or the " +
+      "recipe's trigger), and a categorised seed's group, written once (ensureSeed): a row of the shared record marked " +
+      "as a dream, meant for every resident; with placement 'history' or 'block' every host-built strategy's " +
+      "viewFilter, and the subconscious's, keeps it out of the conversation (placement 'history' shows each to the " +
+      "agent as a stored injection of its own).",
+  },
+  {
+    file: 'src/dreams/import.ts',
+    call: 'writer.addMessage',
+    count: 1,
+    why: "Seeding dreams (scripts/import-dreams.ts) into a stopped agent's store, as the importers write a session: " +
+      'no framework is running, and the store lock refuses a live one.',
+  },
+  {
     file: 'src/modules/tui-module.ts',
     call: 'EventResponse.addMessages',
     count: 1,

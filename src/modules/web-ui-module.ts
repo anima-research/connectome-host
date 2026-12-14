@@ -110,6 +110,7 @@ import {
   type PanelAppRef,
   type McplLiveServer,
 } from '../web/panel-data.js';
+import { buildDreamsFuture } from '../web/dreams-future.js';
 import { loadRecipeDetailed } from '../recipe.js';
 import { isSwitchQuiesce } from '../update/contract.js';
 import { hostUpdate } from '../update/update.js';
@@ -183,6 +184,8 @@ const FLEET_REQUEST_TTL_MS = 30_000;
 
 const BUNDLE_REMEDY =
   'In a clone, run `bun run build:web` in its root; an install from npm carries the bundle built, so there, install the package again.';
+
+export const DREAMS_FUTURE_ROUTE = '/debug/dreams-future';
 
 const HTTP_PANEL_OPS: Record<string, string> = {
   '/debug/context/makeup': 'context-makeup',
@@ -1077,6 +1080,9 @@ export class WebUiModule implements Module {
     if ((url.pathname === '/healthz' || url.pathname === '/quota' || url.pathname === '/credential') && !httpAllowed('health')) {
       return this.unauthorized();
     }
+    // The dreams and the future, sensitive dreams whole: the operator's
+    // alone, as /debug/retrieval is (an observer's 'debug' scope isn't enough).
+    if (url.pathname === DREAMS_FUTURE_ROUTE && !basicOk) return this.unauthorized(true);
     const keptStrings = httpAllowed('ops') ? undefined : HEALTH_ROUTE_STRINGS.get(url.pathname);
     if (url.pathname.startsWith('/files/') && !basicOk) {
       return this.unauthorized();
@@ -1110,6 +1116,10 @@ export class WebUiModule implements Module {
 
     if (url.pathname === '/debug/context/makeup') {
       return this.handleContextMakeup(url);
+    }
+
+    if (url.pathname === DREAMS_FUTURE_ROUTE) {
+      return this.handleDreamsFuture(url);
     }
 
     // The context curve: JSON at /debug/context/curve, its page at /curve.
@@ -1397,6 +1407,25 @@ export class WebUiModule implements Module {
         JSON.stringify(payload, null, 2),
         { headers: { 'content-type': 'application/json' } },
       );
+    } catch (err) {
+      return panelErrorResponse(err);
+    }
+  }
+
+  /**
+   * The dreams and the future modules as they stand, for the Dreams tab
+   * (dreams-future.ts): read-only, this host's own (a fleet child's
+   * isn't proxied).
+   */
+  private handleDreamsFuture(url: URL): Response {
+    const scope = url.searchParams.get('scope');
+    if (scope && scope !== 'local') {
+      return Response.json({ error: "dreams and future are read on this host only, not a fleet child's" }, { status: 400, headers: { 'cache-control': 'no-store' } });
+    }
+    const app = sharedServer?.app;
+    if (!app) return new Response('Not ready', { status: 503 });
+    try {
+      return Response.json(buildDreamsFuture(app.framework), { headers: { 'cache-control': 'no-store' } });
     } catch (err) {
       return panelErrorResponse(err);
     }
