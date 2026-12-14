@@ -25,9 +25,3 @@ export function externalContentOption(recipe: { externalContent?: RecipeExternal
   };
 }
 
-/** An older agent-framework ignores the key, so the agent would read outside content unmarked. */
-export function externalContentUnsupported(recipe: { externalContent?: RecipeExternalContent }, framework: object): string | undefined {
-  if (!recipe.externalContent || 'ExternalContent' in framework) return undefined;
-  return 'Recipe externalContent needs an agent-framework with FrameworkConfig.externalContent (agent-framework#1084); ' +
-    'the installed one has none, so the agent would read outside content unmarked. Update agent-framework, or remove externalContent.';
-}

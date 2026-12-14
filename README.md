@@ -244,8 +244,7 @@ agent-framework's own minimum, stops the load, naming it.
 `externalContent`, at the recipe's top level, is agent-framework's
 `FrameworkConfig.externalContent` (see "External content marking" in its
 README), with its two exemption functions given as lists (`exemptTags`,
-`flood.exemptAuthors`) and `hostLinePattern` as a string. A start stops if
-the installed agent-framework lacks the option.
+`flood.exemptAuthors`) and `hostLinePattern` as a string.
 
 ```json
 "externalContent": {

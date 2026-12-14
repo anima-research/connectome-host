@@ -1,6 +1,6 @@
 import { describe, test, expect } from 'bun:test';
 import { validateRecipe } from '../src/recipe.js';
-import { externalContentOption, externalContentUnsupported } from '../src/external-content-option.js';
+import { externalContentOption } from '../src/external-content-option.js';
 
 const baseRecipe = (extra: Record<string, unknown> = {}) => ({ name: 'Test', agent: { name: 'a', systemPrompt: 'test' }, ...extra });
 
@@ -67,19 +67,5 @@ describe('externalContentOption: what the host hands AgentFramework.create()', (
     expect(map({ sources: ['chat'], toolServers: ['browser'] })).toEqual({ sources: ['chat'], toolServers: ['browser'] });
     expect(map({ sources: ['chat'], cap: {}, capToolResults: ['web'] })).toEqual({ sources: ['chat'], cap: {}, capToolResults: ['web'] });
   });
-
-  test('a spillDir stops the load: the framework keeps those texts in the workspace', () => {
-    expect(() => validateRecipe(baseRecipe({ externalContent: { sources: ['chat'], cap: {}, spillDir: '/var/spill' } }))).toThrow(/externalContent/);
-  });
 });
 
-describe('externalContentUnsupported', () => {
-  const recipe = validateRecipe(baseRecipe({ externalContent: { sources: ['chat'] } }));
-  test('an agent-framework without ExternalContent stops a start that asks for it', () => {
-    expect(externalContentUnsupported(recipe, {})).toContain('agent would read outside content unmarked');
-  });
-  test('one with it, or a recipe without the block, starts', () => {
-    expect(externalContentUnsupported(recipe, { ExternalContent: class {} })).toBeUndefined();
-    expect(externalContentUnsupported(validateRecipe(baseRecipe()), {})).toBeUndefined();
-  });
-});

@@ -1,1 +1,1 @@
-- Recipe `externalContent` passes agent-framework's `FrameworkConfig.externalContent` through; a start whose agent-framework lacks it stops.
+- Recipe `externalContent` passes agent-framework's `FrameworkConfig.externalContent` through.
