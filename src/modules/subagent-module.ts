@@ -62,6 +62,23 @@ export interface SubagentModuleConfig {
   timeZone?: string;
 }
 
+/**
+ * A fork starts from a copy of its parent's context in a store of its own,
+ * with no calibration record, so it would price that copy at the base
+ * estimate until its first provider sample. It takes its parent's
+ * multiplier instead, as a provisional one its own first sample replaces.
+ * A context-manager without `inheritCalibration` (before
+ * context-manager#526) leaves the fork as it was.
+ */
+function inheritParentCalibration(
+  child: { getStrategy(): unknown },
+  parent: { getRenderStats(): { calibration?: { multiplier?: number } } | null },
+): void {
+  const multiplier = parent.getRenderStats()?.calibration?.multiplier;
+  if (multiplier === undefined || !Number.isFinite(multiplier) || multiplier <= 0 || multiplier === 1) return;
+  (child.getStrategy() as { inheritCalibration?: (multiplier: number) => void }).inheritCalibration?.(multiplier);
+}
+
 export interface SubagentResult {
   summary: string;
   findings: string[];
@@ -3561,6 +3578,7 @@ export class SubagentModule implements Module {
               parentCM.compile(undefined, undefined, { dryRun: true }),
               cancel.promise,
             ]));
+            inheritParentCalibration(contextManager, parentCM);
             const cutAtCall = orient({ kind: 'cut-at-call' });
             const transformed = callToolUseId
               ? materialiseStructuralFork(
