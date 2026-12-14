@@ -63,6 +63,8 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
+  /** The recipe's `agent.denyTools`, refused at dispatch for every subagent and fork too. */
+  denyTools?: string[];
 }
 
 export interface SubagentResult {
@@ -3190,6 +3192,7 @@ export class SubagentModule implements Module {
       // model in index.ts (#630).
       ...cacheSettingsFor(this.config, launch.model),
       allowedTools: launch.allowedTools === 'all' ? 'all' as const : [...launch.allowedTools],
+      ...(this.config.denyTools ? { denyToolsAtDispatch: [...this.config.denyTools] } : {}),
       strategy: new KnowledgeStrategy({
         headWindowTokens: launch.strategy.headWindowTokens,
         recentWindowTokens: launch.strategy.recentWindowTokens,

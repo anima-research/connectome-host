@@ -514,7 +514,7 @@ async function createFramework(
   const strategy = strategyFactory();
   const extensionModules: Module[] = [];
   for (const entry of extensionRegistry.modules) {
-    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config });
+    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config, denyTools: recipe.agent.denyTools ?? [] });
     extensionModules.push(instance);
     moduleInstances.push(instance);
   }
