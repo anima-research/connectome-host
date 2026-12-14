@@ -60,11 +60,7 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
-  /**
-   * Resume, once the host is up, each subagent the host's restart cut off,
-   * and tell its launcher in one note (`modules.subagents.resumeAfterRestart`).
-   * Off by default: the launcher resumes a run it still wants.
-   */
+  /** Resume each subagent the host's restart cut off, once the host is up. */
   resumeAfterRestart?: boolean;
 }
 
@@ -346,10 +342,8 @@ const SUBAGENT_STREAM_TOKENS = 500_000;
 const FRAMEWORK_DEFAULT_MAX_TOKENS = 4096;
 
 const UNNAMED_LAUNCHER = 'agent';
-/** How long after start resumeAfterRestart waits: the host's servers connect
- *  and its resident's first turn starts before runs come back on top of it. */
+/** Lets the host's servers connect and its resident's first turn start first. */
 const RESUME_AFTER_RESTART_DELAY_MS = 30_000;
-/** A run resumed this many times already is left for its launcher. */
 const RESUME_AFTER_RESTART_MAX_INCARNATION = 6;
 
 interface CancellationHandle {
@@ -3101,12 +3095,9 @@ export class SubagentModule implements Module {
   }
 
   /**
-   * Resume each run this host's start marked cut off ('host-restart'), the
-   * shallowest first so a parent runs before its children, as its launcher
-   * would through subagent--resume, and tell each launcher which of its
-   * runs came back. A run already resumed RESUME_AFTER_RESTART_MAX_INCARNATION
-   * times is left for its launcher: a run that keeps ending in restarts would
-   * otherwise come back at every one.
+   * Resume each run this start marked 'host-restart', parents first. A run
+   * already resumed RESUME_AFTER_RESTART_MAX_INCARNATION times is left for
+   * its launcher, so one that keeps ending in restarts doesn't loop.
    */
   private async resumeCutByRestart(): Promise<void> {
     const fw = this.framework;

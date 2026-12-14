@@ -1432,11 +1432,7 @@ const subagentsShape = {
    * was offered to or in whose tree it hung.
    */
   lifecycleReach: oneOf(['subtree', 'all']).optional(),
-  /**
-   * Resume each subagent a host restart cut off, about 30 s after the host
-   * starts, and tell its launcher which came back. Default false: the
-   * launcher resumes a run it still wants with subagent--resume.
-   */
+  /** Resume each subagent a host restart cut off, about 30 s after start. Default false. */
   resumeAfterRestart: trueOrFalse().optional(),
 };
 const subagents: z.ZodType<Exact<typeof subagentsShape>> = z.looseObject(subagentsShape, takes('an object'));
