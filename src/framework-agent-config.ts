@@ -1,6 +1,6 @@
 import { AgentFramework } from '@animalabs/agent-framework';
 import { noteRecipeWarning } from './recipe-warnings.js';
-import type { Recipe } from './recipe.js';
+import type { Recipe, RecipeStrategy } from './recipe.js';
 import type { SubagentModuleConfig } from './modules/subagent-module.js';
 import { DEFAULT_RECIPE_CLOCK, resolveProvider } from './recipe.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from './recipe-fit.js';
@@ -243,8 +243,35 @@ export function subagentModuleConfig(
     defaultMaxTokens: subagentConfig.defaultMaxTokens,
     ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
     ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
+    compressionPolicy: subagentCompressionPolicy(recipe.agent.strategy),
     timeZone,
   };
+}
+
+/**
+ * The strategy settings a subagent shares with the resident: how a refused
+ * compression is recovered. Without them a subagent's chunk that the
+ * compression model refuses is never folded, whatever the recipe says.
+ * Windows, model and prompts stay the subagent's own.
+ */
+const SUBAGENT_COMPRESSION_KEYS = [
+  'compressionSourceOnlyFallback',
+  'compressionSplitFallback',
+  'compressionSplitPlaceholder',
+  'compressionSplitMaxCallsPerChunk',
+  'compressionSplitMaxCallsPer10Min',
+  'compressionRefusalCurveFallbacks',
+  'compressionContextBudgetTokens',
+] as const satisfies ReadonlyArray<keyof RecipeStrategy>;
+
+export type SubagentCompressionPolicy = Pick<RecipeStrategy, typeof SUBAGENT_COMPRESSION_KEYS[number]>;
+
+export function subagentCompressionPolicy(strategy: RecipeStrategy | undefined): SubagentCompressionPolicy {
+  const policy: Record<string, unknown> = {};
+  for (const key of SUBAGENT_COMPRESSION_KEYS) {
+    if (strategy?.[key] !== undefined) policy[key] = strategy[key];
+  }
+  return policy as SubagentCompressionPolicy;
 }
 
 /**

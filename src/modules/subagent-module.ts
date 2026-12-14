@@ -20,7 +20,7 @@ import { traceError } from '../state/turn-trace.js';
 import { shown } from './shown.js';
 import { unknownToolResult } from './unknown-tool.js';
 import { hostNoteMetadata } from '../speaker.js';
-import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings } from '../framework-agent-config.js';
+import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings, type SubagentCompressionPolicy } from '../framework-agent-config.js';
 
 export interface SubagentModuleConfig {
   provider?: string;
@@ -60,6 +60,12 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
+  /**
+   * The resident's compression refusal recovery settings
+   * (`subagentCompressionPolicy`), for each subagent's strategy. They come
+   * from the current config on a resume too, as the cache settings do.
+   */
+  compressionPolicy?: SubagentCompressionPolicy;
 }
 
 export interface SubagentResult {
@@ -3148,6 +3154,7 @@ export class SubagentModule implements Module {
       ...cacheSettingsFor(this.config, launch.model),
       allowedTools: launch.allowedTools === 'all' ? 'all' as const : [...launch.allowedTools],
       strategy: new KnowledgeStrategy({
+        ...this.config.compressionPolicy,
         headWindowTokens: launch.strategy.headWindowTokens,
         recentWindowTokens: launch.strategy.recentWindowTokens,
         compressionModel: launch.strategy.compressionModel,
