@@ -60,6 +60,12 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
+  /**
+   * Resume, once the host is up, each subagent the host's restart cut off,
+   * and tell its launcher in one note (`modules.subagents.resumeAfterRestart`).
+   * Off by default: the launcher resumes a run it still wants.
+   */
+  resumeAfterRestart?: boolean;
 }
 
 export interface SubagentResult {
@@ -340,6 +346,11 @@ const SUBAGENT_STREAM_TOKENS = 500_000;
 const FRAMEWORK_DEFAULT_MAX_TOKENS = 4096;
 
 const UNNAMED_LAUNCHER = 'agent';
+/** How long after start resumeAfterRestart waits: the host's servers connect
+ *  and its resident's first turn starts before runs come back on top of it. */
+const RESUME_AFTER_RESTART_DELAY_MS = 30_000;
+/** A run resumed this many times already is left for its launcher. */
+const RESUME_AFTER_RESTART_MAX_INCARNATION = 6;
 
 interface CancellationHandle {
   reject: (err: Error) => void;
@@ -1056,6 +1067,11 @@ export class SubagentModule implements Module {
   private cancellationHandles = new Map<string, CancellationHandle>();
   private agentDepths = new Map<string, number>();
 
+  /** Runs this host's start marked cut off ended at or after this. */
+  private readonly constructedAt = Date.now();
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private resumeAfterRestartDelayMs = RESUME_AFTER_RESTART_DELAY_MS;
+
   constructor(config: SubagentModuleConfig = {}) {
     this.config = config;
     this.maxDepth = config.maxDepth ?? 3;
@@ -1187,6 +1203,13 @@ export class SubagentModule implements Module {
   async start(ctx: ModuleContext): Promise<void> {
     this.ctx = ctx;
     this.restoreFromStore();
+    if (this.config.resumeAfterRestart) {
+      this.resumeTimer = setTimeout(() => {
+        this.resumeTimer = null;
+        void this.resumeCutByRestart();
+      }, this.resumeAfterRestartDelayMs);
+      this.resumeTimer.unref?.();
+    }
 
     this.reaperTimer = setInterval(() => {
       try {
@@ -1204,6 +1227,10 @@ export class SubagentModule implements Module {
   }
 
   async stop(): Promise<void> {
+    if (this.resumeTimer) {
+      clearTimeout(this.resumeTimer);
+      this.resumeTimer = null;
+    }
     if (this.reaperTimer) {
       clearInterval(this.reaperTimer);
       this.reaperTimer = null;
@@ -3070,6 +3097,54 @@ export class SubagentModule implements Module {
       return { success: true, data: { adopted: input.name, agent: record.name, parent: caller, resultTo: adopted.relationships.resultTo ?? null } };
     } catch (err) {
       return { success: false, isError: true, error: `Nothing was adopted: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  /**
+   * Resume each run this host's start marked cut off ('host-restart'), the
+   * shallowest first so a parent runs before its children, as its launcher
+   * would through subagent--resume, and tell each launcher which of its
+   * runs came back. A run already resumed RESUME_AFTER_RESTART_MAX_INCARNATION
+   * times is left for its launcher: a run that keeps ending in restarts would
+   * otherwise come back at every one.
+   */
+  private async resumeCutByRestart(): Promise<void> {
+    const fw = this.framework;
+    if (!fw || !this.ctx) return;
+    const cut = fw.listAgents({ includeEnded: true }).filter((record) => {
+      const meta = record.metadata as { subagent?: unknown; launch?: unknown } | undefined;
+      return record.ended?.reason === 'host-restart' && record.ended.at >= this.constructedAt
+        && typeof meta?.subagent === 'string' && meta.launch !== undefined
+        && record.incarnation < RESUME_AFTER_RESTART_MAX_INCARNATION;
+    }).sort((a, b) => ((a.metadata as { depth?: number }).depth ?? 0) - ((b.metadata as { depth?: number }).depth ?? 0));
+    const resumed = new Map<string, string[]>();
+    for (const record of cut) {
+      const name = (record.metadata as { subagent: string }).subagent;
+      const launcher = startedBy(record) ?? this.config.parentAgentName;
+      try {
+        // By record name: a display name finds the oldest run under it.
+        const result = await this.handleResume({ name: record.name }, launcher);
+        if (!result.success) {
+          console.error(`[subagent] '${name}', cut off by the restart, was not resumed: ${result.error}`);
+          continue;
+        }
+        console.error(`[subagent] resumed '${name}', cut off by the restart, for ${launcher ?? UNNAMED_LAUNCHER}`);
+        if (launcher) resumed.set(launcher, [...(resumed.get(launcher) ?? []), name]);
+      } catch (err) {
+        console.error(`[subagent] resuming '${name}' after the restart failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    for (const [launcher, names] of resumed) {
+      const listed = names.map((n) => `'${n}'`).join(', ');
+      const one = names.length === 1;
+      const text = `[The host restarted and cut off ${listed}. ${one ? 'It was' : 'They were'} resumed from the context ` +
+        `${one ? 'it' : 'they'} left, and ${one ? 'its result comes' : 'their results come'} as usual. Tools run before ` +
+        'the restart have had their effect. subagent--stop ends one you no longer want.]';
+      try {
+        this.ctx?.addMessage('user', [{ type: 'text', text }], hostNoteMetadata('subagent-resumed-after-restart'), { forAgent: launcher });
+      } catch (err) {
+        console.error(`[subagent] couldn't tell ${launcher} about the runs resumed after the restart: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 

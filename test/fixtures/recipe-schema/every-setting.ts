@@ -94,7 +94,7 @@ export const everySetting = {
     },
   },
   modules: {
-    subagents: { defaultModel: 'm', defaultMaxTokens: 1000, orientation: 'full', lifecycleReach: 'subtree' },
+    subagents: { defaultModel: 'm', defaultMaxTokens: 1000, orientation: 'full', lifecycleReach: 'subtree', resumeAfterRestart: false },
     lessons: true,
     retrieval: { model: 'm', maxInjected: 3 },
     fetch: { model: 'm', local: true, allowPrivateNetwork: false, maxBytes: 1000, images: false },
