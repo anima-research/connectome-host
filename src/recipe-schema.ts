@@ -1303,13 +1303,7 @@ const mcpServerShape = {
    * credentials per dial; neither the recipe nor the agent holds one.
    */
   access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
-  /**
-   * A command, as its program and arguments (run without a shell), that
-   * prints this server's credential on stdout. The host runs it for each
-   * dial, the first connect and every reconnect, so a single-use or
-   * short-lived token works where a static `token` can't. It is sent as
-   * `token` would be (see `tokenTransport`). Not with `access`.
-   */
+  /** A program and its arguments, run without a shell for each dial, that print this server's token. Not with `access`. */
   tokenCommand: listOf(nonEmptyText(), 'a list of strings: the program and its arguments')
     .min(1, takes('a list of strings: the program and its arguments')).optional(),
   /** Namespace for this server's model-facing tool names. Default
