@@ -2,31 +2,56 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { AgentFramework, REFUSAL_REACTIONS } from '@animalabs/agent-framework';
-import { assertRefusalBridgeAvailable, prepareRefusalReactions, installRefusalReactions, refusalReactionLifecycle,
+import type { NormalizedRequest, NormalizedResponse, StreamEvent, YieldingStream } from '@animalabs/membrane';
+import { prepareRefusalReactions, installRefusalReactions, refusalReactionLifecycle,
   DISCORD_SOURCE, ZULIP_SOURCE, type MainRefusal, type RefusalReactionConfig } from '../src/refusal-reactions.js';
 
-const localSource = process.env.LOCAL_AF_SOURCE_ROOT;
+// The published agent-framework with the offline stdio fixture: every
+// inference is a final main refusal of category bio, as the provider's
+// stop_details report it.
+function refusal(): NormalizedResponse {
+  return {
+    content: [], stopReason: 'refusal', rawAssistantText: '', toolCalls: [], toolResults: [],
+    usage: { inputTokens: 10, outputTokens: 0 },
+    details: { raw: {}, stop: { reason: 'refusal', wasTruncated: false }, model: { requested: 'mock', actual: 'mock' } },
+    raw: { request: {}, response: { stop_details: { category: 'bio' } } },
+  } as unknown as NormalizedResponse;
+}
+function refusalStream(wait?: Promise<void>): YieldingStream {
+  return {
+    async *[Symbol.asyncIterator](): AsyncGenerator<StreamEvent> {
+      if (wait) await wait;
+      const response = refusal();
+      yield { type: 'usage', usage: response.usage } as StreamEvent;
+      yield { type: 'complete', response } as StreamEvent;
+    },
+    provideToolResults() { throw new Error('Not waiting for tools'); },
+    cancel() {},
+    isWaitingForTools: false,
+    pendingToolCallIds: [],
+  } as unknown as YieldingStream;
+}
 const discordChannel = 'discord:12345678901234567:23456789012345678';
 const a = '34567890123456789';
 const b = '34567890123456790';
 
 async function rig(kind: 'discord' | 'zulip', enabled = true) {
-  const { MockMembrane, MockYieldingStream, HeldStream, createMockResponse } =
-    await import(pathToFileURL(join(localSource!, 'test/helpers/mock-membrane.ts')).href);
-  const dir = mkdtempSync(join(tmpdir(), 'host-refusal-local-'));
-  const membrane = new MockMembrane();
+  const dir = mkdtempSync(join(tmpdir(), 'host-refusal-'));
   let hold: Promise<void> | undefined;
   let started: (() => void) | undefined;
-  membrane.streamYielding = (request: unknown) => {
-    membrane.calls.push(request);
-    const responses = [{ ...createMockResponse([], 'refusal'), raw: { request: {}, response: { stop_details: { category: 'bio' } } } }];
-    const gate = hold;
-    hold = undefined;
-    started?.();
-    started = undefined;
-    return gate ? new HeldStream(gate, responses) : new MockYieldingStream(responses);
+  const membrane = {
+    calls: [] as NormalizedRequest[],
+    async complete(): Promise<NormalizedResponse> { return refusal(); },
+    async stream(): Promise<NormalizedResponse> { return refusal(); },
+    streamYielding(request: NormalizedRequest): YieldingStream {
+      membrane.calls.push(request);
+      const gate = hold;
+      hold = undefined;
+      started?.();
+      started = undefined;
+      return refusalStream(gate);
+    },
   };
   const isDiscord = kind === 'discord';
   const config: RefusalReactionConfig = { ownership: 'whole-framework', servers: [isDiscord
@@ -40,7 +65,7 @@ async function rig(kind: 'discord' | 'zulip', enabled = true) {
   const lifecycle = enabled ? refusalReactionLifecycle(config, prepared, { diagnostic: d => diagnostics.push(d) }) : undefined;
   let framework: AgentFramework;
   try {
-    framework = await AgentFramework.create({ storePath: join(dir, 'store'), membrane: membrane.asMembrane(),
+    framework = await AgentFramework.create({ storePath: join(dir, 'store'), membrane: membrane as never,
       agents: [{ name: 'agent', model: 'mock', systemPrompt: 'offline fixture' }],
       modules: lifecycle ? [lifecycle.module] : [], mcplServers: prepared, syncIntervalMs: 0, maintenanceIntervalMs: 0 });
   } catch (error) { rmSync(dir, { recursive: true, force: true }); throw error; }
@@ -56,8 +81,9 @@ async function rig(kind: 'discord' | 'zulip', enabled = true) {
     tags: triggerInference ? ['chat:addressed'] : ['chat:ambient'], timestamp: new Date().toISOString(), triggerInference,
   });
   const waitForDiagnostics = async (count: number) => {
-    // Owner effects are detached from runUntilIdle; wait for the fake ADD ack.
-    for (let n = 0; diagnostics.length < count && n < 200; n++) await Bun.sleep(5);
+    // Owner effects are detached from runUntilIdle; wait for the fake ADD ack,
+    // within the test's own timeout rather than a budget a slow runner outlasts.
+    for (let n = 0; diagnostics.length < count && n < 3000; n++) await Bun.sleep(5);
     expect(diagnostics).toHaveLength(count);
   };
   const close = async () => {
@@ -74,7 +100,7 @@ async function rig(kind: 'discord' | 'zulip', enabled = true) {
   };
 }
 
-describe.skipIf(!localSource)('local AF companion + offline stdio', () => {
+describe('published agent-framework + offline stdio', () => {
   for (const mode of ['discord-unset', 'discord-opt-in', 'zulip-opt-in'] as const) {
     test(`${mode}: exactly one ADD on the turn's answer, not newer inbound context`, async () => {
       const enabled = mode !== 'discord-unset';
@@ -164,11 +190,4 @@ describe.skipIf(!localSource)('local AF companion + offline stdio', () => {
     // Test the old facet only; a stopped framework is never reused by the host.
     expect(() => r.bridge.takeOwnership(() => {})()).not.toThrow();
   }, 20_000);
-});
-
-test('stock compatibility does not rely on a new top-level named export', () => {
-  expect(typeof prepareRefusalReactions).toBe('function');
-  if (typeof (AgentFramework.prototype as { getMainRefusalBridge?: unknown }).getMainRefusalBridge !== 'function') {
-    expect(() => assertRefusalBridgeAvailable(AgentFramework.prototype)).toThrow('unsupported');
-  }
 });

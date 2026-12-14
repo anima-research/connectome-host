@@ -89,8 +89,8 @@ const BUILT_IN_MODULES = [
   'selfRestart', 'setup', 'fetch', 'selfUpdate',
 ];
 const LIVE_MODULE_NAMES = new Set([
-  'about', 'activity', 'api', 'channel-mode', 'discord', 'fetch', 'fleet', 'health', 'history', 'identity', 'instructions',
-  'lessons', 'lifecycle', 'mcpl-admin', 'notices', 'observers', 'openai-codex', 'retrieval', 'settings', 'setup',
+  'about', 'activity', 'api', 'channel-mode', 'discord', 'fetch', 'fleet', 'health', 'history', 'host-main-refusal-reactions',
+  'identity', 'instructions', 'lessons', 'lifecycle', 'mcpl-admin', 'notices', 'observers', 'openai-codex', 'retrieval', 'settings', 'setup',
   'subagent', 'subscription-gc', 'time', 'tts-relay', 'tui', 'webui', 'workspace',
 ]);
 

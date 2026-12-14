@@ -5,39 +5,17 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AgentFramework } from '@animalabs/agent-framework';
 import { createBranchState, handleCommand } from '../src/commands.js';
-import { DISCORD_SOURCE } from '../src/refusal-reactions.js';
+import { DISCORD_SOURCE, assertRefusalBridgeAvailable } from '../src/refusal-reactions.js';
 import { SessionManager } from '../src/session-manager.js';
 
-// Exercise the actual host startup/createFramework path, not just module imports.
-// Real bridge lifecycle coverage still requires the forthcoming AF release.
-// It runs in the locked suite (no bridge in the stock framework), so the spawn
-// gets a generous bound: it checks refusal, not startup latency.
-test.skipIf(typeof (AgentFramework.prototype as any).getMainRefusalBridge === 'function')(
-  'stock host rejects handover before spawning any selected connector', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'refusal-startup-'));
-    try {
-      const marker = join(dir, 'spawned');
-      const recipe = join(dir, 'recipe.json');
-      writeFileSync(recipe, JSON.stringify({
-        name: 'refusal-startup', agent: { name: 'agent', systemPrompt: 'offline test' },
-        mainRefusalReactions: { ownership: 'whole-framework', servers: [{ serverId: 's', kind: 'discord', sourceRevision: DISCORD_SOURCE }] },
-        mcpServers: { s: { command: process.execPath, args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'spawned')`] } },
-      }));
-      const result = spawnSync(process.execPath, [resolve(import.meta.dir, '../src/index.ts'), recipe, '--headless'], {
-        cwd: dir, encoding: 'utf8', timeout: 60000,
-        env: { PATH: process.env.PATH, HOME: dir, DATA_DIR: dir, ANTHROPIC_API_KEY: 'offline-test-not-a-key' },
-      });
-      expect(result.error).toBeUndefined();
-      expect(result.status).not.toBe(0);
-      expect(result.stdout + result.stderr).toContain('mainRefusalReactions is unsupported by this Agent Framework');
-      expect(existsSync(marker)).toBe(false);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 70000,
-);
+// Exercise the actual host startup/createFramework path, not just module
+// imports, with the locked agent-framework, which has the bridge.
+test('the locked agent-framework passes the startup bridge check', () => {
+  expect(() => assertRefusalBridgeAvailable(AgentFramework.prototype)).not.toThrow();
+});
 
 for (const state of ['connected', 'restored closed tab', 'failed first connect'] as const) {
-  test.skipIf(typeof (AgentFramework.prototype as any).getMainRefusalBridge !== 'function')(
-    `enabled host starts and stops with a ${state}`, () => {
+  test(`enabled host starts and stops with a ${state}`, () => {
       const dir = mkdtempSync(join(tmpdir(), 'refusal-enabled-startup-'));
       try {
         const recipe = join(dir, 'recipe.json');
@@ -116,7 +94,7 @@ test.each(['/session switch later', '/session sw later', '/session new third', '
       branchState.checkpoints.set('saved', { branchName: 'main' });
       const app: Parameters<typeof handleCommand>[1] = {
         framework: { getHostModeStatus: () => ({ quiesced: false, activeTurnAgents: ['agent'] }) } as unknown as AgentFramework,
-        recipe: { mainRefusalReactions: { ownership: 'whole-framework', servers: [] } } as never,
+        recipe: { mainRefusalReactions: { ownership: 'whole-framework', servers: [{ serverId: 's', kind: 'discord', sourceRevision: DISCORD_SOURCE }] } } as never,
         sessionManager,
         branchState,
         async switchSession() { throw new Error('a refused switch must not reach the framework'); },

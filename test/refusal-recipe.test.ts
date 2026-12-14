@@ -11,13 +11,22 @@ for (const value of [null, false, [], 'yes', {}, { ownership: 'whole-framework',
   { ...config(), servers: [{ ...config().servers[0], sourceRevision: 4 }] },
   { ...config(), servers: [...config().servers, ...config().servers] },
   { ...config(), servers: [{ ...config().servers[0], kind: 'zulip', emojis: null }] },
+  { ...config(), servers: [] },
+  ...[{ realmTag: '' }, { realmTag: 'Realm' }, { emojis: { unknown: 'stop_sign', bio: '' } },
+    { emojis: { unknown: 'stop_sign', bio: 'biohazard' } }].map(change => ({ ...config(), servers: [{ serverId: 'z', kind: 'zulip',
+    sourceRevision: ZULIP_SOURCE, realmTag: 'realm', idMode: 'strict', emojis: { unknown: 'stop_sign' }, availableEmojiNames: ['stop_sign'], ...change }] })),
 ]) {
   test(`invalid refusal shape fails at recipe load and runtime: ${JSON.stringify(value)}`, () => {
     expect(() => validateRecipe(recipe(value))).toThrow('mainRefusalReactions');
     expect(() => prepareRefusalReactions(value as any, [])).toThrow('mainRefusalReactions');
   });
 }
-test('omission and well-shaped Discord config load without requiring unreleased AF', () => {
+test('an emoji the realm did not preflight is named at recipe load', () => {
+  const c = { ...config(), servers: [{ serverId: 'z', kind: 'zulip', sourceRevision: ZULIP_SOURCE, realmTag: 'realm', idMode: 'strict',
+    emojis: { unknown: 'stop_sign', bio: 'biohazard' }, availableEmojiNames: ['stop_sign'] }] };
+  expect(() => validateRecipe(recipe(c))).toThrow(/mainRefusalReactions\.servers\[0\]\.emojis\.bio.*availableEmojiNames/);
+});
+test('omission and well-shaped Discord config load', () => {
   expect(validateRecipe(recipe(undefined)).mainRefusalReactions).toBeUndefined();
   expect(validateRecipe(recipe(config())).mainRefusalReactions).toEqual(config());
 });

@@ -1,27 +1,8 @@
 import { REFUSAL_REACTIONS, REFUSAL_REACTION_BASELINE, REFUSAL_REACTION_FALLBACK } from '@animalabs/agent-framework';
 import { randomUUID } from 'node:crypto';
-import type { AgentFramework, McplServerConfig, Module, ToolDefinition, ToolResult } from '@animalabs/agent-framework';
+import type { AgentFramework, MainRefusal, MainRefusalBridge, McplServerConfig, Module, ToolDefinition, ToolResult } from '@animalabs/agent-framework';
 
-// Use AF's own types when installed. Until #1018 is released, the locked AF
-// has no declaration for this optional facet; mirror v1 for that build only.
-interface MainRefusalV1 {
-  readonly agentName: string;
-  readonly agentInstanceId: string;
-  readonly turnId: number;
-  readonly category: string;
-  readonly rewind: 'handled' | 'unhandled';
-  readonly origin?: Readonly<{ serverId: string; binding: string; channelId: string; threadId?: string; messageRef: string }>;
-}
-interface MainRefusalBridgeV1 {
-  readonly version: 1;
-  takeOwnership(handler: (refusal: MainRefusalV1) => void | Promise<void>): () => void;
-  isCurrent(refusal: MainRefusalV1): boolean;
-  serverBinding(id: string): string | undefined;
-  /** Process-local config object + connection object identity. */
-  serverEpoch(id: string): string | undefined;
-}
-type Bridge = AgentFramework extends { getMainRefusalBridge(): infer T } ? T : MainRefusalBridgeV1;
-export type MainRefusal = Parameters<Bridge['isCurrent']>[0];
+export type { MainRefusal };
 
 export const DISCORD_SOURCE = 'dc80b2fba48308fdfe13a9920ff744ead0118c01';
 export const ZULIP_SOURCE = '61298a12396c27e7cebc004f31cf67c958e35930';
@@ -46,6 +27,8 @@ type Surface = Pick<AgentFramework, 'executeToolCall' | 'getAllTools' | 'listMcp
 const object = (v: unknown): Record<string, unknown> | undefined =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 
+const emojiName = (v: string) => /^[a-z0-9_+-]+$/.test(v);
+
 /** Shape checks for direct runtime callers, matching the recipe schema.
  * Connector contract checks follow after child environments are composed. */
 export function validateRefusalReactionConfig(value: unknown): asserts value is RefusalReactionConfig | undefined {
@@ -54,7 +37,7 @@ export function validateRefusalReactionConfig(value: unknown): asserts value is 
   const fail = (path: string, requirement: string): never => { throw new Error(`Recipe mainRefusalReactions${path} ${requirement}`); };
   if (!config) fail('', 'must be an object');
   if (config!.ownership !== 'whole-framework') fail('.ownership', 'must be "whole-framework"');
-  if (!Array.isArray(config!.servers)) fail('.servers', 'must be an array');
+  if (!Array.isArray(config!.servers) || config!.servers.length === 0) fail('.servers', 'must be a non-empty array');
   const ids = new Set<string>();
   for (const [index, entry] of (config!.servers as unknown[]).entries()) {
     const driver = object(entry);
@@ -68,31 +51,32 @@ export function validateRefusalReactionConfig(value: unknown): asserts value is 
     if (driver!.kind !== 'discord' && driver!.kind !== 'zulip') fail(path + '.kind', 'must be discord or zulip');
     if (typeof driver!.sourceRevision !== 'string' || !driver!.sourceRevision) fail(path + '.sourceRevision', 'must be a nonempty string');
     if (driver!.kind === 'zulip') {
-      if (typeof driver!.realmTag !== 'string') fail(path + '.realmTag', 'must be a string');
+      if (typeof driver!.realmTag !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(driver!.realmTag)) fail(path + '.realmTag', 'must be a realm tag of a-z, 0-9, _ and -, up to 64 characters');
       if (driver!.idMode !== 'strict' && driver!.idMode !== 'compat') fail(path + '.idMode', 'must be strict or compat');
       const emojis = object(driver!.emojis);
       if (!emojis || typeof emojis.unknown !== 'string' || !emojis.unknown || Object.values(emojis).some(e => typeof e !== 'string')) fail(path + '.emojis', 'must map categories to strings with a nonempty unknown fallback');
       if (!Array.isArray(driver!.availableEmojiNames) || driver!.availableEmojiNames.some(e => typeof e !== 'string')) fail(path + '.availableEmojiNames', 'must be an array of strings');
+      const available = driver!.availableEmojiNames as string[];
+      if (Object.values(emojis!).some(e => !emojiName(e as string) || !available.includes(e as string))) fail(path + '.emojis', 'must name emoji (a-z, 0-9, _, + and -) that availableEmojiNames lists, the realm\'s preflighted names');
     }
   }
 }
 
 export function assertRefusalBridgeAvailable(value: unknown): void {
   if (typeof object(value)?.getMainRefusalBridge !== 'function') {
-    throw new Error('mainRefusalReactions is unsupported by this Agent Framework; no handover was performed. Remove mainRefusalReactions or use a build with the v1 main-refusal bridge (AF #1018).');
+    throw new Error('mainRefusalReactions is unsupported by this Agent Framework; no handover was performed. Remove mainRefusalReactions or install the agent-framework release package.json requires (0.37.2 or later), which has the v1 main-refusal bridge.');
   }
 }
-function bridgeOf(value: unknown): Bridge {
+function bridgeOf(value: unknown): MainRefusalBridge {
   assertRefusalBridgeAvailable(value);
   const facet = (value as { getMainRefusalBridge(): unknown }).getMainRefusalBridge();
   const b = object(facet);
   if (b?.version !== 1 || typeof b.takeOwnership !== 'function' || typeof b.isCurrent !== 'function' || typeof b.serverBinding !== 'function' || typeof b.serverEpoch !== 'function') {
     throw new Error('Unsupported main refusal bridge capability');
   }
-  return facet as Bridge;
+  return facet as MainRefusalBridge;
 }
 const tokens = (raw: string | undefined) => (raw ?? '').split(',').map(s => s.trim()).filter(Boolean);
-const emojiName = (v: string) => /^[a-z0-9_+-]+$/.test(v);
 
 /** Prepare ONLY the explicit recipe's in-memory child config, never an operator
  * filter file, grant, persisted setting, subscription or connector repository. */
@@ -113,8 +97,6 @@ export function prepareRefusalReactions(config: RefusalReactionConfig | undefine
       if (seed.some(e => e.replace(/\uFE0F/g, '').trim().replace(/^:|:$/g, '') !== '')
         && REFUSAL_REACTION_BASELINE.some(e => !seed.includes(e))) throw new Error(`Refusal server ${serverId}: Discord refusal suppression seed is incomplete; omit DISCORD_SUPPRESSED_REACTIONS_BASELINE to use the framework default`);
     } else {
-      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(driver.realmTag)) throw new Error(`Refusal server ${serverId}: invalid Zulip realmTag`);
-      if (Object.values(driver.emojis).some(e => !emojiName(e) || !driver.availableEmojiNames.includes(e))) throw new Error(`Refusal server ${serverId}: Zulip emojis require explicit realm preflight in availableEmojiNames`);
       if (server.env.ZULIP_ID_MODE !== driver.idMode || server.env.ZULIP_REALM_TAG !== driver.realmTag) throw new Error(`Refusal server ${serverId}: Zulip idMode and realmTag must match the child ID contract (ZULIP_ID_MODE and ZULIP_REALM_TAG)`);
       // The reviewed fork ALWAYS unions this NAME baseline with operator filters.
       server.env.ZULIP_SUPPRESSED_REACTIONS_BASELINE = [...new Set([
@@ -163,6 +145,18 @@ function payload(result: ToolResult): Record<string, unknown> | undefined {
   return undefined;
 }
 
+/** A failed tool call's category. Returned error text is the connector's or
+ * the transport's and may carry anything, so it is never forwarded. AF's
+ * programmatic dispatch doesn't set refused on an allowlist denial; its known
+ * message is matched instead. */
+function failureCategory(result: ToolResult, toolName: string): string {
+  return result.error === `Tool '${toolName}' is not permitted by this agent's allowedTools, so the call didn't run.`
+    ? "denied by the agent's tool policy"
+    : result.refused ? 'tool call refused'
+    : result.isError || result.error ? 'tool call returned an error'
+    : 'no acknowledgement';
+}
+
 type InstallOptions = { diagnostic?: (status: string) => void; agentName?: string };
 
 /** ADD only. Bounded in-memory turn dedup; attempts, including unknown acks, are
@@ -179,7 +173,7 @@ export function installRefusalReactions(framework: Surface, config: RefusalReact
   prepareRefusalReactions(drivers, prepared);
   const endpoints = new Map<string, { driver: RefusalDriverConfig; binding: string; epoch: string }>();
   const startupRows = framework.listMcplServers();
-  let unavailable: { serverId: string; status: 'closed-tab' | 'not-connected' } | undefined;
+  const unavailable: Array<{ serverId: string; status: 'closed-tab' | 'not-connected' }> = [];
   for (const driver of drivers.servers) {
     const rows = startupRows.filter(s => s.id === driver.serverId);
     const server = rows[0];
@@ -187,7 +181,7 @@ export function installRefusalReactions(framework: Surface, config: RefusalReact
       throw new Error(`Refusal server ${driver.serverId}: requires one supported stdio server before ownership`);
     }
     if (server.closedTab || !server.connected) {
-      unavailable ??= { serverId: driver.serverId, status: server.closedTab ? 'closed-tab' : 'not-connected' };
+      unavailable.push({ serverId: driver.serverId, status: server.closedTab ? 'closed-tab' : 'not-connected' });
       continue;
     }
     const binding = bridge.serverBinding(driver.serverId);
@@ -197,12 +191,16 @@ export function installRefusalReactions(framework: Surface, config: RefusalReact
     }
     endpoints.set(driver.serverId, { driver, binding, epoch });
   }
-  if (unavailable) {
-    const { serverId, status } = unavailable;
-    const reason = status === 'closed-tab' ? 'it is a closed tab; reopen it and restart' : 'it is not connected at startup; check the connection and restart';
-    const message = `Refusal marker unavailable on ${serverId}: ${reason}. Framework-wide built-in refusal reactions remain enabled.`;
-    diagnostic(message);
-    framework.notifyOps?.('refusal-reaction-unavailable', agentName, message, unavailable);
+  if (unavailable.length > 0) {
+    // One alert per server, so each names what to fix before the restart.
+    const others = (serverId: string) => unavailable.length === 1 ? ''
+      : ` Also unavailable: ${unavailable.filter(u => u.serverId !== serverId).map(u => u.serverId).join(', ')}.`;
+    for (const { serverId, status } of unavailable) {
+      const reason = status === 'closed-tab' ? 'it is a closed tab; reopen it and restart' : 'it is not connected at startup; check the connection and restart';
+      const message = `Refusal marker unavailable on ${serverId}: ${reason}. Framework-wide built-in refusal reactions remain enabled.${others(serverId)}`;
+      diagnostic(message);
+      framework.notifyOps?.('refusal-reaction-unavailable', agentName, message, { serverId, status });
+    }
     return () => {};
   }
   const alerted = new Set<string>();
@@ -248,9 +246,11 @@ export function installRefusalReactions(framework: Surface, config: RefusalReact
       framework.notifyOps?.('refusal-reaction-unavailable', refusal.agentName,
         `Refusal marker unavailable on ${origin.serverId}: ${status}; ${reason}`, { ...data, status });
     };
-    if (!bridge.isCurrent(refusal)) { report('stale-or-unsupported-server'); return; }
+    // The epoch check comes first: a refusal from a turn that began before its
+    // server was replaced is not current, and still shows the replacement.
     const server = currentConnection();
     if (!server) return;
+    if (!bridge.isCurrent(refusal)) { report('stale-or-unsupported-server'); return; }
     if (!server.connected || endpoint.binding !== origin.binding) { report('stale-or-unsupported-server'); return; }
     // The advertised tools are the framework's effective, capability-filtered
     // surface. executeToolCall additionally enforces the named agent's allowlist.
@@ -276,22 +276,23 @@ export function installRefusalReactions(framework: Surface, config: RefusalReact
     pending++;
     try {
       let preflight: ToolResult | undefined;
+      let threw = false;
       if (driver.kind === 'discord') {
         const name = `${prefix}--filters_get`;
         if (!schemaAccepts(advertised(name), {})) { report('unsupported-suppression-preflight'); return; }
         try {
           preflight = await framework.executeToolCall({ id: randomUUID(), name, input: {}, callerAgentName: refusal.agentName });
-        } catch (error) {
-          preflight = { success: false, error: error instanceof Error ? error.message : String(error) };
+        } catch {
+          threw = true;
         }
       }
-      if (!active) return;
+      if (!active) { report('owner-released: no ADD'); return; }
       const latest = currentConnection();
       if (!latest) return;
+      if (threw) { report('filters_get-failed: the tool call threw'); return; }
       if (preflight) {
         if (!preflight.success || preflight.isError || preflight.refused) {
-          const reason = JSON.stringify(preflight.error?.slice(0, 512) || 'no error details');
-          report(`filters_get-${preflight.refused ? 'refused' : 'failed'}: ${reason}`);
+          report(`filters_get-${preflight.refused ? 'refused' : 'failed'}: ${failureCategory(preflight, `${prefix}--filters_get`)}`);
           return;
         }
         const status = object(payload(preflight)?.reactionSuppression);
@@ -305,14 +306,7 @@ export function installRefusalReactions(framework: Surface, config: RefusalReact
       if (result.success && !result.isError && !result.refused) {
         report('add-acknowledged: not proof of human receipt or cause');
       } else {
-        // AF's programmatic dispatch doesn't set refused on an allowlist denial.
-        // Match its known message, but never forward returned error text.
-        const reason = result.error === `Tool '${toolName}' is not permitted by this agent's allowedTools, so the call didn't run.`
-          ? "denied by the agent's tool policy"
-          : result.refused ? 'tool call refused'
-          : result.isError || result.error ? 'tool call returned an error'
-          : 'no acknowledgement';
-        report(`add-failed-or-unknown: no retry; ${reason}`);
+        report(`add-failed-or-unknown: no retry; ${failureCategory(result, toolName)}`);
       }
     } catch { report('add-or-preflight-ack-unknown: no retry; no acknowledgement'); }
     finally { pending--; }

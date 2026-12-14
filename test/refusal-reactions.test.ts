@@ -49,7 +49,8 @@ function harness(config = zulipConfig()) {
   };
   const prepared = prepareRefusalReactions(config, servers(config));
   const install = () => installRefusalReactions(framework as unknown as Pick<AgentFramework, 'executeToolCall' | 'getAllTools' | 'listMcplServers'>, config, prepared, { diagnostic: d => diagnostics.push(d) });
-  return { config, framework, prepared, tools, serverRows, calls, diagnostics, alerts, install, emit: (r: MainRefusal) => owner?.handler(r),
+  return { config, framework, prepared, tools, serverRows, calls, diagnostics, alerts, install,
+    emit: (r: MainRefusal) => { if (!owner) throw Error('no owner to emit to'); return owner.handler(r); },
     hasOwner: () => owner !== undefined,
     setCurrent: (v: boolean) => { current = v; }, setBinding: (v: string | undefined) => { binding = v; }, setEpoch: (v: string | undefined) => { epoch = v; },
     setSuppression: (v: unknown) => { suppression = v; }, setCall: (fn: typeof onCall) => { onCall = fn; } };
@@ -64,7 +65,7 @@ test('old AF is honestly unsupported only when the feature is selected; omission
   const bridge = h.framework.getMainRefusalBridge();
   h.framework.getMainRefusalBridge = () => ({ ...bridge, version: 2 });
   expect(h.install).toThrow('Unsupported main refusal bridge capability');
-  expect(h.emit(signal())).toBeUndefined();
+  expect(h.hasOwner()).toBe(false);
 });
 
 test('explicit whole-framework ownership and known configured stdio/pin are required', () => {
@@ -154,8 +155,21 @@ test('handled rewind, unknown origin, unselected server, stale instance/binding/
     if (change === 'binding') h.setBinding('replacement');
     if (change === 'epoch') h.setEpoch('replacement');
     await h.emit(s); expect(h.calls.length).toBe(0);
+    // The handler ran and said why; a handled rewind is silent by design.
+    expect(h.diagnostics).toHaveLength(change === 'rewind' ? 0 : 1);
     if (change === 'unknown') expect(h.diagnostics[0]).toContain('no first-refusal home fallback');
   }
+});
+
+test('a refusal from before its server was replaced still releases ownership', async () => {
+  const h = harness(discordConfig()); h.install();
+  h.setCurrent(false); // The turn began on the replaced connection.
+  h.setEpoch('replacement');
+  await h.emit(discordSignal());
+  expect(h.calls.length).toBe(0);
+  expect(h.hasOwner()).toBe(false);
+  expect(h.alerts).toHaveLength(1);
+  expect(h.alerts[0]?.[3]).toMatchObject({ serverId: 's', status: 'stale-connection' });
 });
 
 test('tool/schema/capability/transport unsupported fails closed', async () => {
@@ -168,6 +182,7 @@ test('tool/schema/capability/transport unsupported fails closed', async () => {
     if (change === 'transport') h.serverRows[0]!.transport = 'websocket';
     if (change === 'connected') h.serverRows[0]!.connected = false;
     await h.emit(signal()); expect(h.calls.length).toBe(0);
+    expect(h.diagnostics).toHaveLength(1);
   }
 });
 const discordSignal = (): MainRefusal => ({ ...signal(), origin: { ...signal().origin!, channelId: 'discord:12345678901234567:23456789012345678', messageRef: '34567890123456789' } });
@@ -190,20 +205,25 @@ test('Discord never blind-splits unknown channel forms or guesses latest message
   }
 });
 
-test('Discord reports denied, failed and thrown filters_get calls without issuing ADD', async () => {
-  for (const [reason, refused] of [['not permitted by allowedTools', true], ['connector unavailable', false], ['transport closed', undefined]] as const) {
-    const h = harness(discordConfig());
-    h.setCall(async () => {
-      if (refused === undefined) throw new Error(reason);
-      return { success: false, refused, isError: true, error: reason };
-    });
-    h.install();
-    await h.emit(discordSignal());
-    expect(h.calls.map(c => c.name)).toEqual(['p--filters_get']);
-    expect(h.diagnostics[0]).toStartWith(`filters_get-${refused ? 'refused' : 'failed'}:`);
-    expect(h.diagnostics[0]).toContain(reason);
-    expect(h.alerts[0]?.[2]).toContain(reason);
-  }
+test.each<[ToolResult | 'throws', string]>([
+  // AF's programmatic dispatch answers an allowlist denial with this text and no `refused`.
+  [{ success: false, isError: true, error: "Tool 'p--filters_get' is not permitted by this agent's allowedTools, so the call didn't run." },
+    "filters_get-failed: denied by the agent's tool policy"],
+  [{ success: false, refused: true, error: 'private detail' }, 'filters_get-refused: tool call refused'],
+  [{ success: false, isError: true, error: 'private detail' }, 'filters_get-failed: tool call returned an error'],
+  ['throws', 'filters_get-failed: the tool call threw'],
+])('Discord filters_get %j reports only its category and issues no ADD', async (result, status) => {
+  const h = harness(discordConfig());
+  h.setCall(async () => {
+    if (result === 'throws') throw new Error('private detail https://token@example.invalid');
+    return result;
+  });
+  h.install();
+  await h.emit(discordSignal());
+  expect(h.calls.map(c => c.name)).toEqual(['p--filters_get']);
+  expect(h.diagnostics[0]).toStartWith(`${status} {`);
+  expect(h.alerts[0]?.[2]).toBe(`Refusal marker unavailable on s: ${status}`);
+  expect(JSON.stringify([h.diagnostics, h.alerts])).not.toContain('private detail');
 });
 
 test('an epoch/instance/prefix replacement during preflight prevents ADD', async () => {
@@ -250,6 +270,8 @@ test('disposing ownership during preflight prevents an unissued ADD', async () =
   dispose(); // Must not deactivate the replacement.
   finish({ success: true, data: { reactionSuppression: { source: 'baseline-default', status: 'active', protectionActive: true } } });
   await pending; expect(h.calls.length).toBe(1);
+  expect(h.diagnostics[0]).toStartWith('owner-released: no ADD {');
+  expect(h.alerts).toEqual([]);
   h.setCall(undefined);
   await h.emit(discordSignal()); // The replacement has its own dedup state.
   expect(h.calls.map(c => c.name)).toEqual(['p--filters_get', 'p--filters_get', 'p--add_reaction']);
@@ -257,10 +279,8 @@ test('disposing ownership during preflight prevents an unissued ADD', async () =
 });
 
 for (const state of ['binding', 'epoch'] as const) {
-  test(`selected server ${state} fails before handover`, () => {
+  test(`selected server without a ${state} fails before handover`, () => {
     const h = harness(discordConfig());
-    if (state === 'closed-tab') h.serverRows.splice(0);
-    if (state === 'failed-connect') h.serverRows[0]!.connected = false;
     if (state === 'binding') h.setBinding(undefined);
     if (state === 'epoch') h.setEpoch(undefined);
     let acquired = false;
@@ -268,6 +288,23 @@ for (const state of ['binding', 'epoch'] as const) {
     h.framework.getMainRefusalBridge = () => ({ ...bridge, takeOwnership: () => { acquired = true; return () => {}; } });
     expect(h.install).toThrow('Refusal server s: must be connected');
     expect(acquired).toBe(false);
+  });
+}
+
+for (const state of ['closed-tab', 'not-connected'] as const) {
+  test(`selected server that is ${state} at startup starts without handover and alerts`, () => {
+    const h = harness(discordConfig());
+    // A closed tab keeps its row: AF lists it with closedTab set.
+    if (state === 'closed-tab') { h.serverRows[0]!.closedTab = true; h.serverRows[0]!.connected = false; }
+    else h.serverRows[0]!.connected = false;
+    let acquired = false;
+    const bridge = h.framework.getMainRefusalBridge();
+    h.framework.getMainRefusalBridge = () => ({ ...bridge, takeOwnership: () => { acquired = true; return () => {}; } });
+    expect(h.install).not.toThrow();
+    expect(acquired).toBe(false);
+    expect(h.alerts).toHaveLength(1);
+    expect(h.alerts[0]?.[3]).toEqual({ serverId: 's', status: state });
+    expect(h.alerts[0]?.[2]).toContain('built-in refusal reactions remain enabled');
   });
 }
 
@@ -289,6 +326,40 @@ test('one unavailable selection prevents handover even with other connected serv
   expect(h.alerts[0]?.[3]).toEqual({ serverId: 'offline', status: 'not-connected' });
 });
 
+test('every unavailable selection gets its own alert, naming the others', () => {
+  const h = harness(discordConfig());
+  for (const id of ['closed', 'offline']) {
+    h.config.servers.push({ serverId: id, kind: 'discord', sourceRevision: DISCORD_SOURCE });
+    h.prepared.push({ ...h.prepared[0]!, id });
+  }
+  h.serverRows.push({ ...h.serverRows[0]!, id: 'closed', connected: false, closedTab: true, toolPrefix: 'closed' });
+  h.serverRows.push({ ...h.serverRows[0]!, id: 'offline', connected: false, toolPrefix: 'offline' });
+  h.install();
+  expect(h.hasOwner()).toBe(false);
+  expect(h.alerts.map(a => a[3])).toEqual([{ serverId: 'closed', status: 'closed-tab' }, { serverId: 'offline', status: 'not-connected' }]);
+  expect(h.alerts[0]?.[2]).toContain('reopen it and restart. Framework-wide built-in refusal reactions remain enabled. Also unavailable: offline.');
+  expect(h.alerts[1]?.[2]).toContain('Also unavailable: closed.');
+});
+
+test('disposing after an ADD is issued neither retries nor removes it', async () => {
+  const h = harness(discordConfig());
+  let finish!: (r: ToolResult) => void;
+  let issued!: () => void;
+  const added = new Promise<void>(resolve => { issued = resolve; });
+  h.setCall(call => call.name === 'p--filters_get'
+    ? Promise.resolve({ success: true, data: { reactionSuppression: { source: 'baseline-default', status: 'active', protectionActive: true } } })
+    : new Promise(resolve => { finish = resolve; issued(); }));
+  const dispose = h.install();
+  const pending = h.emit(discordSignal());
+  await added;
+  dispose();
+  finish({ success: false, isError: true, error: 'late' });
+  await pending;
+  expect(h.calls.map(c => c.name)).toEqual(['p--filters_get', 'p--add_reaction']);
+  expect(h.diagnostics[0]).toStartWith('add-failed-or-unknown: no retry; tool call returned an error {');
+  expect(h.hasOwner()).toBe(false);
+});
+
 test('unchanged epoch survives recovery; replacement relinquishes ownership and alerts even after an earlier failure', async () => {
   const h = harness(discordConfig()); h.install();
   h.serverRows[0]!.connected = false;
@@ -301,7 +372,6 @@ test('unchanged epoch survives recovery; replacement relinquishes ownership and 
   h.setEpoch('deployed-config');
   await h.emit({ ...discordSignal(), turnId: 3 });
   expect(h.hasOwner()).toBe(false);
-  await h.emit({ ...discordSignal(), turnId: 4 });
   expect(h.calls.length).toBe(2);
   expect(h.alerts.length).toBe(2);
   expect(h.alerts[1]?.[2]).toContain('built-in refusal reactions resumed framework-wide');

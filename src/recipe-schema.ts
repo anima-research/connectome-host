@@ -2638,22 +2638,34 @@ const refusalServerShape = {
   // Connector revision pins are checked at startup, not at recipe load.
   sourceRevision: nonEmptyText(),
 };
+// The Zulip shapes startup preparation checks too (refusal-reactions.ts),
+// here so that --check and the Web UI refuse them.
+const ZULIP_EMOJI_NAME = 'an emoji name of a-z, 0-9, _, + and -';
+const zulipServerShape = {
+  ...refusalServerShape,
+  kind: z.literal('zulip'),
+  realmTag: textWhere('a realm tag of a-z, 0-9, _ and - that starts with a letter or digit, up to 64 characters',
+    (v) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(v)),
+  idMode: oneOf(['strict', 'compat']),
+  emojis: mapOf(textWhere(ZULIP_EMOJI_NAME, (v) => /^[a-z0-9_+-]+$/.test(v))).refine((v): v is Record<string, string> & { unknown: string } =>
+    typeof v.unknown === 'string' && v.unknown.length > 0,
+  { ...takes('a non-empty string'), path: ['unknown'] }),
+  availableEmojiNames: textList(),
+};
 const refusalServer = z.discriminatedUnion('kind', [
   z.looseObject({ ...refusalServerShape, kind: z.literal('discord') }, takes('an object')),
-  z.looseObject({
-    ...refusalServerShape,
-    kind: z.literal('zulip'),
-    realmTag: text(),
-    idMode: oneOf(['strict', 'compat']),
-    emojis: mapOf(text()).refine((v): v is Record<string, string> & { unknown: string } =>
-      typeof v.unknown === 'string' && v.unknown.length > 0,
-    { ...takes('a non-empty string'), path: ['unknown'] }),
-    availableEmojiNames: textList(),
-  }, takes('an object')),
+  z.looseObject(zulipServerShape, takes('an object'))
+    .check(rule<Exact<typeof zulipServerShape>>(['emojis', 'availableEmojiNames'], ({ emojis, availableEmojiNames }) => {
+      const missing = Object.entries(emojis).find(([, name]) => !availableEmojiNames.includes(name));
+      if (!missing) return undefined;
+      const path = `emojis.${missing[0]}`;
+      return ({ at, show }) =>
+        `Recipe ${at(path)} is ${show(path, missing[1])}, which ${at('availableEmojiNames')} doesn't list; list the realm's preflighted names there.`;
+    })),
 ], takes('an object'));
 const refusalReactionsShape = {
   ownership: z.literal('whole-framework'),
-  servers: listOf(refusalServer, 'a list'),
+  servers: listOf(refusalServer, 'a non-empty list').min(1, takes('a non-empty list')),
 };
 const mainRefusalReactions = z.looseObject(refusalReactionsShape, takes('an object'))
   .check(rule<Exact<typeof refusalReactionsShape>>(['servers'], ({ servers }) => {
