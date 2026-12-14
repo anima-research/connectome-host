@@ -473,6 +473,8 @@ const strategyShape = {
   compressionSplitFallback: trueOrFalse().optional(),
   /** Allow a single-message placeholder inside a split-stitched L1 (default off). */
   compressionSplitPlaceholder: trueOrFalse().optional(),
+  /** Allow a placeholder for a refused tool round inside a split-stitched L1 (default off). */
+  compressionSplitToolRoundPlaceholder: trueOrFalse().optional(),
   /**
    * Context Manager: carry a summary no merge can take up a level, unchanged
    * and with no model call, until it stands beside summaries of its level and

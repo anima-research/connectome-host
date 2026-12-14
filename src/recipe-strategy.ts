@@ -16,6 +16,7 @@ export const PASSTHROUGH_KEYS = [
   'compressionToolProseFallback',
   'compressionSplitFallback',
   'compressionSplitPlaceholder',
+  'compressionSplitToolRoundPlaceholder',
   'compressionSplitMaxCallsPerChunk',
   'compressionSplitMaxCallsPer10Min',
   'compressionFallbackModel',

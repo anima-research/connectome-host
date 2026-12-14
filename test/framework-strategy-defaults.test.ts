@@ -133,17 +133,19 @@ describe('standard-recipe memory defaults', () => {
     expect(config.foldingStrategy).toBeUndefined();
   });
 
-  test('compressionSplitFallback / compressionSplitPlaceholder pass through and stay omitted when omitted', () => {
+  test('compressionSplitFallback / compressionSplitPlaceholder / compressionSplitToolRoundPlaceholder pass through and stay omitted when omitted', () => {
     const on = buildFrameworkStrategy(
-      recipe({ name: 'Mira', strategy: { type: 'autobiographical', compressionSplitFallback: true, compressionSplitPlaceholder: true } }),
+      recipe({ name: 'Mira', strategy: { type: 'autobiographical', compressionSplitFallback: true, compressionSplitPlaceholder: true, compressionSplitToolRoundPlaceholder: true } }),
       'some-model',
       'America/Los_Angeles',
     );
     expect(configView(on).compressionSplitFallback).toBe(true);
     expect(configView(on).compressionSplitPlaceholder).toBe(true);
+    expect(configView(on).compressionSplitToolRoundPlaceholder).toBe(true);
     const omitted = buildFrameworkStrategy(recipe({ name: 'Mira' }), 'some-model', 'America/Los_Angeles');
     expect(configView(omitted).compressionSplitFallback).toBeUndefined();
     expect(configView(omitted).compressionSplitPlaceholder).toBeUndefined();
+    expect(configView(omitted).compressionSplitToolRoundPlaceholder).toBeUndefined();
     expect(() => recipe({ name: 'Mira', strategy: { type: 'autobiographical', compressionSplitFallback: 'yes' } })).toThrow();
   });
 
