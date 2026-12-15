@@ -54,6 +54,7 @@ const recipe = {
 };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const mb = (bytes) => bytes / 1048576;
+const say = (line) => process.stderr.write(`${line}\n`);
 
 // The same store for the same options: a seeded generator (mulberry32).
 let seed = 1;
@@ -78,12 +79,19 @@ const image = (bytes) => {
 
 async function makeStore(path) {
   const started = Date.now();
+  // The memory strategy reports each fold; a store takes thousands.
+  const { log, warn, error } = console;
+  console.log = console.warn = console.error = () => {};
   const adapter = new MockAdapter({ defaultResponse: prose(1200), completeDelayMs: 0, streamChunkDelayMs: 0, streamChunkSize: 1200 });
   const strategy = () => buildFrameworkStrategy(recipe, MODEL, 'UTC', undefined, 'agent');
   const cm = await ContextManager.open({ path, namespace: 'agents/agent', strategy: strategy(), membrane: new Membrane(adapter) });
+  // Without tool definitions a history with tool calls is not folded.
+  cm.setToolDefinitions([{ name: 'read', description: 'Read a file.', inputSchema: { type: 'object', properties: { path: { type: 'string' } } } }]);
   const store = cm.getStore();
   store.registerState({ id: 'framework/inference-log', strategy: 'append_log', deltaSnapshotEvery: 100, fullSnapshotEvery: 20 });
   const at = (i) => ({ external: { channelId: `channel-${i % 12}`, messageId: `m${i}` } });
+  let folds = 0;
+  const fold = async (most) => { for (let k = 0; k < most && !cm.isReady(); k++, folds++) await cm.tick(); };
   const every = Math.ceil(n('messages') / (n('branches') + 1));
   for (let i = 0; i < n('messages'); i++) {
     if (i % 100 === 50) {
@@ -102,13 +110,16 @@ async function makeStore(path) {
       child.close();
     }
     // Fold as a resident would have, so opening the store has no backlog.
-    if (i % 50 === 0) for (let k = 0; k < 64 && !cm.isReady(); k++) await cm.tick();
-    if (i % 2000 === 0) { adapter.clearRequestLog(); console.error(`  ${i} messages, ${((Date.now() - started) / 1000).toFixed(0)} s`); }
+    if (i % 50 === 0) await fold(64);
+    if (i % 200 === 0) adapter.clearRequestLog(); // it keeps every request
+    if (i % 2000 === 0) say(`  ${i} messages, ${((Date.now() - started) / 1000).toFixed(0)} s`);
   }
-  for (let k = 0; k < 5000 && !cm.isReady(); k++) await cm.tick();
+  await fold(5000);
   if (!cm.isReady()) throw new Error('the store still has memories to write after 5,000 more');
   store.sync();
   cm.close();
+  Object.assign(console, { log, warn, error });
+  say(`  store made in ${((Date.now() - started) / 1000).toFixed(0)} s, ${folds} memories written`);
 }
 
 /** A model that answers at once, and calls a tool on every fifth agent turn. */
@@ -189,10 +200,8 @@ function builds() {
   }).join(', ');
 }
 
-async function measure(work) {
+async function startHost(work, model) {
   const data = join(work, 'data');
-  const model = await fakeModel();
-  writeFileSync(join(work, 'recipe.json'), JSON.stringify(recipe));
   const spawned = Date.now();
   const host = spawn('bun', [join(root, 'src/index.ts'), join(work, 'recipe.json'), '--headless'], {
     cwd: work, stdio: ['ignore', 'pipe', 'pipe'],
@@ -200,9 +209,8 @@ async function measure(work) {
   });
   let said = '';
   for (const stream of [host.stdout, host.stderr]) stream.on('data', (text) => { said = (said + text).slice(-4000); });
-  let ended = false;
-  host.on('exit', (code, signal) => { ended = true; if (!stopping) { console.error(said); console.error(`the host exited early: ${code ?? signal}`); process.exit(1); } });
-  let stopping = false;
+  let ended = false, stopping = false;
+  host.on('exit', (code, signal) => { ended = true; if (!stopping) { say(said); say(`the host exited early: ${code ?? signal}`); process.exit(1); } });
 
   const waiting = [];
   let socket;
@@ -220,7 +228,7 @@ async function measure(work) {
     buffered = lines.pop();
     for (const line of lines) {
       const event = JSON.parse(line);
-      if (event.type === 'inference:exhausted' || event.type === 'inference:aborted') { console.error(line.slice(0, 2000)); process.exit(1); }
+      if (event.type === 'inference:exhausted' || event.type === 'inference:aborted') { say(line.slice(0, 2000)); process.exit(1); }
       const i = waiting.findIndex((w) => w.wants(event));
       if (i >= 0) waiting.splice(i, 1)[0].done(event);
     }
@@ -233,12 +241,32 @@ async function measure(work) {
   await next('ready event', (e) => e.type === 'lifecycle' && e.phase === 'ready');
   const startMs = Date.now() - spawned;
   send({ type: 'subscribe', events: ['lifecycle', 'inference:completed', 'inference:exhausted', 'inference:aborted'] });
+  const stop = async () => {
+    stopping = true;
+    const stopAt = Date.now();
+    send({ type: 'shutdown' });
+    while (!ended && Date.now() - stopAt < 60_000) await sleep(20);
+    if (!ended) host.kill('SIGKILL');
+    return Date.now() - stopAt;
+  };
+  return { pid: host.pid, spawned, startMs, send, next, stop };
+}
 
-  const files = watchFiles(data);
+async function measure(work) {
+  const model = await fakeModel();
+  writeFileSync(join(work, 'recipe.json'), JSON.stringify(recipe));
+  // The first start pays once for what a resident's restarts don't: bun's
+  // transpiler cache and whatever this build adds to a store it hasn't opened.
+  const first = await startHost(work, model);
+  await sleep(5000);
+  await first.stop();
+  say(`  first start: ${(first.startMs / 1000).toFixed(1)} s`);
+  const files = watchFiles(join(work, 'data'));
+  const { pid, spawned, startMs, send, next, stop } = await startHost(work, model);
   const legs = [];
-  let last = { at: spawned, cpuMs: 0, written: 0, disk: 0, read: 0 }, lastCalls = 0;
+  let last = { at: spawned, cpuMs: 0, written: 0, disk: 0, read: 0 }, lastCalls = model.calls();
   const leg = (name, turns = 0) => {
-    const now = reading(host.pid);
+    const now = reading(pid);
     const seconds = (now.at - last.at) / 1000;
     legs.push({
       name, turns, seconds, rssMb: mb(now.rss), peakMb: mb(now.peak), cpuPercent: (now.cpuMs - last.cpuMs) / seconds / 10, cpuMs: now.cpuMs - last.cpuMs,
@@ -247,7 +275,7 @@ async function measure(work) {
     });
     last = now;
     lastCalls = model.calls();
-    console.error(`  ${name}: done in ${seconds.toFixed(0)} s`);
+    say(`  ${name}: ${seconds.toFixed(0)} s`);
   };
   const turn = async (i) => {
     const done = next(`end of turn ${i}`, (e) => e.type === 'inference:completed');
@@ -264,21 +292,17 @@ async function measure(work) {
   leg('settle');
   await sleep(n('idle') * 1000);
   leg('idle');
-  stopping = true;
-  const stopAt = Date.now();
-  send({ type: 'shutdown' });
-  while (!ended && Date.now() - stopAt < 60_000) await sleep(20);
-  if (!ended) host.kill('SIGKILL');
+  const stopMs = await stop();
   files.stop();
   model.server.close();
-  return { startMs, stopMs: Date.now() - stopAt, legs };
+  return { firstStartMs: first.startMs, startMs, stopMs, legs };
 }
 
-function report({ startMs, stopMs, legs }) {
+function report({ firstStartMs, startMs, stopMs, legs }) {
   const by = Object.fromEntries(legs.map((l) => [l.name, l]));
   const { open, idle } = by, paced = by['paced turns'], fast = by['fast turns'];
   const per = (total, count) => (count ? total / count : 0);
-  console.log(`start ${(startMs / 1000).toFixed(1)} s, stop ${(stopMs / 1000).toFixed(1)} s`);
+  console.log(`first start ${(firstStartMs / 1000).toFixed(1)} s, start ${(startMs / 1000).toFixed(1)} s, stop ${(stopMs / 1000).toFixed(1)} s`);
   console.log('leg          seconds   RSS MB  peak MB    CPU %  written MB  to disk MB  model calls');
   for (const l of legs) console.log([l.name.padEnd(11), ...[l.seconds, l.rssMb, l.peakMb, l.cpuPercent, l.writtenMb, l.diskMb].map((v, i) => v.toFixed(1).padStart([8, 8, 8, 8, 11, 11][i])), String(l.modelCalls).padStart(12)].join(' '));
   for (const l of legs) console.log(`  ${l.name} wrote (MB): ${Object.entries(l.files).map(([file, size]) => `${file} ${size.toFixed(1)}`).join(', ') || 'nothing'}`);
