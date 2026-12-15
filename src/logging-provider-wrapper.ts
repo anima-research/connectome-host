@@ -131,7 +131,13 @@ export class LoggingProviderAdapter implements ProviderAdapter {
         requestSummary: summarizeRequest(request),
         rawRequest: request,
         ...('response' in outcome
-          ? { response: summarizeResponse(outcome.response, this.usageCacheConvention), rawResponse: outcome.response.raw ? { ...outcome.response.raw, instructions: undefined, tools: undefined } : null }
+          ? {
+              response: summarizeResponse(outcome.response, this.usageCacheConvention),
+              // The Responses API repeats the request's instructions and tools in every reply.
+              rawResponse: outcome.response.raw
+                ? { ...outcome.response.raw, instructions: undefined, tools: undefined }
+                : null,
+            }
           : {}),
         ...(failed ? describeError(outcome.error) : {}),
       };
