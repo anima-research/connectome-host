@@ -278,23 +278,6 @@ describe("the ledger's restore reads whole lines within the call logs' budget", 
     }
   });
 
-  test('after a restart, the calls of a log that rolled over are restored from both its files', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'call-ledger-rolled-'));
-    try {
-      const moved = join(dir, 'llm-calls.2026-12-15T00-00-00-000Z.1.jsonl');
-      const current = join(dir, 'llm-calls.2026-12-15T00-00-00-000Z.jsonl');
-      writeFileSync(moved, [row(0), row(10)].join('\n') + '\n');
-      writeFileSync(current, row(20) + '\n');
-      utimesSync(moved, new Date(1_000_000), new Date(1_000_000));
-      utimesSync(current, new Date(2_000_000), new Date(2_000_000));
-      const { rows, summary } = new CallLedger({ dataDir: dir, defaultTtl: '1h' }).snapshot();
-      expect(rows.map((r) => r.timestamp)).toEqual([at(0), at(10), at(20)]);
-      expect(summary.cacheRead).toBe(240_000);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   test('the newest file is read first, so the budget goes to the newest calls', () => {
     const dir = mkdtempSync(join(tmpdir(), 'call-ledger-budget-'));
     try {

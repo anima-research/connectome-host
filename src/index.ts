@@ -1070,7 +1070,7 @@ async function main() {
     },
   });
 
-  // One JSONL call log per process, moved aside when it is full (logging-record.ts).
+  // One JSONL call log per process lifetime.
   const llmLogPath = join(
     config.dataDir,
     `llm-calls.${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`,

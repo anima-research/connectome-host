@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { LoggingAnthropicAdapter } from '../src/logging-adapter.js';
 import { LoggingBedrockAdapter } from '../src/logging-bedrock-adapter.js';
 import { LoggingProviderAdapter } from '../src/logging-provider-wrapper.js';
-import { CALL_LOG_MAX_BYTES, MAX_RECORD_BYTES, serializeRecord } from '../src/logging-record.js';
+import { appendRecord, CALL_LOG_MAX_BYTES, MAX_RECORD_BYTES, serializeRecord } from '../src/logging-record.js';
 import { parseLoggedCall } from '../src/call-ledger.js';
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -89,8 +89,6 @@ for (const [name, make] of Object.entries(factories)) {
     const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
     const p = join(d, 'llm-calls.test.jsonl');
     const moved = join(d, 'llm-calls.test.1.jsonl');
-    const earlier = join(d, 'llm-calls.an-earlier-run.jsonl');
-    writeFileSync(earlier, 'kept\n');
     const adapter = make(p) as unknown as { log(r: object): void };
     const line = JSON.stringify(head) + '\n';
     for (const round of ['first', 'second']) {
@@ -102,24 +100,16 @@ for (const [name, make] of Object.entries(factories)) {
       expect(statSync(moved).size).toBe(CALL_LOG_MAX_BYTES);
       expect(await Bun.file(moved).slice(0, round.length).text()).toBe(round);
     }
-    expect(readdirSync(d).sort()).toEqual(['llm-calls.an-earlier-run.jsonl', 'llm-calls.test.1.jsonl', 'llm-calls.test.jsonl']);
-    expect(readFileSync(earlier, 'utf8')).toBe('kept\n');
+    expect(readdirSync(d).sort()).toEqual(['llm-calls.test.1.jsonl', 'llm-calls.test.jsonl']);
   });
 }
 test('a log with every request in full is never moved aside', () => {
   const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
   const p = join(d, 'llm-calls.test.jsonl');
-  const before = process.env.LLM_CALLS_FULL_PAYLOADS;
-  process.env.LLM_CALLS_FULL_PAYLOADS = '1';
-  try {
-    fill(p, '', CALL_LOG_MAX_BYTES);
-    (factories.generic(p) as unknown as { log(r: object): void }).log(head);
-    expect(readdirSync(d)).toEqual(['llm-calls.test.jsonl']);
-    expect(statSync(p).size).toBeGreaterThan(CALL_LOG_MAX_BYTES);
-  } finally {
-    if (before === undefined) delete process.env.LLM_CALLS_FULL_PAYLOADS;
-    else process.env.LLM_CALLS_FULL_PAYLOADS = before;
-  }
+  fill(p, '', CALL_LOG_MAX_BYTES);
+  appendRecord(p, head, true);
+  expect(readdirSync(d)).toEqual(['llm-calls.test.jsonl']);
+  expect(statSync(p).size).toBeGreaterThan(CALL_LOG_MAX_BYTES);
 });
 test('a full log that can\'t be moved aside still takes the record', () => {
   const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);

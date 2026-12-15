@@ -648,7 +648,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
 
   private log(record: Record<string, unknown>): LogOutcome {
     try {
-      const { kept, truncated } = appendRecord(this.logPath, record);
+      const { kept, truncated } = appendRecord(this.logPath, record, this.fullPayloads);
       return truncated === undefined ? { written: true, kept } : { written: true, kept, truncated };
     } catch (err) {
       const message = guarded(() => (err instanceof Error ? err.message : String(err)));

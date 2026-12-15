@@ -23,13 +23,10 @@ export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 /** A call log that a record would take past this moves aside first. */
 export const CALL_LOG_MAX_BYTES = 256 * 1024 * 1024;
 
-/** A log with every request in full is a capture, kept whole: it never moves. */
-const capturing = (): boolean => /^(1|true)$/i.test(process.env.LLM_CALLS_FULL_PAYLOADS?.trim() ?? '');
-
 /** Where a full call log moves, over the one before. The name still matches
  *  `llm-calls.*.jsonl`, so whatever reads the logs by that name reads it. */
 export function rolledCallLog(path: string): string {
-  return path.replace(/(\.jsonl)?$/, '.1.jsonl');
+  return path.replace(/\.jsonl$/, '.1.jsonl');
 }
 
 const HEAD_AND_ERROR = ['type', 'provider', 'kind', 'timestamp', 'durationMs', 'keepalive', 'error', 'errorType',
@@ -142,12 +139,15 @@ export function serializeRecordOutcome(record: Record<string, unknown>): Seriali
   return { line: last.line + '\n', kept: 'head-only', truncated: last.truncated };
 }
 
-/** Append one record to the call log, moving a full log aside first. A log
- *  that can't be moved is appended to, so no record is lost to it. */
-export function appendRecord(path: string, record: Record<string, unknown>): SerializedRecord {
+/** Append one record to the call log, moving a full log aside first. A
+ *  `capture`, with every request in full, never moves. A log that can't be
+ *  moved is appended to, so no record is lost to it. */
+export function appendRecord(path: string, record: Record<string, unknown>, capture = false): SerializedRecord {
   const serialized = serializeRecordOutcome(record);
   try {
-    if (!capturing() && statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) renameSync(path, rolledCallLog(path));
+    if (!capture && statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) {
+      renameSync(path, rolledCallLog(path));
+    }
   } catch { }
   appendFileSync(path, serialized.line);
   return serialized;
