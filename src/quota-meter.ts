@@ -48,8 +48,6 @@ export class QuotaMeter {
   private snapshot: QuotaSnapshot | null = null;
   private inFlight: Promise<QuotaSnapshot | null> | null = null;
   private lastAttemptAt = 0;
-  /** Bumped by forgetReadings: a read begun before it lands nowhere. */
-  private generation = 0;
   private consecutiveErrors = 0;
   private watchers = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -88,15 +86,12 @@ export class QuotaMeter {
       return Promise.resolve(this.snapshot);
     }
     this.lastAttemptAt = this.now();
-    const generation = this.generation;
-    const flight: Promise<QuotaSnapshot | null> = this.source.fetchWindows()
+    this.inFlight = this.source.fetchWindows()
       .then((windows) => {
-        if (generation !== this.generation) return;
         this.consecutiveErrors = 0;
         this.snapshot = { provider: this.source.provider, windows, fetchedAt: this.now() };
       })
       .catch((err: unknown) => {
-        if (generation !== this.generation) return;
         this.consecutiveErrors++;
         const error = err instanceof Error ? err.message : String(err);
         this.snapshot = this.snapshot
@@ -104,7 +99,6 @@ export class QuotaMeter {
           : { provider: this.source.provider, windows: [], fetchedAt: 0, error };
       })
       .then(() => {
-        if (generation !== this.generation) return this.snapshot;
         this.inFlight = null;
         const snapshot = this.snapshot!;
         for (const listener of this.listeners) {
@@ -113,18 +107,16 @@ export class QuotaMeter {
         this.schedule();
         return snapshot;
       });
-    this.inFlight = flight;
-    return flight;
+    return this.inFlight;
   }
 
-  /** The source's credential was replaced: drop the old readings and backoff,
-   *  and discard any read still under way when it lands. */
-  forgetReadings(): void {
-    this.generation++;
-    this.inFlight = null;
+  /** For a replaced credential: drops the old one's readings and backoff, and reads at once. */
+  async restart(): Promise<void> {
+    await this.inFlight;
     this.snapshot = null;
     this.lastAttemptAt = 0;
     this.consecutiveErrors = 0;
+    await this.refresh();
   }
 
   watch(): () => void {

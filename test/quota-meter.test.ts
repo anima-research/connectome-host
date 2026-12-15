@@ -291,28 +291,16 @@ describe('review follow-ups', () => {
   });
 });
 
-describe('QuotaMeter.forgetReadings', () => {
-  test('drops the snapshot and backoff, and a read begun before it lands nowhere', async () => {
-    let release!: (w: Array<{ key: string; label: string; utilization: number }>) => void;
-    let calls = 0;
-    const meter = new QuotaMeter({
-      provider: 'anthropic',
-      fetchWindows: () => {
-        calls++;
-        return calls === 1
-          ? new Promise((resolve) => { release = resolve; })
-          : Promise.resolve([{ key: 'seven_day', label: 'weekly', utilization: 5 }]);
-      },
-    }, { now: () => 0, minRefreshIntervalMs: 60_000 });
-    const old = meter.refresh();
-    meter.forgetReadings();
-    expect(meter.getSnapshot()).toBeNull();
-    const fresh = await meter.refresh();
-    expect(calls).toBe(2);
-    expect(fresh?.windows[0]?.utilization).toBe(5);
-    release([{ key: 'seven_day', label: 'weekly', utilization: 100 }]);
-    await old;
-    expect(meter.getSnapshot()?.windows[0]?.utilization).toBe(5);
+describe('QuotaMeter.restart', () => {
+  test('reads again inside the refresh floor, and a read under way when it is called does not survive', async () => {
+    let land!: (windows: QuotaWindow[]) => void;
+    const reads = [new Promise<QuotaWindow[]>((resolve) => { land = resolve; }), Promise.resolve([{ key: 'seven_day', label: 'weekly', utilization: 5 }])];
+    const meter = new QuotaMeter({ provider: 'anthropic', fetchWindows: () => reads.shift()! }, { now: () => 1, minRefreshIntervalMs: 60_000 });
+    void meter.refresh();
+    const restarted = meter.restart();
+    land([{ key: 'seven_day', label: 'weekly', utilization: 100 }]);
+    await restarted;
+    expect(meter.getSnapshot()?.windows.map((w) => w.utilization)).toEqual([5]);
     meter.dispose();
   });
 });

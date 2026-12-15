@@ -282,6 +282,7 @@ export class CredentialMonitor {
     }
     if (snapshot.error && snapshot.fetchedAt === 0) {
       this.meterErrors++;
+      this.meterVerdict = null;
       if (this.meterErrors >= this.unreadableAfter) {
         this.meterVerdict = {
           kind: 'quota-unreadable',
@@ -291,8 +292,8 @@ export class CredentialMonitor {
           rotatable: this.source.canRefresh(),
           actions: [{ id: 'recheck', label: 'Re-read quota' }],
         };
-        this.applyMeterVerdict();
       }
+      this.applyMeterVerdict();
       return;
     }
     if (!snapshot.error) {
@@ -410,14 +411,7 @@ export class CredentialMonitor {
           if (!token) return done(false, 'set-token needs a non-empty token');
           const replaced = this.bearer() !== token;
           await this.source.setToken(token);
-          if (replaced && this.meter) {
-            // The old token's quota readings, a spent window above all, aren't this one's.
-            this.meter.forgetReadings();
-            this.meterVerdict = null;
-            this.meterErrors = 0;
-            this.applyMeterVerdict();
-            await this.meter.refresh();
-          }
+          if (replaced) await this.meter?.restart();
           return done(...(await this.settle('token replaced', id)));
         }
         case 'recheck': {
