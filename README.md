@@ -914,7 +914,8 @@ unknown-key warning, like those at the other levels.
 - **Activity** (`modules.activity`) typing indicators and a **TTS relay**
   (`modules.ttsRelay`) for voice clients
 - **Extensions** (top-level `extensions`) — local modules that register
-  custom context strategies or framework modules
+  custom context strategies, framework modules, or Web UI routes and page
+  scripts for the operator
 
 **Looking after it**
 

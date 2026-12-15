@@ -36,6 +36,7 @@
  * extension may also register a companion module.
  */
 
+import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ContextStrategy, Module } from '@animalabs/agent-framework';
@@ -75,8 +76,9 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
-  /** Serve `handler` at `/ext/<path>` on the Web UI, to the operator only;
-   *  a write must also come from an allowed origin. */
+  /** Serve `handler` at `/ext/<path>` on the Web UI, to the operator only. A
+   *  write must come from the Web UI's own origin; another site can cause a
+   *  GET, so a GET must change nothing. */
   registerWebRoute(path: string, handler: WebRouteHandler): void;
   /** Load a JavaScript module file, by absolute path, in the operator's Web UI page. */
   registerWebScript(file: string): void;
@@ -95,11 +97,11 @@ export interface RegisteredModule {
 export interface ExtensionRegistry {
   strategies: Map<string, StrategyFactory>;
   modules: RegisteredModule[];
+  /** By path under `/ext/`; the page loads each one under `scripts/`. */
   webRoutes: Map<string, WebRouteHandler>;
-  webScripts: string[];
 }
 
-const WEB_ROUTE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+const WEB_ROUTE_PATH = /^(?!scripts\/)[\w-][\w.-]*(\/[\w-][\w.-]*)*$/;
 
 export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'frontdesk'] as const;
 
@@ -108,7 +110,7 @@ export function isBuiltinStrategyType(type: string): boolean {
 }
 
 export function emptyExtensionRegistry(): ExtensionRegistry {
-  return { strategies: new Map(), modules: [], webRoutes: new Map(), webScripts: [] };
+  return { strategies: new Map(), modules: [], webRoutes: new Map() };
 }
 
 export async function loadExtensions(recipe: Recipe): Promise<ExtensionRegistry> {
@@ -179,22 +181,20 @@ async function loadOneExtension(
       registry.modules.push({ extensionName: name, factory, config });
     },
     registerWebRoute(path, handler) {
-      if (typeof path !== 'string' || !WEB_ROUTE_PATH.test(path) || path.split('/').some((s) => s === '.' || s === '..') || path.startsWith('scripts/') || path === 'scripts') {
-        throw new Error(`extension "${name}": registerWebRoute path ${JSON.stringify(path)} must be segments of letters, digits, ".", "_" and "-", not under "scripts"`);
+      if (!WEB_ROUTE_PATH.test(path)) {
+        throw new Error(`extension "${name}": registerWebRoute path ${JSON.stringify(path)} must be segments of letters, digits, "_", "-" and "." that don't start with ".", outside "scripts/"`);
       }
       if (registry.webRoutes.has(path)) {
-        throw new Error(`extension "${name}": web route "${path}" is already registered by another extension`);
-      }
-      if (typeof handler !== 'function') {
-        throw new Error(`extension "${name}": registerWebRoute("${path}") requires a handler function`);
+        throw new Error(`extension "${name}": web route "${path}" is already registered`);
       }
       registry.webRoutes.set(path, handler);
     },
     registerWebScript(file) {
-      if (typeof file !== 'string' || !isAbsolute(file) || !file.endsWith('.js')) {
-        throw new Error(`extension "${name}": registerWebScript requires an absolute path to a .js file`);
+      if (!isAbsolute(file)) {
+        throw new Error(`extension "${name}": registerWebScript requires an absolute path`);
       }
-      registry.webScripts.push(file);
+      registry.webRoutes.set(`scripts/${registry.webRoutes.size}.js`, async () =>
+        new Response(await readFile(file), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' } }));
     },
   };
 

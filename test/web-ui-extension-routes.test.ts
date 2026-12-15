@@ -1,78 +1,83 @@
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ModuleContext } from '@animalabs/agent-framework';
 import { WebUiModule, __getSharedServerPortForTests, stopWebUiServer } from '../src/modules/web-ui-module.js';
-import type { WebRouteHandler } from '../src/extensions.js';
+import { saveObserversFile } from '../src/modules/web-ui-observers.js';
+import { loadExtensions } from '../src/extensions.js';
+import { validateRecipe } from '../src/recipe.js';
+import { makeKeypair } from './web-ui-observed-host.js';
 
-const USER = 'admin';
-const PASS = 'open-sesame';
-const auth = { authorization: `Basic ${Buffer.from(`${USER}:${PASS}`).toString('base64')}` };
-let tmp: string;
-let port: number;
+const auth = { authorization: `Basic ${Buffer.from('admin:open-sesame').toString('base64')}` };
+let dir: string;
+let origin: string;
 let module: WebUiModule;
-const seen: string[] = [];
 
-beforeAll(async () => {
-  tmp = mkdtempSync(join(tmpdir(), 'webui-ext-'));
-  const staticRoot = join(tmp, 'web-bundle');
-  mkdirSync(staticRoot, { recursive: true });
-  writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><title>t</title><body><div id="app"></div></body>');
-  const script = join(tmp, 'mic.js');
-  writeFileSync(script, 'export const mic = 1;');
-  const routes = new Map<string, WebRouteHandler>([
-    ['voice/transcribe', async (req) => { seen.push(`${req.method} ${await req.text()}`); return Response.json({ text: 'hello' }); }],
-    ['broken', () => { throw new Error('boom'); }],
-  ]);
+/** What createFramework does on a start and on each session switch: load the extensions, then start the Web UI's module. */
+async function open(session: string): Promise<void> {
+  process.env.EXT_TEST_SESSION = session;
+  const { webRoutes } = await loadExtensions(validateRecipe({
+    name: 'r', agent: { systemPrompt: 'sys' }, extensions: { mic: { kind: 'module', path: join(dir, 'mic-extension.mjs') } },
+  }));
   module = new WebUiModule({
-    port: 0, host: '127.0.0.1', basicAuth: { username: USER, password: PASS }, staticDir: staticRoot,
-    extensionRoutes: routes, extensionScripts: [script],
+    port: 0, host: '127.0.0.1', basicAuth: { username: 'admin', password: 'open-sesame' }, staticDir: dir,
+    observersPath: join(dir, 'observers.json'), extensionRoutes: webRoutes,
   });
   await module.start({} as ModuleContext);
-  port = __getSharedServerPortForTests()!;
+}
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'webui-ext-'));
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><title>t</title><body><div id="app"></div></body>');
+  writeFileSync(join(dir, 'mic.js'), 'export const mic = 1;');
+  writeFileSync(join(dir, 'mic-extension.mjs'), `export function register(api) {
+    const session = process.env.EXT_TEST_SESSION;
+    api.registerWebRoute('voice/transcribe', async (req) => new Response(session + ' ' + req.method + ' ' + await req.text()));
+    api.registerWebRoute('broken', () => { throw new Error('boom'); });
+    api.registerWebScript(${JSON.stringify(join(dir, 'mic.js'))});
+  }`);
+  saveObserversFile(join(dir, 'observers.json'), { observers: [{ key: makeKeypair().id, label: 'phone', scopes: ['health'] }] });
+  await open('first');
+  origin = `http://127.0.0.1:${__getSharedServerPortForTests()}`;
 });
 
 afterAll(async () => {
+  delete process.env.EXT_TEST_SESSION;
   await module.stop();
   await stopWebUiServer();
-  rmSync(tmp, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
 });
 
-const at = (path: string, init: RequestInit = {}) => fetch(`http://127.0.0.1:${port}${path}`, init);
+const at = async (path: string, init: RequestInit = {}) => {
+  const res = await fetch(origin + path, init);
+  return { status: res.status, type: res.headers.get('content-type'), text: await res.text() };
+};
+const post = (headers: Record<string, string>) => at('/ext/voice/transcribe', { method: 'POST', headers, body: 'audio' });
 
-describe('extension web routes', () => {
-  test('a route answers the operator, any method, and a write needs the page\'s own origin', async () => {
-    const own = { ...auth, origin: `http://127.0.0.1:${port}` };
-    const posted = await at('/ext/voice/transcribe', { method: 'POST', headers: own, body: 'audio' });
-    expect(posted.status).toBe(200);
-    expect(await posted.json()).toEqual({ text: 'hello' });
-    expect(seen).toEqual(['POST audio']);
-    expect((await at('/ext/voice/transcribe', { method: 'POST', headers: auth, body: 'x' })).status).toBe(403);
-    expect((await at('/ext/voice/transcribe', { method: 'POST', headers: { ...auth, origin: 'http://evil.example.com' }, body: 'x' })).status).toBe(403);
-    expect(seen).toHaveLength(1);
-  });
+test("a route is the operator's alone, and a write needs the page's own origin", async () => {
+  expect(await post({ ...auth, origin })).toMatchObject({ status: 200, text: 'first POST audio' });
+  expect((await post({ origin })).status).toBe(401);
+  expect((await at('/ext/scripts/2.js')).status).toBe(401);
+  expect((await post(auth)).status).toBe(403);
+  expect((await post({ ...auth, origin: 'http://evil.example.com' })).status).toBe(403);
+});
 
-  test('without the operator\'s credentials nothing is served', async () => {
-    expect((await at('/ext/voice/transcribe', { method: 'POST', headers: { origin: `http://127.0.0.1:${port}` }, body: 'x' })).status).toBe(401);
-    expect((await at('/ext/scripts/0.js')).status).toBe(401);
-  });
+test('an unknown route is a 404, and a handler that throws is a 500', async () => {
+  expect((await at('/ext/nothing', { headers: auth })).status).toBe(404);
+  expect(await at('/ext/broken', { headers: auth })).toMatchObject({ status: 500, text: '{"error":"the extension route failed"}' });
+});
 
-  test('an unknown route is a JSON 404, and a handler that throws is a 500', async () => {
-    const unknown = await at('/ext/nothing', { headers: auth });
-    expect(unknown.status).toBe(404);
-    expect(((await unknown.json()) as { error: string }).error).toContain('/ext/nothing');
-    expect((await at('/ext/broken', { headers: auth })).status).toBe(500);
-  });
+test("the operator's page loads each script after the app; an observer's page has none", async () => {
+  for (const path of ['/', '/some/route']) {
+    expect((await at(path, { headers: auth })).text).toEndWith('<div id="app"></div><script type="module" src="/ext/scripts/2.js"></script></body>');
+    expect(await at(path)).toMatchObject({ status: 200, text: expect.not.stringContaining('<script') });
+  }
+  expect(await at('/ext/scripts/2.js', { headers: auth })).toEqual({ status: 200, type: 'text/javascript; charset=utf-8', text: 'export const mic = 1;' });
+});
 
-  test('the page loads each extension script after the app, and the script is served', async () => {
-    const page = await (await at('/', { headers: auth })).text();
-    expect(page).toContain('<div id="app"></div><script type="module" src="/ext/scripts/0.js"></script></body>');
-    const fallback = await (await at('/some/route', { headers: auth })).text();
-    expect(fallback).toContain('src="/ext/scripts/0.js"');
-    const script = await at('/ext/scripts/0.js', { headers: auth });
-    expect(script.headers.get('content-type')).toContain('javascript');
-    expect(await script.text()).toBe('export const mic = 1;');
-    expect((await at('/ext/scripts/1.js', { headers: auth })).status).toBe(404);
-  });
+test('after a session switch the routes are those of the extensions loaded for it', async () => {
+  await module.stop();
+  await open('second');
+  expect((await post({ ...auth, origin })).text).toBe('second POST audio');
 });
