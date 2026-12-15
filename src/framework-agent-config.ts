@@ -244,6 +244,7 @@ export function subagentModuleConfig(
   const subagentConfig = typeof recipe.modules?.subagents === 'object' ? recipe.modules.subagents : {};
   return {
     parentAgentName: agentName,
+    agent: recipe.agent,
     ...recipeCacheSettings(recipe),
     provider: resolveProvider(recipe),
     formatter: recipe.agent.formatter,
