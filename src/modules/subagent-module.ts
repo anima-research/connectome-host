@@ -3096,8 +3096,8 @@ export class SubagentModule implements Module {
 
   /**
    * Resume each run this start marked 'host-restart', parents first. A run
-   * already resumed RESUME_AFTER_RESTART_MAX_INCARNATION times is left for
-   * its launcher, so one that keeps ending in restarts doesn't loop.
+   * at RESUME_AFTER_RESTART_MAX_INCARNATION (a launch is 1) is left for its
+   * launcher, so one that keeps ending in restarts doesn't loop.
    */
   private async resumeCutByRestart(): Promise<void> {
     const fw = this.framework;
