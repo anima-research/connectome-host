@@ -293,7 +293,7 @@ export const NAMES_NOTHING = 'it names no command to run and no url to dial';
  * overlay entry without them, and the startup warnings name each one an
  * entry sets, with where the operator grants it.
  */
-export const OPERATOR_ONLY_OVERLAY_FIELDS = ['enabledCapabilities', 'toolLifecycle', 'inheritEnv', 'allowHostCommands'] as const;
+export const OPERATOR_ONLY_OVERLAY_FIELDS = ['enabledCapabilities', 'toolLifecycle', 'inheritEnv', 'allowHostCommands', 'tokenCommand'] as const;
 type OperatorOnlyField = (typeof OPERATOR_ONLY_OVERLAY_FIELDS)[number];
 
 const OPERATOR_FIELD_HOME: Record<OperatorOnlyField, string> = {
@@ -301,6 +301,7 @@ const OPERATOR_FIELD_HOME: Record<OperatorOnlyField, string> = {
   toolLifecycle: 'mcpl-servers.json for a server the recipe names, or the recipe',
   inheritEnv: 'mcpl-servers.json for a server the recipe names, or the recipe',
   allowHostCommands: "a server the recipe defines itself, with its own command or url and an id mcpl-servers.json doesn't define",
+  tokenCommand: 'the recipe',
 };
 
 /** agent-framework drops every advertised capability a disabledCapabilities
@@ -620,7 +621,8 @@ function grantsThrough(field: GrantField, value: unknown): boolean {
   const isPolicy = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
   switch (field) {
     case 'allowHostCommands': return value === true;
-    case 'enabledCapabilities': return Array.isArray(value);
+    case 'enabledCapabilities':
+    case 'tokenCommand': return Array.isArray(value);
     case 'toolLifecycle': {
       if (!isPolicy(value)) return false;
       const block = value as Record<string, unknown>;
@@ -645,6 +647,7 @@ const LACKED_GRANT: Record<GrantField, string> = {
   enabledCapabilities: 'enabled capabilities (enabledCapabilities)',
   toolLifecycle: 'tool lifecycle (toolLifecycle)',
   allowHostCommands: 'host commands (allowHostCommands)',
+  tokenCommand: 'token command (tokenCommand)',
 };
 
 const namesHostVariable = (text: unknown): boolean => typeof text === 'string' && namesEnvReference(text);

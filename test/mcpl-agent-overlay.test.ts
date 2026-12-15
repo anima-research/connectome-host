@@ -222,11 +222,11 @@ describe('resolveOverlayEntry', () => {
 
   test("every operator-only field is dropped, allowHostCommands among them: the agent's file narrows, never widens", () => {
     const r = resolveOverlayEntry('e', {
-      command: 'node', allowHostCommands: true, inheritEnv: true,
+      command: 'node', allowHostCommands: true, inheritEnv: true, tokenCommand: ['mint'],
       enabledCapabilities: ['contextHooks.beforeInference.inject.system'], toolLifecycle: { observe: ['*'] },
     } as never);
     expect(r).not.toBeNull();
-    for (const k of ['allowHostCommands', 'inheritEnv', 'enabledCapabilities', 'toolLifecycle']) {
+    for (const k of OPERATOR_ONLY_OVERLAY_FIELDS) {
       expect({ k, kept: k in (r as object) }).toEqual({ k, kept: false });
     }
   });
@@ -804,7 +804,7 @@ describe('what an overlay replacement lacks of the operator definition', () => {
 
   test("each operator-only field's named home passes it to the boot's servers, and only that home", () => {
     const grant: Record<string, unknown> = {
-      inheritEnv: true, toolLifecycle: { observe: {} }, enabledCapabilities: ['contextHooks'], allowHostCommands: true,
+      inheritEnv: true, toolLifecycle: { observe: {} }, enabledCapabilities: ['contextHooks'], allowHostCommands: true, tokenCommand: ['mint'],
     };
     const routes: Record<string, Record<string, boolean>> = {};
     for (const k of OPERATOR_ONLY_OVERLAY_FIELDS) {
@@ -829,6 +829,7 @@ describe('what an overlay replacement lacks of the operator definition', () => {
         const narrow = k === 'enabledCapabilities' ? '; to narrow what the server may advertise, list what to deny in its disabledCapabilities' : '';
         expect({ k, line }).toEqual({ k, line: expect.stringMatching(routes[k]!.fileNamed
           ? /: set it in mcpl-servers\.json for a server the recipe names, or the recipe$/
+          : routes[k]!.override ? /: set it in the recipe$/
           : new RegExp(`: set it in a server the recipe defines itself, with its own command or url and an id mcpl-servers\\.json doesn't define${narrow}$`)) });
       });
     }
@@ -836,6 +837,7 @@ describe('what an overlay replacement lacks of the operator definition', () => {
     const recipeOwnOnly = { fileNamed: false, fileUnnamed: false, override: false, ownNewId: true, ownNewIdUrl: true, ownFileId: false };
     expect(routes).toEqual({
       enabledCapabilities: recipeOwnOnly, toolLifecycle: passOn, inheritEnv: passOn, allowHostCommands: recipeOwnOnly,
+      tokenCommand: { ...passOn, fileNamed: false },
     });
   });
 

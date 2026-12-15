@@ -210,8 +210,8 @@ the server, unless its entry (in the recipe or `mcpl-servers.json`) sets
 `inheritEnv: true`, which passes the host's whole environment, `.env` and
 every secret in it included, so prefer mapping the variables a server needs.
 An agent's own overlay can't set `inheritEnv`, `allowHostCommands`,
-`enabledCapabilities` or `toolLifecycle`: the boot leaves them out and
-the startup warnings say so, with where the operator sets each. Only a
+`enabledCapabilities`, `toolLifecycle` or `tokenCommand`: the boot leaves
+them out and the startup warnings say so, with where the operator sets each. Only a
 server the recipe defines itself, under an id `mcpl-servers.json` doesn't
 define, carries `allowHostCommands` or `enabledCapabilities`.
 
