@@ -241,24 +241,24 @@ are in that option's doc in agent-framework's types, which its package ships
 an install). A value that isn't a finite number of at least 1000,
 agent-framework's own minimum, stops the load, naming it.
 
-`externalContent`, at the recipe's top level, is agent-framework's
-`FrameworkConfig.externalContent` (see "External content marking" in its
-README), with its two exemption functions given as lists (`exemptTags`,
-`flood.exemptAuthors`) and `hostLinePattern` as a string.
+`externalContent`, at the recipe's top level, marks what the named servers
+bring in as outside content (see "External content marking" in
+agent-framework's README). An installed agent-framework without it stops the
+start, and a name that isn't one of the host's servers is warned about.
 
 ```json
 "externalContent": {
   "sources": ["discord", "mail"],
-  "labels": { "discord": "chat" },
-  "signed": ["mail"],
+  "toolServers": ["discord", "browser"],
   "hostLinePattern": "\\[host\\b|operator:",
-  "exemptTags": ["operator"],
-  "cap": {},
-  "flood": { "exemptAuthors": ["lead"] },
-  "capToolResults": ["web"],
-  "toolServers": ["discord", "browser", "web"]
+  "exemptTags": { "discord": ["operator"] }
 }
 ```
+
+`hostLinePattern` matches in any case. `exemptTags` gives, for each server, the
+tags whose messages pass unmarked. Only MCPL and MCP servers are covered: a
+host module isn't one, so a page that `fetch--fetch` returns is not marked.
+Each fleet child follows its own recipe's block.
 
 ### Prose routing
 

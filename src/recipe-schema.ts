@@ -2629,26 +2629,15 @@ const dendrite = z.strictObject({
   collapseDerivationNoticesAfter: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
 }, takes('an object'));
 
-/** agent-framework's externalContent with its functions as lists and its RegExp as a string (externalContentOption). */
 export type RecipeExternalContent = z.output<typeof externalContent>;
-const serverIds = (what: string) => listOf(nonEmptyText(), `a list of ${what}`);
-const regexSource = () => textWhere('a regular expression', (s) => { try { new RegExp(s); return s !== ''; } catch { return false; } });
-const wholeAbove0 = () => numberWhere('a whole number above 0', (v) => Number.isSafeInteger(v) && v > 0);
+const serverIds = () => listOf(nonEmptyText(), 'a list of server ids');
 const externalContent = z.strictObject({
-  sources: serverIds('server ids'),
-  labels: mapOf(nonEmptyText(), 'an object of server id → label').optional(),
-  signed: serverIds('server ids').optional(),
-  hostLinePattern: regexSource().optional(),
-  exemptTags: serverIds('tags').optional(),
-  cap: z.strictObject({ maxChars: wholeAbove0().optional(), previewChars: wholeAbove0().optional() }, takes('an object')).optional(),
-  flood: z.strictObject({
-    windowMs: timerMs(1).optional(),
-    maxMessages: wholeAbove0().optional(),
-    maxChars: wholeAbove0().optional(),
-    exemptAuthors: serverIds('author ids').optional(),
-  }, takes('an object')).optional(),
-  capToolResults: serverIds('server ids').optional(),
-  toolServers: serverIds('server ids').optional(),
+  sources: serverIds(),
+  toolServers: serverIds().optional(),
+  hostLinePattern: textWhere('a regular expression, without slashes or flags', (s) => {
+    try { new RegExp(s); return s !== '' && !/^\/.*\/[a-z]*$/.test(s); } catch { return false; }
+  }).optional(),
+  exemptTags: mapOf(listOf(nonEmptyText(), 'a list of tags'), 'an object of server id → tags').optional(),
 }, takes('an object'));
 
 const TOOL_CLASS_LIST = `a non-empty list of: ${TOOL_CLASSES.join(', ')}`;

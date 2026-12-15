@@ -1,71 +1,48 @@
 import { describe, test, expect } from 'bun:test';
 import { validateRecipe } from '../src/recipe.js';
 import { externalContentOption } from '../src/external-content-option.js';
+import { serverBoundModuleWarnings } from '../src/framework-agent-config.js';
 
-const baseRecipe = (extra: Record<string, unknown> = {}) => ({ name: 'Test', agent: { name: 'a', systemPrompt: 'test' }, ...extra });
-
+const recipe = (externalContent?: unknown) => validateRecipe({ name: 'Test', agent: { name: 'a', systemPrompt: 'test' }, externalContent });
 const FULL = {
   sources: ['discord', 'mail'],
-  labels: { discord: 'chat' },
-  signed: ['mail'],
+  toolServers: ['discord', 'browser'],
   hostLinePattern: '\\[host\\b|operator:',
-  exemptTags: ['operator'],
-  cap: { maxChars: 8000 },
-  flood: { maxMessages: 30, exemptAuthors: ['lead'] },
-  capToolResults: ['web'],
-  toolServers: ['browser', 'web'],
+  exemptTags: { discord: ['operator'] },
 };
 
-describe('validateRecipe: externalContent', () => {
-  test('absent is accepted and maps to nothing', () => {
-    const recipe = validateRecipe(baseRecipe());
-    expect(recipe.externalContent).toBeUndefined();
-    expect(externalContentOption(recipe)).toEqual({});
-  });
-
-  test('a full block is accepted as written', () => {
-    expect(validateRecipe(baseRecipe({ externalContent: FULL })).externalContent).toEqual(FULL);
-  });
-
+describe('recipe externalContent', () => {
   test.each([
     ['a missing sources', {}],
     ['an unknown key', { sources: [], exempt: 'x' }],
     ['a pattern that is no regular expression', { sources: [], hostLinePattern: '(' }],
-    ['a cap that is no whole number above 0', { sources: [], cap: { maxChars: 0 } }],
-    ['an unknown flood key', { sources: [], flood: { exempt: ['lead'] } }],
+    ['a pattern written as a literal', { sources: [], hostLinePattern: '/operator:/i' }],
     ['a toolServers that is no list', { sources: [], toolServers: 'browser' }],
+    ['exemptTags for no server', { sources: [], exemptTags: ['operator'] }],
   ])('%s stops the load', (_what, block) => {
-    expect(() => validateRecipe(baseRecipe({ externalContent: block }))).toThrow(/externalContent/);
+    expect(() => recipe(block)).toThrow(/externalContent/);
+  });
+
+  test('an agent-framework without the option stops the start, unless the recipe leaves it out', () => {
+    expect(() => externalContentOption(recipe(FULL), {})).toThrow(/predates it/);
+    expect(externalContentOption(recipe(), {})).toEqual({});
+  });
+
+  test("the pattern becomes a RegExp that ignores case, and a tag exempts on its own server only", () => {
+    const { externalContent } = externalContentOption(recipe(FULL), { ExternalContent: class {} }) as { externalContent: Record<string, any> };
+    const { hostLinePattern, exempt, ...rest } = externalContent;
+    expect(rest).toEqual({ sources: FULL.sources, toolServers: FULL.toolServers });
+    expect(hostLinePattern.test('Operator: go')).toBe(true);
+    expect(exempt({ serverId: 'discord', tags: ['operator'] })).toBe(true);
+    expect(exempt({ serverId: 'mail', tags: ['operator'] })).toBe(false);
+    expect(exempt({ serverId: 'discord' })).toBe(false);
+  });
+
+  test('a name that is no server of the host is warned about at start', () => {
+    const lines = serverBoundModuleWarnings(recipe({ sources: ['discrod', 'mail'], toolServers: ['fetch'] }), ['discord', 'mail']);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('externalContent.sources names "discrod", and this host has no server "discrod" (its servers: "discord", "mail")');
+    expect(lines[1]).toContain('externalContent.toolServers names "fetch"');
+    expect(serverBoundModuleWarnings(recipe(FULL), ['discord', 'mail', 'browser'])).toEqual([]);
   });
 });
-
-describe('externalContentOption: what the host hands AgentFramework.create()', () => {
-  test('lists become the exemption functions, the pattern a RegExp; the rest passes through', () => {
-    const { externalContent } = externalContentOption(validateRecipe(baseRecipe({ externalContent: FULL }))) as {
-      externalContent: Record<string, any>;
-    };
-    expect(externalContent).toMatchObject({
-      sources: ['discord', 'mail'], labels: { discord: 'chat' }, signed: ['mail'], cap: { maxChars: 8000 },
-      capToolResults: ['web'], toolServers: ['browser', 'web'],
-    });
-    expect(externalContent.hostLinePattern).toBeInstanceOf(RegExp);
-    expect(externalContent.hostLinePattern.test('[host] ready')).toBe(true);
-    expect(externalContent).not.toHaveProperty('exemptTags');
-    expect(externalContent.exempt({ serverId: 'discord', where: '#a', tags: ['operator'] })).toBe(true);
-    expect(externalContent.exempt({ serverId: 'discord', where: '#a', tags: ['other'] })).toBe(false);
-    expect(externalContent.exempt({ serverId: 'discord', where: '#a' })).toBe(false);
-    expect(externalContent.flood).not.toHaveProperty('exemptAuthors');
-    expect(externalContent.flood.maxMessages).toBe(30);
-    expect(externalContent.flood.exempt({ serverId: 'mail', where: 'x', authorId: 'lead' })).toBe(true);
-    expect(externalContent.flood.exempt({ serverId: 'mail', where: 'x', authorId: 'eve' })).toBe(false);
-  });
-
-  test('limits pass through as written, with nothing added', () => {
-    const map = (block: object) => (externalContentOption(validateRecipe(baseRecipe({ externalContent: block }))) as {
-      externalContent: Record<string, unknown>;
-    }).externalContent;
-    expect(map({ sources: ['chat'], toolServers: ['browser'] })).toEqual({ sources: ['chat'], toolServers: ['browser'] });
-    expect(map({ sources: ['chat'], cap: {}, capToolResults: ['web'] })).toEqual({ sources: ['chat'], cap: {}, capToolResults: ['web'] });
-  });
-});
-
