@@ -21,7 +21,7 @@ import { traceError } from '../state/turn-trace.js';
 import { shown } from './shown.js';
 import { unknownToolResult } from './unknown-tool.js';
 import { hostNoteMetadata } from '../speaker.js';
-import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings, type SubagentCompressionPolicy } from '../framework-agent-config.js';
+import { cacheSettingsFor, compressionRecovery, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings } from '../framework-agent-config.js';
 
 export interface SubagentModuleConfig {
   provider?: string;
@@ -63,8 +63,6 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
-  /** The resident's compression refusal recovery settings (`subagentCompressionPolicy`). */
-  compressionPolicy?: SubagentCompressionPolicy;
 }
 
 export interface SubagentResult {
@@ -3134,8 +3132,8 @@ export class SubagentModule implements Module {
 
   /** An agent's config from its stored launch, for a launch and a resume alike, so a resumed run gets what it launched with,
    *  less the legacy fold paragraph a launch stored by an earlier host may carry. Host policy is the exception: the thinking
-   *  binding and the cache settings come from the module's current config, so a resume after a recipe change follows the
-   *  operator's current policy, not the one the launch was stored under. */
+   *  binding, the cache settings and the compression recovery come from the module's current config, so a resume after a
+   *  recipe change follows the operator's current policy, not the one the launch was stored under. */
   private agentConfig(launch: ResumableLaunch, agentName: string) {
     return {
       model: launch.model,
@@ -3153,7 +3151,7 @@ export class SubagentModule implements Module {
       ...cacheSettingsFor(this.config, launch.model),
       allowedTools: launch.allowedTools === 'all' ? 'all' as const : [...launch.allowedTools],
       strategy: new KnowledgeStrategy({
-        ...this.config.compressionPolicy,
+        ...compressionRecovery(this.config.agent?.strategy, launch.strategy.compressionModel),
         headWindowTokens: launch.strategy.headWindowTokens,
         recentWindowTokens: launch.strategy.recentWindowTokens,
         compressionModel: launch.strategy.compressionModel,

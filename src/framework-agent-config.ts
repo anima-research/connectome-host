@@ -244,30 +244,33 @@ export function subagentModuleConfig(
     defaultMaxTokens: subagentConfig.defaultMaxTokens,
     ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
     ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
-    compressionPolicy: subagentCompressionPolicy(recipe.agent.strategy),
     timeZone,
   };
 }
 
-/** How a refused compression is recovered: the strategy settings a subagent shares with the resident. */
-const SUBAGENT_COMPRESSION_KEYS = [
+/**
+ * How a refused compression is recovered: the strategy settings a subagent
+ * shares with the resident. `compressionContextBudgetTokens` isn't one: a
+ * recipe sizes it to the resident's model, and a subagent's can have a
+ * smaller window.
+ */
+const RECOVERY_KEYS = [
+  'compressionRefusalCurveFallbacks',
   'compressionSourceOnlyFallback',
+  'compressionMergeSourceOnlyFallback',
+  'compressionToolProseFallback',
+  'compressionFallbackModel',
   'compressionSplitFallback',
   'compressionSplitPlaceholder',
   'compressionSplitMaxCallsPerChunk',
   'compressionSplitMaxCallsPer10Min',
-  'compressionRefusalCurveFallbacks',
-  'compressionContextBudgetTokens',
 ] as const satisfies ReadonlyArray<keyof RecipeStrategy>;
 
-export type SubagentCompressionPolicy = Pick<RecipeStrategy, typeof SUBAGENT_COMPRESSION_KEYS[number]>;
-
-export function subagentCompressionPolicy(strategy: RecipeStrategy | undefined): SubagentCompressionPolicy {
-  const policy: Record<string, unknown> = {};
-  for (const key of SUBAGENT_COMPRESSION_KEYS) {
-    if (strategy?.[key] !== undefined) policy[key] = strategy[key];
-  }
-  return policy as SubagentCompressionPolicy;
+/** The recipe's recovery settings for a subagent compressing on `model`, which is no fallback for itself. */
+export function compressionRecovery(strategy: RecipeStrategy | undefined, model: string): Partial<RecipeStrategy> {
+  return Object.fromEntries(RECOVERY_KEYS
+    .map((key) => [key, strategy?.[key]] as const)
+    .filter(([key, value]) => value !== undefined && !(key === 'compressionFallbackModel' && value === model)));
 }
 
 /**

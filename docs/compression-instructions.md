@@ -95,7 +95,8 @@ context-manager 0.29.
   audit use `buildFrameworkStrategy` and receive this setting. Each fork gets
   a fresh strategy instance.
 - Subagents do **not** inherit this setting: the host constructs
-  `KnowledgeStrategy` from stored launch fields, without recipe templates.
+  `KnowledgeStrategy` from stored launch fields and the recipe's compression
+  recovery settings, without recipe templates.
   KnowledgeStrategy's phase-specific L1 and ordinary merge overrides would
   also take precedence over applicable CM templates if supplied separately.
 - `scripts/warmup-session.ts` constructs an autobiographical strategy without

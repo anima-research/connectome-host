@@ -482,7 +482,8 @@ const strategyShape = {
   carryStrandedSummaries: trueOrFalse().optional(),
   /** Split-stitch: max sub-calls per chunk (default 40). */
   compressionSplitMaxCallsPerChunk: positiveSafeInteger().optional(),
-  /** Split-stitch: max sub-calls per strategy instance per 10-minute in-memory window (default 80). */
+  /** Split-stitch: max sub-calls per strategy instance per 10-minute in-memory window (default 80).
+   * The resident and each subagent run count separately. */
   compressionSplitMaxCallsPer10Min: positiveSafeInteger().optional(),
   /**
    * Context Manager fallback-model rung (default unset). Once

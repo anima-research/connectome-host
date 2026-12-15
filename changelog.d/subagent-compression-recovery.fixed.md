@@ -1,3 +1,8 @@
-- A subagent's strategy takes the resident's compression refusal recovery
-  settings, so a chunk its compression model refuses is recovered as the
-  recipe says instead of staying unfolded.
+- A subagent takes the resident's compression recovery settings, so a chunk its
+  model refuses is recovered as the recipe says instead of staying unfolded:
+  `compressionRefusalCurveFallbacks`, `compressionFallbackModel`,
+  `compressionToolProseFallback`, the source-only and merge source-only
+  fallbacks, and `compressionSplitFallback` with its placeholder and limits.
+  Each run counts its own calls: with the split fallback on, up to
+  `compressionSplitMaxCallsPer10Min` (default 80) in ten minutes, beside the
+  resident's.

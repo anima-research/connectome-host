@@ -1,91 +1,45 @@
 import { describe, test, expect } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { AgentFramework, KnowledgeStrategy } from '@animalabs/agent-framework';
-import type { Module } from '@animalabs/agent-framework';
-import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
-import { subagentCompressionPolicy, subagentModuleConfig } from '../src/framework-agent-config.js';
-import { SubagentModule } from '../src/modules/subagent-module.js';
-import type { SubagentModuleConfig } from '../src/modules/subagent-module.js';
-import { validateRecipe } from '../src/recipe.js';
+import { KnowledgeStrategy } from '@animalabs/agent-framework';
+import { recipeAgentConfigs } from './recipe-agent-configs.js';
 
+const MODEL = 'claude-opus-5-5';
 const RECOVERY = {
+  compressionRefusalCurveFallbacks: 0,
   compressionSourceOnlyFallback: true,
+  compressionMergeSourceOnlyFallback: true,
+  compressionToolProseFallback: { intoTool: 'journal', fromTools: ['think'] },
+  compressionFallbackModel: 'claude-sonnet-5-5',
   compressionSplitFallback: true,
   compressionSplitPlaceholder: true,
   compressionSplitMaxCallsPerChunk: 3,
   compressionSplitMaxCallsPer10Min: 12,
-  compressionContextBudgetTokens: 120_000,
-} as const;
+};
+const defaults = (new KnowledgeStrategy({ compressionModel: MODEL }) as unknown as { config: Record<string, unknown> }).config;
 
-describe('subagentCompressionPolicy', () => {
-  test('takes only the recovery settings the strategy sets', () => {
-    const recipe = validateRecipe({
-      name: 'r',
-      agent: { systemPrompt: 'sys', strategy: { headWindowTokens: 9000, compressionModel: 'claude-haiku-5-5', ...RECOVERY } },
-      modules: { subagents: true },
+describe("a subagent's strategy, for a spawn and a fork", () => {
+  test("takes the resident's recovery settings, and neither its model nor its request budget", async () => {
+    const { spawn, fork } = await recipeAgentConfigs({
+      strategy: { ...RECOVERY, compressionModel: 'claude-haiku-5-5', compressionContextBudgetTokens: 600_000 },
     });
-    expect(subagentCompressionPolicy(recipe.agent.strategy)).toEqual(RECOVERY);
-    expect(subagentModuleConfig(recipe, 'resident', 'claude-opus-5-5', 'UTC').compressionPolicy).toEqual(RECOVERY);
-    expect(subagentCompressionPolicy(undefined)).toEqual({});
-    expect(subagentCompressionPolicy({ compressionSplitFallback: false })).toEqual({ compressionSplitFallback: false });
-  });
-});
-
-describe('a subagent strategy', () => {
-  async function harness(config: Pick<SubagentModuleConfig, 'compressionPolicy'>) {
-    const membrane = new Membrane(new MockAdapter({ defaultResponse: 'ok' }), { formatter: new NativeFormatter() });
-    const subagent = new SubagentModule({
-      ...config,
-      parentAgentName: 'parent',
-      defaultModel: 'claude-opus-5-5',
-      defaultMaxTokens: 256,
-      maxRetries: 0,
-    });
-    const dir = mkdtempSync(join(tmpdir(), 'sub-compression-'));
-    const framework = await AgentFramework.create({
-      storePath: join(dir, 'store'),
-      membrane,
-      agents: [{ name: 'parent', model: 'claude-opus-5-5', systemPrompt: 'parent', maxTokens: 256 }],
-      modules: [subagent as unknown as Module],
-    });
-    subagent.setFramework(framework);
-    const inner = subagent as unknown as {
-      resolveLaunch(kind: 'spawn' | 'fork', input: Record<string, unknown>, caller: string, depth: number): unknown;
-      ephemeralAgentConfig(launch: unknown, name: string): { strategy: unknown };
-    };
-    const strategyConfig = (kind: 'spawn' | 'fork') => {
-      const launch = inner.resolveLaunch(kind, { name: 'child', task: 't', ...(kind === 'spawn' ? { systemPrompt: 'Look.' } : {}) }, 'parent', 0);
-      return (inner.ephemeralAgentConfig(launch, 'child-1').strategy as { config: Record<string, unknown> }).config;
-    };
-    const stop = async () => {
-      try { await framework.stop(); } finally { rmSync(dir, { recursive: true, force: true }); }
-    };
-    return { strategyConfig, stop };
-  }
-
-  test('takes the resident\'s recovery settings, for a spawn and a fork', async () => {
-    const { strategyConfig, stop } = await harness({ compressionPolicy: RECOVERY });
-    try {
-      for (const kind of ['spawn', 'fork'] as const) {
-        const config = strategyConfig(kind);
-        for (const [key, value] of Object.entries(RECOVERY)) expect(config[key]).toBe(value);
-        expect(config.compressionModel).toBe('claude-opus-5-5');
-      }
-    } finally {
-      await stop();
+    for (const { strategy } of [spawn, fork]) {
+      expect(strategy.config).toMatchObject({
+        ...RECOVERY, compressionModel: MODEL, compressionContextBudgetTokens: defaults.compressionContextBudgetTokens,
+      });
     }
   });
 
-  test('keeps the defaults when the resident sets none', async () => {
-    const { strategyConfig, stop } = await harness({});
-    try {
-      const config = strategyConfig('spawn');
-      const defaults = (new KnowledgeStrategy({ compressionModel: 'claude-opus-5-5' }) as unknown as { config: Record<string, unknown> }).config;
-      for (const key of Object.keys(RECOVERY)) expect(config[key]).toEqual(defaults[key]);
-    } finally {
-      await stop();
+  test('has no fallback to the model it compresses with', async () => {
+    const { spawn, fork } = await recipeAgentConfigs({ strategy: RECOVERY }, { model: RECOVERY.compressionFallbackModel });
+    for (const { strategy } of [spawn, fork]) {
+      expect(strategy.config.compressionFallbackModel).toBeUndefined();
+      expect(strategy.config.compressionSplitFallback).toBe(true);
+    }
+  });
+
+  test("keeps context-manager's defaults where the recipe sets none", async () => {
+    const { spawn, fork } = await recipeAgentConfigs({});
+    for (const { strategy } of [spawn, fork]) {
+      for (const key of Object.keys(RECOVERY)) expect(strategy.config[key]).toEqual(defaults[key]);
     }
   });
 });
