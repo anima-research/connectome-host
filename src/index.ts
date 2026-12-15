@@ -1446,9 +1446,20 @@ async function main() {
   }
 }
 
+/** A start the framework refused on purpose (agent-framework's
+ *  FrameworkStartRefusal: its agent registry, usage totals, host mode or
+ *  another of its records can't be read or holds the wrong shape). Its
+ *  message is the whole of it for the operator, as a StartRefusal's is.
+ *  Known by name, not by class, so the host runs on an agent-framework from
+ *  before the class as well as after it, and across two copies of the
+ *  package (#809). */
+function isFrameworkStartRefusal(err: unknown): err is Error {
+  return err instanceof Error && err.name === 'FrameworkStartRefusal';
+}
+
 main().catch(async (err) => {
   earlyTerminal?.end();
-  if (err instanceof StartRefusal) console.error(err.message);
+  if (err instanceof StartRefusal || isFrameworkStartRefusal(err)) console.error(err.message);
   else console.error('Fatal error:', err);
   // Headless, headless.log may still hold lines written just before the
   // failure, such as the server's error; exiting at once would drop them.
