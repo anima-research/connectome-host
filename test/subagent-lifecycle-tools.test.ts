@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { AgentFramework, workerSpec } from '@animalabs/agent-framework';
 import type { Module, ToolCall, AgentRecord } from '@animalabs/agent-framework';
 import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
+import { subagentModuleConfig } from '../src/framework-agent-config.js';
 import { SubagentModule } from '../src/modules/subagent-module.js';
+import { validateRecipe } from '../src/recipe.js';
 
 class HeldAdapter extends MockAdapter {
   private readonly gates = new Map<string, { released: Promise<void>; release: () => void }>();
@@ -1083,9 +1085,10 @@ describe("the host's stop and a live run's record", () => {
 });
 
 describe('modules.subagents.resumeAfterRestart', () => {
-  const reboot = async (h: Awaited<ReturnType<typeof harness>>, moduleConfig: Record<string, unknown>) => {
+  const reboot = async (h: Awaited<ReturnType<typeof harness>>, subagents: Record<string, unknown>) => {
     await h.framework.stop();
-    const subagent = new SubagentModule({ provider: 'mock', parentAgentName: 'parent', defaultModel: 'mock', maxRetries: 0, ...moduleConfig });
+    const recipe = validateRecipe({ name: 'r', agent: { systemPrompt: 'parent prompt' }, modules: { subagents } });
+    const subagent = new SubagentModule({ ...subagentModuleConfig(recipe, 'parent', 'mock', 'UTC'), provider: 'mock', maxRetries: 0 });
     (subagent as unknown as { resumeAfterRestartDelayMs: number }).resumeAfterRestartDelayMs = 0;
     const next = await AgentFramework.create({
       storePath: h.storePath,
