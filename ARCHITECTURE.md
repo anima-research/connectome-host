@@ -374,11 +374,12 @@ queued.
 
 ## Failure handling and observability
 
-- **What the model saw** — `llm-calls` is the one record of it. Every call's
-  record but a keepalive poke's holds its request, whole as `rawRequest` or as
-  `request`, a list of numbered parts that each file writes once.
+- **What the model saw** — `llm-calls` is the one record of it. An answered or
+  cancelled call's record holds its request, whole as `rawRequest` or as
+  `request`, a list of numbered parts that each file writes once; a failed
+  call's follows its writer's rule below, and a keepalive poke's has none.
   `scripts/llm-calls-requests.ts <file>` puts them back together. Base64 media
-  is there as its size and SHA-256.
+  is there as its size and SHA-256. The files are readable by their owner only.
 - **Wire logs** — `llm-calls.<iso>.jsonl` per process (request summaries,
   usage, timing, errors; raw requests on refusals, on anomalous responses
   (a client `tool_use` under a stop reason other than `tool_use`), and on

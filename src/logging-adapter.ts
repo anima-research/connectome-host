@@ -4,8 +4,8 @@
 // refusals, anomalous responses, and the first failing request of each kind
 // of error in a cache lineage's run of failures, within a budget per log,
 // where forensic inspection matters (a keepalive poke's only with full
-// payloads: see below). A complete() or stream() record without it lists its
-// request in parts (logging-request-parts.ts).
+// payloads: see below). An answered or cancelled call's record without it lists
+// its request in parts (logging-request-parts.ts).
 //
 // "Raw" means the actual Anthropic API payload (post-buildRequest,
 // including `thinking`, tool definitions in Anthropic shape, etc.) and the
@@ -964,7 +964,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
       } catch {
         record = { ...head, ...ids, summaryUnavailable: true, ...errorFields };
       }
-      const saved = this.log(record, rawRequest);
+      const saved = this.log(record, 'response' in outcome || errorFields?.errorType === 'abort' ? rawRequest : undefined);
       if (remember !== undefined && saved.written && saved.kept === 'whole') this.rememberFailedRequest(remember);
       if (anomaly) {
         try {

@@ -49,6 +49,7 @@ test('a log that rolls over starts again with the whole request', () => {
   truncateSync(path, CALL_LOG_MAX_BYTES);
   appendRecord(path, head, request);
   expect(statSync(path).size).toBeLessThan(1_000);
+  expect(statSync(path).mode & 0o777).toBe(0o600);
   expect(requests(path)).toEqual([request]);
 });
 

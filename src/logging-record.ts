@@ -169,7 +169,7 @@ export function appendRecord(path: string, record: Record<string, unknown>, requ
     }
   } catch { }
   try {
-    appendFileSync(path, serialized.line);
+    appendFileSync(path, serialized.line, { mode: 0o600 });
   } catch (error) {
     forgetParts(path);
     throw error;
