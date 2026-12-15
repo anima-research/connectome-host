@@ -1127,7 +1127,7 @@ export class WebUiModule implements Module {
     }
     if (url.pathname === '/curve') {
       return new Response(CURVE_PAGE_HTML, {
-        headers: { 'content-type': 'text/html; charset=utf-8' },
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
       });
     }
 
