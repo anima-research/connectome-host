@@ -377,7 +377,7 @@ an id from **`mcpl-servers.json`** — a registry in the working directory
 loads only when a recipe names its id. For a named id the registry supplies
 the command, args and env, and the recipe entry may carry only policy fields —
 no `command` or `url` needed: `channelSubscription`, `toolPrefix`, feature-set
-and tool toggles, reconnect settings, WebSocket transport, `access`,
+and tool toggles, reconnect settings, WebSocket transport, `access`, `tokenCommand`,
 `toolLifecycle`, `toolHints`, `presentation` and `inheritEnv` (`RECIPE_OVERRIDABLE_SERVER_FIELDS` in
 `src/mcpl-config.ts`).
 An id-only entry the registry doesn't define is a startup error. Changes take

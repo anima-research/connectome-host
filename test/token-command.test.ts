@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,14 +23,22 @@ describe('tokenCommandProvider', () => {
     }
   });
 
-  test('a command that fails, prints nothing or runs too long rejects, without repeating its stdout', async () => {
-    const failing = tokenCommandProvider('mail', ['/bin/sh', '-c', 'echo secret-on-stdout; echo "no key for vesper" >&2; exit 3']);
-    const error = await failing().catch((e: Error) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('[mcpl] server "mail": tokenCommand "/bin/sh" failed (exit 3): no key for vesper');
-    await expect(tokenCommandProvider('mail', ['/bin/sh', '-c', 'true'])()).rejects.toThrow('printed nothing');
-    await expect(tokenCommandProvider('mail', ['/bin/sh', '-c', 'sleep 5'], 100)()).rejects.toThrow('timed out after 100 ms');
-    await expect(tokenCommandProvider('mail', ['/nonexistent/mint'])()).rejects.toThrow('tokenCommand "/nonexistent/mint" failed (ENOENT)');
+  test('a command that fails, prints nothing or ignores its timeout rejects, and logs why without its output', async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const [argv, why] of [
+        [['/bin/sh', '-c', 'echo secret; echo "Bearer secret" >&2; exit 3'], '"/bin/sh" failed (code 3)'],
+        [['/bin/sh', '-c', 'true'], '"/bin/sh" printed nothing'],
+        [['/bin/sh', '-c', "trap '' TERM; for i in 1 2 3 4 5 6 7 8 9; do sleep 1; done; echo secret"], '"/bin/sh" was stopped after 1000 ms'],
+        [['/nonexistent/mint'], '"/nonexistent/mint" failed (code ENOENT)'],
+      ] as const) {
+        const message = `[mcpl] server "mail": tokenCommand ${why}`;
+        await expect(tokenCommandProvider('mail', argv, 1_000)()).rejects.toThrow(new Error(message));
+        expect(logged).toHaveBeenLastCalledWith(message);
+      }
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

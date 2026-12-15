@@ -1303,7 +1303,7 @@ const mcpServerShape = {
    * credentials per dial; neither the recipe nor the agent holds one.
    */
   access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
-  /** A program and its arguments, run without a shell for each dial, that print this server's token. Not with `access`. */
+  /** A program and its arguments, run for each dial without a shell and with the host's environment, whose output is this server's token. */
   tokenCommand: listOf(nonEmptyText(), 'a list of strings: the program and its arguments')
     .min(1, takes('a list of strings: the program and its arguments')).optional(),
   /** Namespace for this server's model-facing tool names. Default
