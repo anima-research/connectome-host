@@ -16,33 +16,67 @@ const keyPath = () => {
 const NEAR = 'http://127.0.0.1:7360';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const refused = () => Object.assign(new Error('Unable to connect'), { code: 'ECONNREFUSED' });
-type Answer = (url: URL) => Response | Error;
-/** Answers the near URL's identity check as id.test, then `answer` for the rest; `seen` gets each request's URL. */
-const homeFetch = (seen: string[], answer: Answer, domain = 'id.test') => (async (input: string | URL | Request) => {
+type Answer = (url: URL, init?: RequestInit) => Response | Error;
+const CHECK = `${NEAR}/.well-known/mcpl-identity`;
+const isHome: Answer = () => json({ domain: 'id.test' });
+/** Answers the near URL's identity check by `check`, then `answer` for the rest; `seen` gets each request's URL. */
+const homeFetch = (seen: string[], answer: Answer, check = isHome) => (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   seen.push(url.href);
-  if (url.pathname === '/.well-known/mcpl-identity') return json({ domain });
-  const r = answer(url);
+  const r = (url.href === CHECK ? check : answer)(url, init);
   if (r instanceof Error) throw r;
   return r;
 }) as typeof fetch;
 const accept = (m: IdentityModule) =>
   m.handleToolCall({ id: 't1', name: 'accept_invite', input: { invite: 'inv_1', name: 'A' } } as never);
 /** A module registered with id.test, then answering by `answer`; `seen` gets the URLs asked after registering. */
-const registered = async (seen: string[], answer: Answer, domain?: string) => {
+const registered = async (seen: string[], answer: Answer, check?: Answer) => {
   let registering = true;
   const during: string[] = [];
   const m = new IdentityModule({
     keyPath: keyPath(), home: 'id.test', homeUrls: { 'id.test': `${NEAR}/` },
-    fetchImpl: ((input: string | URL | Request) => registering
-      ? homeFetch(during, () => json({ sub: 'agent:a@id.test' }), domain)(input)
-      : homeFetch(seen, answer, domain)(input)) as typeof fetch,
+    fetchImpl: ((input: string | URL | Request, init?: RequestInit) => registering
+      ? homeFetch(during, () => json({ sub: 'agent:a@id.test' }), check)(input, init)
+      : homeFetch(seen, answer, check)(input, init)) as typeof fetch,
   });
   expect((await accept(m)).success).toBe(true);
   registering = false;
   return m;
 };
 const token = () => json({ token: 'aid1.t.x' });
+/** A module not registered yet. */
+const enrolling = (answer: Answer, check?: Answer) => {
+  const seen: string[] = [];
+  return { seen, m: new IdentityModule({ keyPath: keyPath(), home: 'id.test', homeUrls: { 'id.test': NEAR }, fetchImpl: homeFetch(seen, answer, check) }) };
+};
+/** Runs `body` on a clock that stands still, except that a request answered by `hang` runs it on to that request's timeout. */
+const onClock = async (body: (clock: { ms: number; hang: Answer }) => Promise<void>) => {
+  const timers: Array<{ at: number; end: AbortController }> = [];
+  const clock: { ms: number; hang: Answer } = {
+    ms: 0,
+    hang: (_url, init) => {
+      const signal = init!.signal!;
+      while (!signal.aborted) {
+        const next = timers.filter((t) => !t.end.signal.aborted).sort((a, b) => a.at - b.at)[0]!;
+        clock.ms = next.at;
+        next.end.abort(Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }));
+      }
+      return signal.reason as Error;
+    },
+  };
+  const now = spyOn(Date, 'now').mockImplementation(() => 1_000_000 + clock.ms);
+  const timeout = spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+    const end = new AbortController();
+    timers.push({ at: clock.ms + ms, end });
+    return end.signal;
+  });
+  try {
+    await body(clock);
+  } finally {
+    now.mockRestore();
+    timeout.mockRestore();
+  }
+};
 
 describe('identity homeUrls', () => {
   test('a token is asked at the near URL once it answers as the home', async () => {
@@ -60,29 +94,38 @@ describe('identity homeUrls', () => {
     }
   });
 
-  test('a near URL that times out leaves https://<home> what is left of one 15 s deadline, not 15 s more', async () => {
+  test('a near URL that times out leaves https://<home> what is left of one 15 s deadline, not 15 s more', () => onClock(async (clock) => {
     const seen: string[] = [];
-    const timeouts: number[] = [];
-    let clock = Date.now();
-    const m = await registered(seen, (u) => {
-      if (u.origin === 'https://id.test') return token();
-      clock += timeouts[timeouts.length - 1]!; // the near URL stalls until its own timeout
-      return Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
-    });
-    const now = spyOn(Date, 'now').mockImplementation(() => clock);
-    const timeout = spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
-      timeouts.push(ms);
-      return new AbortController().signal;
-    });
-    try {
-      expect(await m.accessFor('svc')).toBe('aid1.t.x');
-    } finally {
-      now.mockRestore();
-      timeout.mockRestore();
-    }
+    const m = await registered(seen, clock.hang);
+    await expect(m.accessFor('svc')).rejects.toThrow(/timed out/);
     expect(seen).toEqual([`${NEAR}/token`, 'https://id.test/token']);
-    expect(timeouts.length).toBe(2);
-    expect(timeouts[0]! + timeouts[1]!).toBeLessThanOrEqual(15_000);
+    expect(clock.ms).toBe(15_000);
+  }));
+
+  test('a near URL whose check or request fails is passed over for 60 s, then checked again', () => onClock(async (clock) => {
+    const seen: string[] = [];
+    const down: Answer = () => new Response('bad gateway', { status: 502 });
+    let check = down;
+    let near = down;
+    const m = await registered(seen, (u, init) => (u.origin === NEAR ? near(u, init) : token()), (u, init) => check(u, init));
+    const asked = async () => { seen.length = 0; await m.accessFor('svc'); return [...seen]; };
+    expect(await asked()).toEqual(['https://id.test/token']);
+    clock.ms += 60_000;
+    check = isHome;
+    expect(await asked()).toEqual([CHECK, `${NEAR}/token`, 'https://id.test/token']);
+    expect(await asked()).toEqual(['https://id.test/token']);
+    clock.ms += 60_000;
+    near = token;
+    expect(await asked()).toEqual([CHECK, `${NEAR}/token`]);
+  }));
+
+  test('no request to the near URL follows a redirect, which could take a proof or an invite anywhere', async () => {
+    const modes: unknown[] = [];
+    const say = (body: unknown): Answer => (url, init) => { modes.push([url.pathname, init?.redirect]); return json(body); };
+    const { m } = enrolling(say({ sub: 'agent:a@id.test', token: 'aid1.t.x' }), say({ domain: 'id.test' }));
+    expect((await accept(m)).success).toBe(true);
+    expect(await m.accessFor('svc')).toBe('aid1.t.x');
+    expect(modes).toEqual([['/.well-known/mcpl-identity', 'error'], ['/enroll', 'error'], ['/token', 'error']]);
   });
 
   test('an answer from the home itself is final', async () => {
@@ -94,7 +137,7 @@ describe('identity homeUrls', () => {
 
   test('a near URL that answers as another home is not used', async () => {
     const seen: string[] = [];
-    const m = await registered(seen, () => token(), 'id.elsewhere');
+    const m = await registered(seen, () => token(), () => json({ domain: 'id.elsewhere' }));
     expect(await m.accessFor('svc')).toBe('aid1.t.x');
     expect(seen).toEqual(['https://id.test/token']);
   });
@@ -105,16 +148,11 @@ describe('identity homeUrls', () => {
       fetchImpl: homeFetch(seen, () => json({ services: { svc: 'https://svc.example' } })) });
     const home = (m as unknown as { homes: Map<string, { resolveServices(o?: { force?: boolean }): Promise<Record<string, string>> }> }).homes.get('id.test')!;
     expect(await home.resolveServices({ force: true })).toMatchObject({ svc: 'https://svc.example' });
-    expect(seen).toEqual([`${NEAR}/.well-known/mcpl-identity`, `${NEAR}/services`]);
+    expect(seen).toEqual([CHECK, `${NEAR}/services`]);
   });
 });
 
 describe('identity homeUrls: registration', () => {
-  const enrolling = (answer: Answer) => {
-    const seen: string[] = [];
-    return { seen, m: new IdentityModule({ keyPath: keyPath(), home: 'id.test', homeUrls: { 'id.test': NEAR }, fetchImpl: homeFetch(seen, answer) }) };
-  };
-
   test('goes to https://<home> when the near URL refused the connection', async () => {
     const { seen, m } = enrolling((u) => (u.origin === NEAR ? refused() : json({ sub: 'agent:a@id.test' })));
     expect((await accept(m)).success).toBe(true);
@@ -130,6 +168,17 @@ describe('identity homeUrls: registration', () => {
       expect(seen.filter((u) => u.endsWith('/enroll'))).toEqual([`${NEAR}/enroll`]);
     }
   });
+
+  test('ends within the 15 s it is said to take: a hung check counts, and a near URL that takes it has the whole time', () => onClock(async (clock) => {
+    const unchecked = enrolling(clock.hang, clock.hang);
+    expect((await accept(unchecked.m)).success).toBe(false);
+    expect(unchecked.seen).toEqual([CHECK, 'https://id.test/enroll']);
+    expect(clock.ms).toBe(15_000);
+    const taken = enrolling(clock.hang);
+    expect((await accept(taken.m)).success).toBe(false);
+    expect(taken.seen).toEqual([CHECK, `${NEAR}/enroll`]);
+    expect(clock.ms).toBe(30_000);
+  }));
 });
 
 describe('identity homeUrls: configuration', () => {

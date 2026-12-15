@@ -1074,31 +1074,32 @@ class Home {
     const near = this.homeUrl?.replace(/\/+$/, '');
     if (!near || near === `https://${this.home}` || Date.now() < this.nearDownUntil) return Promise.resolve(undefined);
     this.nearChecked ??= (async () => {
-      const f = this.fetchImpl ?? fetch;
       try {
-        const res = await f(`${near}/.well-known/mcpl-identity`, { signal: AbortSignal.timeout(NEAR_CHECK_TIMEOUT_MS) });
-        const json = await res.json().catch(() => null) as { domain?: unknown } | null;
-        if (json?.domain === this.home) return near;
-        console.error(`[identity] ${near} doesn't answer as ${this.home} (${res.status}${json?.domain ? `, as ${String(json.domain)}` : ''}); using https://${this.home}`);
-        return undefined;
+        const res = await (this.fetchImpl ?? fetch)(`${near}/.well-known/mcpl-identity`, {
+          redirect: 'error', signal: AbortSignal.timeout(NEAR_CHECK_TIMEOUT_MS),
+        });
+        const domain = ((await res.json()) as { domain?: unknown } | null)?.domain;
+        if (domain === this.home) return near;
+        throw new Error(`answered ${res.status}, as ${String(domain)}`);
       } catch (err) {
-        console.error(`[identity] ${near} unreachable (${errorText(err)}); using https://${this.home} for ${NEAR_RETRY_MS / 1000} s`);
-        this.nearDown();
+        this.nearDown(`${near} isn't known to be ${this.home}`, err);
         return undefined;
       }
     })();
     return this.nearChecked;
   }
 
-  private nearDown(): void {
+  private nearDown(what: string, err: unknown): void {
     this.nearChecked = null;
     this.nearDownUntil = Date.now() + NEAR_RETRY_MS;
+    console.error(`[identity] ${what} (${errorText(err)}); using https://${this.home} for ${NEAR_RETRY_MS / 1000} s`);
   }
 
-  /** One request within `timeoutMs` in all, at the near base first, then at
-   *  https://<home>. A registration uses up its invite, so it retries
-   *  ('unconnected') only when no connection was made; any later failure is
-   *  an unknown outcome. */
+  /** One request within `timeoutMs` in all, the near base's check included:
+   *  at the near base first, then at https://<home>. A registration uses up
+   *  its invite, so it retries ('unconnected') only when no connection was
+   *  made; any later failure is an unknown outcome. The near base is held to
+   *  its own URL: a redirect could take a proof or an invite anywhere. */
   private async homeFetch<T>(
     path: string,
     init: RequestInit,
@@ -1107,27 +1108,23 @@ class Home {
     read: (res: Response) => Promise<T>,
   ): Promise<T> {
     const f = this.fetchImpl ?? fetch;
+    const whole = AbortSignal.timeout(timeoutMs);
     const near = await this.nearBase();
-    const bases = near ? [near, `https://${this.home}`] : [`https://${this.home}`];
-    const deadline = Date.now() + timeoutMs;
-    for (let i = 0; ; i++) {
-      const last = i === bases.length - 1;
-      const left = i === 0 ? timeoutMs : Math.max(1, deadline - Date.now());
-      const signal = AbortSignal.timeout(last ? left : Math.ceil(left / 2));
+    if (near) {
       try {
-        const res = await f(`${bases[i]}${path}`, { ...init, signal });
-        if (!last && retry === 'any' && GATEWAY_STATUSES.has(res.status)) {
+        const signal = retry === 'any' ? AbortSignal.any([whole, AbortSignal.timeout(timeoutMs / 2)]) : whole;
+        const res = await f(`${near}${path}`, { ...init, redirect: 'error', signal });
+        if (retry === 'any' && GATEWAY_STATUSES.has(res.status)) {
           void res.body?.cancel().catch(() => {});
-          console.error(`[identity] ${bases[i]}${path} answered ${res.status}; trying ${bases[i + 1]}`);
-          continue;
+          throw new Error(`status ${res.status}`);
         }
         return await read(res);
       } catch (err) {
-        if (last || (retry === 'unconnected' && !neverConnected(err))) throw err;
-        this.nearDown();
-        console.error(`[identity] ${bases[i]}${path} failed (${errorText(err)}); trying ${bases[i + 1]}`);
+        if (retry === 'unconnected' && !neverConnected(err)) throw err;
+        this.nearDown(`${near}${path} failed`, err);
       }
     }
+    return read(await f(`https://${this.home}${path}`, { ...init, signal: whole }));
   }
 
   private nearChecked: Promise<string | undefined> | null = null;

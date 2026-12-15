@@ -909,7 +909,10 @@ unknown-key warning, like those at the other levels.
   hold an `@` only to say that. A home's requests go to `https://<home>/`, or first to
   the nearer URL `homeUrls` names for it (`IDENTITY_HOME_URL` for the
   default home), such as `http://127.0.0.1:7360` for a home on this machine,
-  once that URL answers as the home at `/.well-known/mcpl-identity`
+  once that URL answers as the home at `/.well-known/mcpl-identity`; one that
+  fails is passed over for 60 seconds. It must be `https`, or `http` to a
+  loopback or tailnet host, and a route you control: that check isn't
+  authentication, and proofs and invite codes are sent there
 - **Conversations** (top-level `conversations` — **deprecated, not
   recommended**) — per-channel conversation forks spawned from a dormant trunk
   agent. Being retired
