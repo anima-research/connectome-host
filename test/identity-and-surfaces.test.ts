@@ -257,7 +257,7 @@ describe('identity module', () => {
     const mod = new IdentityModule({
       keyPath: join(dir, 'k.pem'),
       home: 'id.test',
-      services: { orrery: 'https://orrery.test' },
+      services: { orrery: 'https://orrery.test/' },
       fetchImpl: (async (url: any, init?: any) => {
         const u = String(url);
         if (u.includes('/enroll')) return new Response(JSON.stringify({ sub: 'agent:a@id.test', token: 't0' }), { status: 200 });

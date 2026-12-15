@@ -656,7 +656,7 @@ export class IdentityModule implements Module {
     const f = this.config.fetchImpl ?? fetch;
     let res: Response;
     try {
-      res = await f(`${base}${input.path}`, {
+      res = await f(`${base.replace(/\/+$/, '')}${input.path}`, {
         method,
         headers: {
           authorization: `Bearer ${access}`,
