@@ -55,6 +55,7 @@ import {
 import { STOPPED_READING_MS, watchForStall } from './client-stall.js';
 import { RELEASE_STOP_WAIT_MS, releasesSettled, releasesSettledWithin, serveQuarantineRequests } from './quarantine-operator.js';
 import { quarantineSocketOf } from './quarantine-socket-path.js';
+import { underSleeper, watchForSleep, type SleepWatch } from './sleep.js';
 
 interface HeadlessOptions {
   socketPath?: string;
@@ -509,6 +510,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // for a wake that must not surface prose (a silent heartbeat), and traces
   // an empty text token of its own to discard a refused attempt's text;
   // membrane's streams give no empty text chunk.
+  let sleepWatch: SleepWatch | null = null;
   let currentSpeech = '';
   let roundOpen = false;
   let silentStream = false;
@@ -520,6 +522,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     if (t === 'process:completed') {
       textsProcessing.delete((event as { processEvent?: unknown }).processEvent);
     } else if (t === 'inference:started') {
+      sleepWatch?.turn();
       hadAtLeastOneInference = true;
       idleEmitted = false;
       idleSince = 0;
@@ -1143,6 +1146,25 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
         void gracefulShutdown('exit-when-idle');
       }
     }, 100);
+  }
+
+  if (app.recipe.sleep && !underSleeper) log('[sleep] staying awake: the recipe sets sleep, and src/sleeper.ts did not start this host');
+  if (app.recipe.sleep && underSleeper) {
+    const module = <T>(name: string) => app.framework.getAllModules().find((m) => m.name === name) as T | undefined;
+    const web = () => module<{ presence(): { host: string; port: number; clients: number } | null }>('webui')?.presence() ?? null;
+    const children = () => module<{ runningChildren(): unknown[] }>('fleet')?.runningChildren().length ?? 0;
+    sleepWatch = watchForSleep(app.recipe.sleep, {
+      framework: () => app.framework,
+      quiet: () => nothingInFlight() && !app.framework.getHostModeStatus().quiesced && currentClient === null &&
+        (web()?.clients ?? 0) === 0 && children() === 0,
+      doors: () => {
+        const at = web();
+        return [{ path: socketPath }, ...(at ? [{ host: at.host, port: at.port }] : [])];
+      },
+      stop: () => { void gracefulShutdown('sleep'); },
+      stopping: () => app.stopping === true,
+      log,
+    });
   }
 
   await new Promise<void>(() => { });

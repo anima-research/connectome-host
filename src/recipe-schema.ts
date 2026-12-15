@@ -2652,6 +2652,15 @@ const ownSettings = z.union([
   listOf(text('a setting name'), OWN_SETTINGS_FORMS).min(1, takes(OWN_SETTINGS_FORMS)),
 ], takes(OWN_SETTINGS_FORMS));
 
+const sleep = z.strictObject({
+  /** Minutes with no turn, nothing in flight and nobody connected before the host stops. */
+  afterMinutes: aboveZero(),
+  /** WebSocket servers whose events wake the host. Name only servers that send again, on the next connection, an event
+   *  that got no answer. A server that can send events and isn't named keeps the host awake. */
+  wakeBy: listOf(nonEmptyText(), 'a list of mcpServers names').optional(),
+}, takes('an object ({ afterMinutes, wakeBy? })'));
+export type RecipeSleep = z.output<typeof sleep>;
+
 const recipeShape = {
   name: nonEmptyText(),
   description: text().optional(),
@@ -2731,6 +2740,12 @@ const recipeShape = {
    * offers no tool and no mount for them and applies no file.
    */
   ownSettings: ownSettings.optional(),
+  /**
+   * Let a headless host that `src/sleeper.ts` started stop while it's idle, and start again when a server in `wakeBy`
+   * sends something, a heartbeat or reminder is due, or someone connects to its web port or its socket. Off when left out.
+   * While it's stopped nothing refreshes the prompt cache (`agent.cacheKeepalive`).
+   */
+  sleep: sleep.optional(),
 };
 type RecipeShape = Exact<typeof recipeShape>;
 

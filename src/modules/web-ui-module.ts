@@ -598,6 +598,11 @@ export class WebUiModule implements Module {
     sharedServer.app = null;
   }
 
+  /** Where the server listens, and how many pages are connected to it. */
+  presence(): { host: string; port: number; clients: number } | null {
+    return sharedServer && { host: sharedServer.host, port: sharedServer.port, clients: sharedServer.clients.size };
+  }
+
   listeningUrl(): string | null {
     if (!sharedServer) return null;
     return webUiHttpUrl(sharedServer.host, sharedServer.port);

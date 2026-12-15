@@ -381,6 +381,34 @@ The host sends a `compression-quarantine` alert for the recipe's agent, and repe
 
 ---
 
+## Sleeping while idle
+
+An idle host keeps its whole memory and that of every tool server it started. To run many agents on one machine, let the
+idle ones stop: start the service with `src/sleeper.ts` in place of `src/index.ts`, and say in the recipe when the host may
+sleep and which servers wake it.
+
+```json
+"sleep": { "afterMinutes": 15, "wakeBy": ["mail"] }
+```
+
+After 15 minutes with no turn, the host stops as for a self-restart, and its tool servers with it. The sleeper, a small
+process of the agent's own, keeps the links to the servers in `wakeBy`, the web port, `ipc.sock` and the time of the next
+heartbeat or reminder. The host starts again when one of those servers sends anything, when someone connects, or shortly
+before the scheduled wake. A host woken for something that starts no turn sleeps again after a minute. `GET /healthz` gets
+`{"asleep":true}` and wakes nobody.
+
+- **`wakeBy` takes only WebSocket servers that send an unanswered event again** on the agent's next connection. The sleeper
+  keeps no message: what arrived is left unanswered, the link ends, and the host dials the server as after a crash. A server
+  that forgets what it once wrote to a socket would lose the event that woke the host.
+- **What keeps a host awake:** a turn, subagent, script or memory being written; a connected page or client; a running fleet
+  child; an operator's quiesce; a server that can send events and isn't in `wakeBy`, every stdio one included; a process
+  that a tool left running; a wake that only memory holds, such as a debounce or the agent's own `sleep`; a wake due within
+  five minutes. `headless.log` names the reason in a `[sleep]` line.
+- **The prompt cache isn't refreshed while the host sleeps**, so a wake after the cache's lifetime writes it afresh. With
+  `cacheKeepalive`, an agent that wakes every few hours costs less awake.
+- The service's process is now the sleeper, and the host is its child. It exits with the host's code, so restarts and
+  updates are supervised as before.
+
 ## Updating checkouts
 
 A box that runs the stack from checkouts of `main` (the
