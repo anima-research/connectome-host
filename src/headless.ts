@@ -1142,7 +1142,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
         clearInterval(idlePoll);
         void gracefulShutdown('exit-when-idle');
       }
-    }, 100);
+    }, 250);
   }
 
   await new Promise<void>(() => { });
