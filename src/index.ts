@@ -82,7 +82,7 @@ import { askHidden } from './setup/terminal-secret.js';
 import { speakerOf } from './speaker.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { InstructionsModule } from './modules/instructions-module.js';
-import { applyAgentOverlay, operatorServers, composeMcplChildEnv, overlayWarnings, accessHomeRefusal, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
+import { applyAgentOverlay, operatorServers, composeMcplChildEnv, overlayWarnings, accessHomeRefusal, readAgentOverlayFile, serversFileRefusal, McplFileUnreadableError, DEFAULT_CONFIG_PATH, DEFAULT_AGENT_OVERLAY_PATH } from './mcpl-config.js';
 import { toolClassConfig } from './tool-lifecycle-config.js';
 import { batchModeStartNotice, batchTeardownNotice, batchWebUiNotice, batchEchoLine, BATCH_MCPL_LOG_NOTE } from './batch-mode.js';
 import { createPipedTurns, switchFollowing, traceFollower } from './piped-turns.js';
@@ -246,6 +246,15 @@ async function resolveRecipe(): Promise<OperatorRecipe> {
   }
 
   return { recipe: DEFAULT_RECIPE, origin: { kind: 'literal' } };
+}
+
+/** The recipe's and the operator's servers, or the start's refusal for what stopped the servers file's read (#784 R1-2). */
+function operatorServersOrRefuse(recipe: Parameters<typeof operatorServers>[0]): ReturnType<typeof operatorServers> {
+  try {
+    return operatorServers(recipe);
+  } catch (err) {
+    throw serversFileRefusal(DEFAULT_CONFIG_PATH, err) ?? err;
+  }
 }
 
 const SAVED_RECIPE_DIRECTORY_LINE =
@@ -517,12 +526,23 @@ async function createFramework(
     moduleInstances.push(instance);
   }
 
-  const allServers = operatorServers(recipe);
-
-  // The recipe's access grants were checked at main()'s start (accessHomeRefusal);
-  // the agent overlay's are warned of here, since the agent can deploy them again.
-  for (const line of overlayWarnings(allServers, DEFAULT_AGENT_OVERLAY_PATH, identityModule ? (named) => identityModule!.accessFault(named) : undefined)) console.warn(line);
-  const finalServers = applyAgentOverlay(allServers, DEFAULT_AGENT_OVERLAY_PATH).map((server) => {
+  const { allServers, overlaid } = (() => {
+    try {
+      const servers = operatorServersOrRefuse(recipe);
+      // The recipe's access grants were checked at main()'s start (accessHomeRefusal);
+      // the agent overlay's are warned of here, since the agent can deploy them again.
+      for (const line of overlayWarnings(servers, DEFAULT_AGENT_OVERLAY_PATH, identityModule ? (named) => identityModule!.accessFault(named) : undefined)) console.warn(line);
+      return { allServers: servers, overlaid: applyAgentOverlay(servers, DEFAULT_AGENT_OVERLAY_PATH) };
+    } catch (err) {
+      // A servers file or an agent overlay that can't be read as what it is (not JSON, empty, a directory, no
+      // permission) is refused by its sentence, with no trace, as a saved recipe that can't be resumed is: the
+      // sentence names the file and says what to do, a stack would hide it (#783). At a start the same check ran
+      // in main() before anything was paid for; this one is the switch's.
+      if (err instanceof McplFileUnreadableError) throw new StartRefusal(`[mcpl] ${err.message}`);
+      throw err;
+    }
+  })();
+  const finalServers = overlaid.map((server) => {
     const withEnv: { id: string; command?: string; url?: string; [k: string]: unknown } = {
       ...server,
       env: composeMcplChildEnv(server.env as Record<string, string> | undefined, timeZone),
@@ -906,7 +926,15 @@ async function runPiped(app: AppContext) {
     };
     rl.on('line', async (line: string) => {
       atPrompt = false;
-      if (await processLine(line)) { rl.close(); return; }
+      let end = false;
+      try {
+        end = await processLine(line);
+      } catch (err) {
+        // A switch that fails after the command answered (a file the new framework can't read) is said by its
+        // sentence, and the prompt comes back; thrown here it would end the host with a trace (#784 R1-3).
+        console.error(err instanceof Error ? err.message : String(err));
+      }
+      if (end) { rl.close(); return; }
       promptOrEnd();
     });
     if (setup) void opening('start').then(promptOrEnd);
@@ -982,6 +1010,18 @@ async function main() {
   // extensions and the binding probe. A supervised restart then costs nothing
   // but this line. A home spelt wrong (a URL, whitespace) leaves this check out, so that
   // the module's own refusal of the home speaks, not a right access blamed for it.
+  // The two hand-edited files are read before anything else reads them, a session is chosen, a probe is paid for
+  // or a framework is built: one that can't be read is refused here, with nothing sent and nothing written
+  // (#784 R1-1). The access check below reads the servers file too; createFramework reads both again for the
+  // servers, and refuses the same way at a switch.
+  try {
+    operatorServersOrRefuse(recipe);
+    readAgentOverlayFile(DEFAULT_AGENT_OVERLAY_PATH);
+  } catch (err) {
+    if (err instanceof McplFileUnreadableError) throw new StartRefusal(`[mcpl] ${err.message}`);
+    throw err;
+  }
+
   const identityHomes = identityHomesForStartCheck(recipe.modules?.identity, process.env.IDENTITY_HOME);
   if (identityHomes !== undefined) {
     const idCfg = (typeof recipe.modules?.identity === 'object' ? recipe.modules.identity : {}) as { audience?: string };

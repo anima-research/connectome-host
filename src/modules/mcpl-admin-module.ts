@@ -67,7 +67,7 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 function reasonText(error: unknown): string {
   if (error instanceof OverlayUnreadableError) {
     return `your overlay file, ${error.path}, ` +
-      (error.problem === 'not-json' ? 'isn\'t valid JSON' : 'holds null, not an object with mcplServers');
+      error.phrase;
   }
   return error instanceof Error ? error.message : String(error);
 }
@@ -859,11 +859,14 @@ export class McplAdminModule implements Module {
   }
 
   private unusableOverlay(error: unknown, so?: string, again?: string): string {
-    const unreadable = error instanceof OverlayUnreadableError;
-    return `${unreadable ? reasonText(error) : `your overlay file, ${this.overlayPath}, couldn't be read (${reasonText(error)})`}` +
+    // A file whose content is wrong (not JSON, null, empty) is the agent's to fix; one that can't be read at all
+    // (a directory, no permission) is said with the read's own error, and is the operator's.
+    const content = error instanceof OverlayUnreadableError && error.problem !== 'directory' && error.problem !== 'unreadable';
+    const raw = error instanceof OverlayUnreadableError ? (error.underlying ?? error) : error;
+    return `${content ? reasonText(error) : `your overlay file, ${this.overlayPath}, couldn't be read (${reasonText(raw)})`}` +
       `${so ? `, so ${so}` : ''}. The next host start will stop on the file ` +
-      `${unreadable ? 'until it\'s fixed' : 'while it can\'t be read'}. ` +
-      (unreadable ? overlayRepair(again) : readRepair(error, again));
+      `${content ? 'until it\'s fixed' : 'while it can\'t be read'}. ` +
+      (content ? overlayRepair(again) : readRepair(raw, again));
   }
 
   private nextStart(id: string, overlay: Record<string, AgentOverlayEntry>): string {
