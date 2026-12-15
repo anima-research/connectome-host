@@ -441,8 +441,9 @@ const strategyShape = {
    * value is held to it. Count and depth limits still apply. */
   maxLiveImageBytes: nonNegativeSafeInteger().optional(),
   overBudgetGraceRatio: number().optional(),
-  /** Leave out the oldest middle messages when the plan is still over the
-   *  hard budget, instead of refusing the turn (default off). */
+  /** When the history doesn't fit the hard budget, leave part of its middle
+   *  out of the request, with a note there, instead of refusing the turn.
+   *  Off by default. */
   overBudgetElideOldest: trueOrFalse().optional(),
   enforceBudget: trueOrFalse().optional(),
   maxSpeculativeL1s: number().optional(),
