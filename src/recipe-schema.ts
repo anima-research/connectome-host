@@ -1283,6 +1283,10 @@ const mcpServerShape = {
    * defined in mcpl-servers.json. Prefer declaring needed variables in env.
    * Requires an agent-framework version with inheritEnv support. */
   inheritEnv: trueOrFalse().optional(),
+  /** Run this stdio server only while it's used: agent-framework stops it after
+   *  five idle minutes and starts it at the next call. Only for a server that
+   *  keeps nothing, and does nothing, between calls. */
+  onDemand: trueOrFalse().optional(),
   /**
    * Per-request timeout for this server's outbound JSON-RPC (tools/call,
    * tools/list, channels/*), in milliseconds. Passed through to the

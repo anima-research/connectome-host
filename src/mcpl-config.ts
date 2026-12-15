@@ -38,6 +38,8 @@ export interface ServerFileEntry {
   /** Opt in to the full host environment for stdio servers. Requires an
    * agent-framework version with inheritEnv support; prefer explicit env. */
   inheritEnv?: boolean;
+  /** Run the server only while it's used — see RecipeMcpServer.onDemand. */
+  onDemand?: boolean;
   toolPrefix?: string;
   reconnect?: boolean;
   reconnectIntervalMs?: number;
@@ -94,6 +96,7 @@ export function loadMcplServers(configPath: string): LoadedServerConfig[] {
       ...(entry.inheritEnv !== undefined
         ? { inheritEnv: checkedInheritEnv(entry.inheritEnv, `mcpl-servers.json: mcplServers.${id}`) }
         : {}),
+      ...(entry.onDemand !== undefined ? { onDemand: checkedBoolean(entry.onDemand, id, 'onDemand') } : {}),
       toolPrefix: entry.toolPrefix,
       reconnect: entry.reconnect,
       reconnectIntervalMs: entry.reconnectIntervalMs,
@@ -104,7 +107,7 @@ export function loadMcplServers(configPath: string): LoadedServerConfig[] {
       disabledTools: entry.disabledTools,
       channelSubscription: entry.channelSubscription,
       ...(entry.toolLifecycle !== undefined ? { toolLifecycle: checkedToolLifecycle(entry.toolLifecycle, id) } : {}),
-      ...(entry.toolHints !== undefined ? { toolHints: checkedToolHints(entry.toolHints, id) } : {}),
+      ...(entry.toolHints !== undefined ? { toolHints: checkedBoolean(entry.toolHints, id, 'toolHints') } : {}),
       ...(entry.presentation !== undefined ? { presentation: checkedPresentation(entry.presentation, id) } : {}),
     });
   }
@@ -117,8 +120,8 @@ function checkedInheritEnv(value: unknown, where: string): boolean {
   return value;
 }
 
-function checkedToolHints(value: unknown, id: string): boolean {
-  if (typeof value !== 'boolean') throw new Error(`mcpl-servers.json: mcplServers.${id}.toolHints must be true or false`);
+function checkedBoolean(value: unknown, id: string, field: 'onDemand' | 'toolHints'): boolean {
+  if (typeof value !== 'boolean') throw new Error(`mcpl-servers.json: mcplServers.${id}.${field} must be true or false`);
   return value;
 }
 
@@ -140,7 +143,7 @@ function checkedToolLifecycle(value: unknown, id: string): RecipeToolLifecycle {
 export const RECIPE_OVERRIDABLE_SERVER_FIELDS = [
   'channelSubscription', 'toolPrefix', 'enabledFeatureSets', 'disabledFeatureSets',
   'enabledTools', 'disabledTools', 'reconnect', 'reconnectIntervalMs', 'reconnectMaxIntervalMs',
-  'inheritEnv',
+  'inheritEnv', 'onDemand',
   // A recipe may adopt WebSocket transport for a file-defined server.
   'url', 'transport', 'token', 'access',
   // MCPL RFC-007: observation of the agent's other tool calls is per-recipe
@@ -352,7 +355,9 @@ export function readOverlayEntry(raw: unknown, opts: { strict?: boolean } = {}):
       }
     }
     if (e.reconnect !== undefined && typeof e.reconnect !== 'boolean') problems.push('its reconnect is neither true nor false');
-    if (e.toolHints !== undefined && typeof e.toolHints !== 'boolean') problems.push('its toolHints is neither true nor false');
+    for (const k of ['onDemand', 'toolHints']) {
+      if (e[k] !== undefined && typeof e[k] !== 'boolean') problems.push(`its ${k} is neither true nor false`);
+    }
     if (e.presentation !== undefined && !isServerPresentation(e.presentation)) {
       problems.push(`its presentation isn't ${SERVER_PRESENTATIONS_TEXT}`);
     }
@@ -380,9 +385,10 @@ export function readOverlayEntry(raw: unknown, opts: { strict?: boolean } = {}):
     notes.push(`its reconnect isn't true or false, so it's read as ${read}: write true or false, without quotes`);
     e.reconnect = read;
   }
-  if (e.toolHints !== undefined && typeof e.toolHints !== 'boolean') {
-    notes.push('its toolHints isn\'t true or false, so it\'s left out and the server gets the default: write true or false, without quotes');
-    delete e.toolHints;
+  for (const k of ['onDemand', 'toolHints']) {
+    if (e[k] === undefined || typeof e[k] === 'boolean') continue;
+    notes.push(`its ${k} isn't true or false, so it's left out and the server gets the default: write true or false, without quotes`);
+    delete e[k];
   }
   if (e.presentation !== undefined && !isServerPresentation(e.presentation)) {
     notes.push(`its presentation isn't ${SERVER_PRESENTATIONS_TEXT}, so it's left out, which configures the server in full: write one of those`);

@@ -76,7 +76,7 @@ export const everySetting = {
   },
   mcpServers: {
     srv: {
-      command: 'node', args: ['a'], env: { K: 'v' }, inheritEnv: false, requestTimeoutMs: 60000, url: 'ws://x',
+      command: 'node', args: ['a'], env: { K: 'v' }, inheritEnv: false, onDemand: true, requestTimeoutMs: 60000, url: 'ws://x',
       transport: 'stdio', token: 't', access: 'a', toolPrefix: 'p', enabledFeatureSets: ['a.*'], disabledFeatureSets: ['b'],
       toolHints: true, presentation: 'full', enabledTools: ['*'], disabledTools: ['x'], reconnect: true,
       reconnectIntervalMs: 1000, reconnectMaxIntervalMs: 300000, channelSubscription: 'auto',
