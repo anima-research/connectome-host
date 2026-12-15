@@ -4,7 +4,8 @@
 //
 // Contents: full raw request and a summarized-but-complete response record
 // (stop reason, usage, per-block shape, full text) on every call, plus the
-// raw provider response.
+// raw provider response. A record without the raw request lists it in parts
+// (logging-request-parts.ts).
 //
 // Each line: { type: 'call'|'error', provider, kind: 'complete'|'stream',
 //   timestamp, durationMs, requestSummary?, response?, rawRequest?,
@@ -98,9 +99,9 @@ export class LoggingProviderAdapter implements ProviderAdapter {
     return this.inner.supportsModel(modelId);
   }
 
-  private log(record: Record<string, unknown>): void {
+  private log(record: Record<string, unknown>, request?: unknown): void {
     try {
-      appendRecord(this.logPath, record);
+      appendRecord(this.logPath, record, request);
     } catch {
     }
   }
@@ -137,7 +138,7 @@ export class LoggingProviderAdapter implements ProviderAdapter {
     } catch {
       record = { ...head, summaryUnavailable: true, ...(failed ? describeError(outcome.error) : {}) };
     }
-    this.log(record);
+    this.log(record, request);
   }
 
   private recordSafely(

@@ -16,6 +16,7 @@
 import { Buffer } from 'node:buffer';
 import { appendFileSync, renameSync, statSync } from 'node:fs';
 import { boundText } from './logging-error-fields.js';
+import { forgetParts, inParts } from './logging-request-parts.js';
 
 /** Most UTF-8 bytes one line may take, its newline included. */
 export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
@@ -35,6 +36,8 @@ export function rolledCallLog(path: string): string {
 const HEAD_AND_ERROR = ['type', 'provider', 'kind', 'timestamp', 'durationMs', 'keepalive', 'error', 'errorType',
   'httpStatus', 'providerErrorCode', 'retryable', 'errorChars', 'summaryUnavailable', 'messageId', 'requestId',
   'anomaly'];
+
+const REQUEST_FIELDS = ['rawRequest', 'request', 'partsFrom', 'parts'];
 
 const MAX_LAST_RESORT_TOOL_NAMES = 32;
 
@@ -128,7 +131,7 @@ export function serializeRecordOutcome(record: Record<string, unknown>): Seriali
     const truncated = whole === undefined
       ? 'raw request dropped (the record could not be serialized)'
       : 'raw request dropped (record exceeded size guard)';
-    const withoutRequest = without(record, ['rawRequest'], truncated);
+    const withoutRequest = without(record, REQUEST_FIELDS, truncated);
     if (withoutRequest !== undefined && fits(withoutRequest)) {
       return { line: withoutRequest + '\n', kept: 'without-raw-request', truncated };
     }
@@ -136,19 +139,41 @@ export function serializeRecordOutcome(record: Record<string, unknown>): Seriali
   const truncated = whole === undefined
     ? 'raw bodies dropped (they could not be serialized)'
     : 'raw bodies dropped (record exceeded size guard)';
-  const withoutRaw = without(record, ['rawRequest', 'rawResponse'], truncated);
+  const withoutRaw = without(record, [...REQUEST_FIELDS, 'rawResponse'], truncated);
   if (withoutRaw !== undefined && fits(withoutRaw)) return { line: withoutRaw + '\n', kept: 'without-raw-bodies', truncated };
   const last = lastResort(record, withoutRaw === undefined);
   return { line: last.line + '\n', kept: 'head-only', truncated: last.truncated };
 }
 
-/** Append one record to the call log, moving a full log aside first. A log
- *  that can't be moved is appended to, so no record is lost to it. */
-export function appendRecord(path: string, record: Record<string, unknown>): SerializedRecord {
-  const serialized = serializeRecordOutcome(record);
+/**
+ * Append one record to the call log, moving a full log aside first. A log that
+ * can't be moved is appended to, so no record is lost to it. A record that
+ * doesn't keep `rawRequest` whole lists `request` in parts.
+ */
+export function appendRecord(path: string, record: Record<string, unknown>, request?: unknown): SerializedRecord {
+  const serialize = (): SerializedRecord => {
+    if (!request || typeof request !== 'object' || (record.rawRequest ?? null) !== null) return serializeRecordOutcome(record);
+    try {
+      return serializeRecordOutcome({ ...record, ...inParts(path, request) });
+    } catch {
+      forgetParts(path);
+      return serializeRecordOutcome(record);
+    }
+  };
+  let serialized = serialize();
   try {
-    if (!capturing() && statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) renameSync(path, rolledCallLog(path));
+    if (!capturing() && statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) {
+      renameSync(path, rolledCallLog(path));
+      forgetParts(path);
+      serialized = serialize();
+    }
   } catch { }
-  appendFileSync(path, serialized.line);
+  try {
+    appendFileSync(path, serialized.line);
+  } catch (error) {
+    forgetParts(path);
+    throw error;
+  }
+  if (serialized.kept !== 'whole') forgetParts(path);
   return serialized;
 }

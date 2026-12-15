@@ -2,7 +2,8 @@
 // reason, and any error to the same `llm-calls.<iso>.jsonl` file the
 // Anthropic path uses. Request summaries always include tool NAMES,
 // message/system sizes, and the stop sequences; the full raw request is
-// retained only on errors. Responses log stop_reason, usage, and
+// retained only on errors, and a success lists its request in parts
+// (logging-request-parts.ts). Responses log stop_reason, usage, and
 // content-block shape (type + size per block) on every call.
 //
 // Each line: { type: 'call'|'error', kind: 'complete'|'stream', timestamp,
@@ -75,9 +76,9 @@ export class LoggingBedrockAdapter extends BedrockAdapter {
     this.logPath = logPath;
   }
 
-  private log(record: Record<string, unknown>): void {
+  private log(record: Record<string, unknown>, request?: unknown): void {
     try {
-      appendRecord(this.logPath, record);
+      appendRecord(this.logPath, record, request);
     } catch {
     }
   }
@@ -104,7 +105,7 @@ export class LoggingBedrockAdapter extends BedrockAdapter {
       } catch {
         record = { ...head, summaryUnavailable: true, ...errorFields };
       }
-      this.log(record);
+      this.log(record, rawRequest);
     } catch {
     }
   }

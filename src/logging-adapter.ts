@@ -4,7 +4,8 @@
 // refusals, anomalous responses, and the first failing request of each kind
 // of error in a cache lineage's run of failures, within a budget per log,
 // where forensic inspection matters (a keepalive poke's only with full
-// payloads: see below).
+// payloads: see below). A complete() or stream() record without it lists its
+// request in parts (logging-request-parts.ts).
 //
 // "Raw" means the actual Anthropic API payload (post-buildRequest,
 // including `thinking`, tool definitions in Anthropic shape, etc.) and the
@@ -646,9 +647,9 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
   private readonly warnedEffort = new Set<string>();
   private readonly warnedThinking = new Set<string>();
 
-  private log(record: Record<string, unknown>): LogOutcome {
+  private log(record: Record<string, unknown>, request?: unknown): LogOutcome {
     try {
-      const { kept, truncated } = appendRecord(this.logPath, record);
+      const { kept, truncated } = appendRecord(this.logPath, record, request);
       return truncated === undefined ? { written: true, kept } : { written: true, kept, truncated };
     } catch (err) {
       const message = guarded(() => (err instanceof Error ? err.message : String(err)));
@@ -963,7 +964,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
       } catch {
         record = { ...head, ...ids, summaryUnavailable: true, ...errorFields };
       }
-      const saved = this.log(record);
+      const saved = this.log(record, rawRequest);
       if (remember !== undefined && saved.written && saved.kept === 'whole') this.rememberFailedRequest(remember);
       if (anomaly) {
         try {

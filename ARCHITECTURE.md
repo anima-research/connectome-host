@@ -374,6 +374,11 @@ queued.
 
 ## Failure handling and observability
 
+- **What the model saw** — `llm-calls` is the one record of it. Every call's
+  record but a keepalive poke's holds its request, whole as `rawRequest` or as
+  `request`, a list of numbered parts that each file writes once.
+  `scripts/llm-calls-requests.ts <file>` puts them back together. Base64 media
+  is there as its size and SHA-256.
 - **Wire logs** — `llm-calls.<iso>.jsonl` per process (request summaries,
   usage, timing, errors; raw requests on refusals, on anomalous responses
   (a client `tool_use` under a stop reason other than `tool_use`), and on
