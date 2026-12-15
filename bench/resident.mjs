@@ -19,7 +19,8 @@
 //   --paced 40         turns before those, one every 1.5 s, for bytes per turn:
 //                      the store syncs on a 1 s timer, so back-to-back turns
 //                      share a sync that a resident's turns each pay for
-//   --idle 60          seconds of the idle window
+//   --idle 60          seconds of each idle window: one left alone, one with a
+//                      supervisor's GET /healthz every 1.2 s
 //   --json             print the result as JSON too
 //
 // Every leg prints one row. `written` is what the host passed to write calls
@@ -50,7 +51,7 @@ const MODEL = 'claude-opus-4-6';
 const recipe = {
   name: 'Resident benchmark',
   agent: { name: 'agent', provider: 'anthropic', model: MODEL, systemPrompt: 'You are a synthetic resident.', timezone: 'UTC' },
-  modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: false },
+  modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: { host: '127.0.0.1' } },
 };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const mb = (bytes) => bytes / 1048576;
@@ -104,6 +105,7 @@ async function makeStore(path) {
       cm.addMessage(i % 2 ? 'agent' : 'user', [{ type: 'text', text: prose(100 + 700 * random()) }], at(i));
     }
     if (i % 4 === 0) store.appendToStateJson('framework/inference-log', { timestamp: i, agentName: 'agent', success: true, durationMs: 900, usage: { input: 1000, output: 100 }, note: prose(300) });
+    for (let k = 0; k < 3; k++) store.appendJson('bench/event', { kind: 'trace', at: i, note: prose(60) });
     if (i % every === every - 1) {
       const child = await cm.derive({ branch: `side-${i}`, strategy: strategy() });
       for (let k = 0; k < 20; k++) child.addMessage(k % 2 ? 'agent' : 'user', [{ type: 'text', text: prose(300) }], at(k));
@@ -254,6 +256,10 @@ async function startHost(work, model) {
 
 async function measure(work) {
   const model = await fakeModel();
+  const free = createServer().listen(0, '127.0.0.1');
+  await new Promise((done) => free.once('listening', done));
+  recipe.modules.webui.port = free.address().port;
+  await new Promise((done) => free.close(done));
   writeFileSync(join(work, 'recipe.json'), JSON.stringify(recipe));
   // The first start pays once for what a resident's restarts don't: bun's
   // transpiler cache and whatever this build adds to a store it hasn't opened.
@@ -292,6 +298,12 @@ async function measure(work) {
   leg('settle');
   await sleep(n('idle') * 1000);
   leg('idle');
+  for (const end = Date.now() + n('idle') * 1000; Date.now() < end;) {
+    const [answer] = await Promise.all([fetch(`http://127.0.0.1:${recipe.modules.webui.port}/healthz`), sleep(1200)]);
+    if (!answer.ok) throw new Error(`/healthz answered ${answer.status}`);
+    await answer.arrayBuffer();
+  }
+  leg('health');
   const stopMs = await stop();
   files.stop();
   model.server.close();
@@ -300,7 +312,7 @@ async function measure(work) {
 
 function report({ firstStartMs, startMs, stopMs, legs }) {
   const by = Object.fromEntries(legs.map((l) => [l.name, l]));
-  const { open, idle } = by, paced = by['paced turns'], fast = by['fast turns'];
+  const { open, idle, health } = by, paced = by['paced turns'], fast = by['fast turns'];
   const per = (total, count) => (count ? total / count : 0);
   console.log(`first start ${(firstStartMs / 1000).toFixed(1)} s, start ${(startMs / 1000).toFixed(1)} s, stop ${(stopMs / 1000).toFixed(1)} s`);
   console.log('leg          seconds   RSS MB  peak MB    CPU %  written MB  to disk MB  model calls');
@@ -312,7 +324,7 @@ function report({ firstStartMs, startMs, stopMs, legs }) {
     `written per turn          ${per(paced.writtenMb, paced.turns).toFixed(2)} MB (paced), ${per(fast.writtenMb, fast.turns).toFixed(2)} MB (back to back)`,
     `CPU per turn              ${per(fast.cpuMs, fast.turns).toFixed(0)} ms`,
     `written per idle minute   ${(idle.writtenMb / idle.seconds * 60).toFixed(2)} MB`,
-    `idle CPU                  ${idle.cpuPercent.toFixed(2)} %`, `start time                ${(startMs / 1000).toFixed(1)} s`,
+    `idle CPU                  ${idle.cpuPercent.toFixed(2)} % (${health.cpuPercent.toFixed(2)} % with 50 health checks a minute)`, `start time                ${(startMs / 1000).toFixed(1)} s`,
   ].join('\n'));
 }
 
