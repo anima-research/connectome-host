@@ -12,6 +12,7 @@ import type {
 } from '@animalabs/agent-framework';
 import type { Agent, AgentFramework, AgentRecord } from '@animalabs/agent-framework';
 import { AgentStoppedError, KnowledgeStrategy, formatZonedDateTime, resolveTimeZone, storeOwnRow, storedInjectionMarkOf, taskForkSpec, workerSpec } from '@animalabs/agent-framework';
+import type { Recipe } from '../recipe.js';
 import { compiledWithoutStoredInjections } from '../stored-injection.js';
 import { isToolResultContent, isToolUseContent } from '@animalabs/membrane';
 import type { ContentBlock } from '@animalabs/membrane';
@@ -25,6 +26,8 @@ import { getDefaultModelLimits } from '../model-limits.js';
 
 export interface SubagentModuleConfig {
   provider?: string;
+  /** The recipe's agent block: `agentConfig` reads what a subagent shares with the resident from it. */
+  agent?: Partial<Recipe['agent']>;
   formatter?: 'native' | 'anthropic-xml';
   /**
    * The recipe's explicit `agent.promptCaching`, when it sets one. Each
