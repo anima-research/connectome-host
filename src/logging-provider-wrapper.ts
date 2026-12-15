@@ -68,6 +68,13 @@ function summarizeResponse(response: ProviderResponse, convention: ProviderAdapt
   };
 }
 
+/** OpenAI's Responses API sends the request's instructions and tools back in every response. */
+function withoutEcho(raw: unknown): unknown {
+  if (raw === null || typeof raw !== 'object') return raw ?? null;
+  const { instructions, tools, ...rest } = raw as Record<string, unknown>;
+  return rest;
+}
+
 export class LoggingProviderAdapter implements ProviderAdapter {
   readonly name: string;
 
@@ -131,7 +138,7 @@ export class LoggingProviderAdapter implements ProviderAdapter {
         requestSummary: summarizeRequest(request),
         rawRequest: request,
         ...('response' in outcome
-          ? { response: summarizeResponse(outcome.response, this.usageCacheConvention), rawResponse: outcome.response.raw ?? null }
+          ? { response: summarizeResponse(outcome.response, this.usageCacheConvention), rawResponse: withoutEcho(outcome.response.raw) }
           : {}),
         ...(failed ? describeError(outcome.error) : {}),
       };
