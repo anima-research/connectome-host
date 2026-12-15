@@ -36,7 +36,6 @@ export interface InstructionsModuleConfig {
   header?: string;
   maxBytes?: number;
   position?: 'system' | 'beforeUser' | 'afterUser';
-  timeoutMs?: number;
   agentName: string;
 }
 
@@ -44,7 +43,6 @@ export const DEFAULT_INSTRUCTIONS_PATH = 'instructions/AGENTS.md';
 export const DEFAULT_INSTRUCTIONS_HEADER =
   '# Shared operating instructions (live document)';
 export const DEFAULT_INSTRUCTIONS_MAX_BYTES = 32768;
-export const DEFAULT_INSTRUCTIONS_TIMEOUT_MS = 2000;
 
 export class InstructionsModule implements Module {
   readonly name = 'instructions';
@@ -52,8 +50,9 @@ export class InstructionsModule implements Module {
   // agent-framework's registry skips a module whose gatherContext answers
   // after its budget, 15 s unless the module declares one. The read's own
   // budget is three quarters of this one (readBudgetMs), so a read that hangs
-  // raises the alert before the registry gives up on the turn.
-  readonly contextTimeoutMs: number;
+  // raises the alert before the registry gives up on the turn. It's wall time,
+  // so it must outlast a host holding the event loop; a hung read costs it once.
+  readonly contextTimeoutMs: number = 15_000;
 
   private readonly path: string;
   private readonly header: string;
@@ -74,7 +73,6 @@ export class InstructionsModule implements Module {
     this.header = config.header ?? DEFAULT_INSTRUCTIONS_HEADER;
     this.maxBytes = config.maxBytes ?? DEFAULT_INSTRUCTIONS_MAX_BYTES;
     this.position = config.position ?? 'system';
-    this.contextTimeoutMs = config.timeoutMs ?? DEFAULT_INSTRUCTIONS_TIMEOUT_MS;
     this.agentName = config.agentName;
   }
 

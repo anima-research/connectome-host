@@ -104,11 +104,15 @@ describe('InstructionsModule', () => {
 
   test('exposes the shared-contract defaults', () => {
     expect(DEFAULT_INSTRUCTIONS_PATH).toBe('instructions/AGENTS.md');
-    expect(new InstructionsModule({ agentName: 'resident' }).contextTimeoutMs).toBe(2000);
+    expect(new InstructionsModule({ agentName: 'resident' }).contextTimeoutMs).toBe(15_000);
   });
 
-  test('takes the recipe\'s timeoutMs as its context timeout', () => {
-    expect(new InstructionsModule({ agentName: 'resident', timeoutMs: 30_000 }).contextTimeoutMs).toBe(30_000);
+  test('a turn that holds the event loop for 2 s still gets the document', async () => {
+    writeFileSync(join(dir, 'AGENTS.md'), 'Always be excellent.\n');
+    const mod = await moduleOver(workspaceOver('instructions'));
+    const injections = mod.gatherContext('resident');
+    Bun.sleepSync(2_000);
+    expect(textOf(await injections)).toContain('Always be excellent.');
   });
 
   test('honors custom path, header, and position', async () => {
