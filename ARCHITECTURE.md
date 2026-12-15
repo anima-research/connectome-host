@@ -420,7 +420,7 @@ Under `$DATA_DIR` (default `./data`):
 | `sessions/<id>/operator-actions.jsonl` | Operator surgery log. |
 | `sessions/<id>/mcpl-stderr/<server>.log` | MCPL server stderr. |
 | `sessions/<id>.import-source.json` | Provenance sidecar written by the importers. |
-| `llm-calls.<iso>.jsonl` | Provider call log, one per process. |
+| `llm-calls.<iso>.jsonl`, `llm-calls.<iso>.1.jsonl` | Provider call log, one per process; `.1` is the log rolled over at 64 MiB. |
 | `lessons.json` | Lesson store (shared by every session in the data dir). |
 | `model-facts.json`, `thinking-binding.json` | What Anthropic's Models API said of the recipe's models (window, output, effort levels, thinking types, lifecycle), and what the start-up probe found this account does with a signed thinking block; both read at start, kept for the next. |
 | `observers.json`, `identity-key.pem` | WebUI observer grants; identity keypair, with its registration's record `identity-key.json`, which names the home the pair belongs to. Every other home's pair (`modules.identity.home` and `homes`) is `identity-key.<home>.pem` and `.json`. |

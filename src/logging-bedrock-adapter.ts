@@ -22,9 +22,8 @@ import type {
   ProviderRequestOptions,
   StreamCallbacks,
 } from '@animalabs/membrane';
-import { appendFileSync } from 'node:fs';
 import { describeErrorObject } from './logging-error-fields.js';
-import { serializeRecord } from './logging-record.js';
+import { appendRecord } from './logging-record.js';
 
 type BedrockConfig = ConstructorParameters<typeof BedrockAdapter>[0];
 
@@ -78,7 +77,7 @@ export class LoggingBedrockAdapter extends BedrockAdapter {
 
   private log(record: Record<string, unknown>): void {
     try {
-      appendFileSync(this.logPath, serializeRecord(record));
+      appendRecord(this.logPath, record);
     } catch {
     }
   }

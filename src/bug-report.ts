@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { applyAgentOverlay, loadMcplServers, mergeRecipeServers } from './mcpl-config.js';
 import { CALL_LOG_READ_BUDGET, readLinesFromEnd } from './call-log-tail.js';
+import { rolledCallLog } from './logging-record.js';
 import { SESSION_MARKER, ROLLOVER_NOTICE, reopenedLive } from './session-marker.js';
 
 export const BUG_REPORT_REPO = 'anima-research/connectome-host';
@@ -862,7 +863,13 @@ export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
     let truncated = false;
     let readable = true;
     try {
-      truncated = readLinesFromEnd(callLog, CALL_LOG_READ_BUDGET, (line) => { newestFirst.push(line); }).truncated;
+      let budget = CALL_LOG_READ_BUDGET;
+      for (const path of [callLog, rolledCallLog(callLog)]) {
+        if (truncated || !existsSync(path)) break;
+        const read = readLinesFromEnd(path, budget, (line) => { newestFirst.push(line); });
+        budget -= read.bytes;
+        truncated = read.truncated;
+      }
     } catch {
       newestFirst.length = 0;
       readable = false;

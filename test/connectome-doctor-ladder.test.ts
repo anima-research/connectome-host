@@ -804,6 +804,15 @@ describe.skipIf(ladderUnrunnable)('the ladder\'s inference stage', () => {
     JSON.stringify({ timestamp: new Date(s * 1000).toISOString(), kind, rawResponse: { stop_reason: stop } });
   const STARTED = 'llm-calls.2026-11-12T11-02-38-066Z.jsonl';
 
+  test('a turn\'s call in the log that just rolled over is found', async () => {
+    const at = await install({ listens: true, mainPidNow: '0' });
+    const moved = join(at.work, 'data', STARTED.replace('.jsonl', '.1.jsonl'));
+    writeFileSync(moved, `${row(at.now - 9, 'stream')}\n`);
+    utimesSync(moved, at.now - 9, at.now - 9);
+    writeFileSync(join(at.work, 'data', STARTED), `${row(at.now - 7, 'complete')}\n`);
+    expect(ladder(at).out).toMatch(/inference \(llm call\) .*stop=end_turn/);
+  });
+
   test('with only calls that aren\'t a turn\'s since the host last started, it says so, counting them', async () => {
     const at = await install({ listens: true, mainPidNow: '0' });
     writeFileSync(join(at.work, 'data', STARTED),

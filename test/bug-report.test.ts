@@ -657,6 +657,25 @@ describe('what the report says about itself', () => {
     }
   });
 
+  test('the hour\'s calls are counted across a call log that rolled over', () => {
+    const dir = scratch();
+    try {
+      const record = (fields: Record<string, unknown>) => JSON.stringify({
+        kind: 'stream', timestamp: '2026-10-11T23:40:00.000Z', durationMs: 900, ...fields,
+      }) + '\n';
+      writeFileSync(join(dir, CALL_LOG.replace('.jsonl', '.1.jsonl')),
+        record({ type: 'call' }) + record({ type: 'error', httpStatus: 529, errorType: 'server', retryable: true }));
+      writeFileSync(join(dir, CALL_LOG), record({ type: 'error', httpStatus: 400, errorType: 'invalid_request', retryable: false }));
+      const facts = gatherBugReportFacts({
+        now: NOW, mode: 'batch', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined, callLog: join(dir, CALL_LOG),
+      });
+      expect(facts.providerCalls).toMatchObject({ calls: 3, failed: 2, skipped: 0, truncated: false, readable: true });
+      expect(facts.providerCalls!.recent.map((f) => f.status)).toEqual([400, 529]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a call log that isn't there, and one that can't be read, are told apart", () => {
     const dir = scratch();
     try {

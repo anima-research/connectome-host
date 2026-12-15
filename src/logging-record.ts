@@ -14,10 +14,21 @@
 // the handles a call is reported upstream by (the last step bounded).
 
 import { Buffer } from 'node:buffer';
+import { appendFileSync, renameSync, statSync } from 'node:fs';
 import { boundText } from './logging-error-fields.js';
 
 /** Most UTF-8 bytes one line may take, its newline included. */
 export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+
+/** A call log that a record would take past this moves aside first. It is as
+ *  much as /bug and the call ledger read back. */
+export const CALL_LOG_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Where a full call log moves, over the one before. The name still matches
+ *  `llm-calls.*.jsonl`, so whatever reads the logs by that name reads it. */
+export function rolledCallLog(path: string): string {
+  return path.replace(/(\.jsonl)?$/, '.1.jsonl');
+}
 
 const HEAD_AND_ERROR = ['type', 'provider', 'kind', 'timestamp', 'durationMs', 'keepalive', 'error', 'errorType',
   'httpStatus', 'providerErrorCode', 'retryable', 'errorChars', 'summaryUnavailable', 'messageId', 'requestId',
@@ -127,4 +138,15 @@ export function serializeRecordOutcome(record: Record<string, unknown>): Seriali
   if (withoutRaw !== undefined && fits(withoutRaw)) return { line: withoutRaw + '\n', kept: 'without-raw-bodies', truncated };
   const last = lastResort(record, withoutRaw === undefined);
   return { line: last.line + '\n', kept: 'head-only', truncated: last.truncated };
+}
+
+/** Append one record to the call log, moving a full log aside first. A log
+ *  that can't be moved is appended to, so no record is lost to it. */
+export function appendRecord(path: string, record: Record<string, unknown>): SerializedRecord {
+  const serialized = serializeRecordOutcome(record);
+  try {
+    if (statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) renameSync(path, rolledCallLog(path));
+  } catch { }
+  appendFileSync(path, serialized.line);
+  return serialized;
 }

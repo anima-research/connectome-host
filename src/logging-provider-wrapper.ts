@@ -23,9 +23,8 @@ import type {
   ProviderRequestOptions,
   StreamCallbacks,
 } from '@animalabs/membrane';
-import { appendFileSync } from 'node:fs';
 import { describeError } from './logging-error-fields.js';
-import { serializeRecord } from './logging-record.js';
+import { appendRecord } from './logging-record.js';
 
 function summarizeRequest(request: ProviderRequest): Record<string, unknown> {
   const msgs = (request.messages ?? []) as Array<{ role?: string; content?: unknown }>;
@@ -101,7 +100,7 @@ export class LoggingProviderAdapter implements ProviderAdapter {
 
   private log(record: Record<string, unknown>): void {
     try {
-      appendFileSync(this.logPath, serializeRecord(record));
+      appendRecord(this.logPath, record);
     } catch {
     }
   }

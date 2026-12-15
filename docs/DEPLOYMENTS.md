@@ -163,7 +163,10 @@ under the working directory):
 - Routing decisions go to stderr, as `[routeSpeech] …` and `[routing] …` lines.
   In readline mode they go to `data/readline-error.log` instead (below).
 - Raw model calls go to `data/llm-calls.<iso>.jsonl`, a new file at each start
-  of the process. The file is for forensics, and it is large.
+  of the process. The file is for forensics, and it is large. A record that
+  would take it past 64 MiB moves it to `llm-calls.<iso>.1.jsonl` first, over
+  the one moved before, so one process keeps at most 128 MiB. To keep more of a
+  `LLM_CALLS_FULL_PAYLOADS=1` capture, copy that file away as it appears.
 - `logs/failures.log` holds JSONL records of failures and ops alerts (below).
   Its path is relative to the process's **working directory**, not to
   `DATA_DIR`.

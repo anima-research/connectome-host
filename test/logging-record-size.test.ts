@@ -1,11 +1,11 @@
 import { describe, test, expect, afterEach } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LoggingAnthropicAdapter } from '../src/logging-adapter.js';
 import { LoggingBedrockAdapter } from '../src/logging-bedrock-adapter.js';
 import { LoggingProviderAdapter } from '../src/logging-provider-wrapper.js';
-import { MAX_RECORD_BYTES, serializeRecord } from '../src/logging-record.js';
+import { CALL_LOG_MAX_BYTES, MAX_RECORD_BYTES, serializeRecord } from '../src/logging-record.js';
 import { parseLoggedCall } from '../src/call-ledger.js';
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -78,6 +78,42 @@ function line(record: Record<string, unknown>) {
 const response = { stop_reason: 'end_turn', usage: { input_tokens: 12, output_tokens: 34, cache_read_input_tokens: 5_000, cache_creation_input_tokens: 0 } };
 const call = { type: 'call', provider: 'unit-test', kind: 'stream', timestamp: '2026-10-19T00:00:00.000Z', durationMs: 3, requestSummary: { model: 'unit-test', messages: 2 } };
 const BIG = 'x'.repeat(CAP + 1);
+
+// A file of `bytes` that starts with `text`; the rest is a hole, so it takes no disk.
+function fill(path: string, text: string, bytes: number): void {
+  writeFileSync(path, text);
+  truncateSync(path, bytes);
+}
+for (const [name, make] of Object.entries(factories)) {
+  test(`${name}: a record that would take the log past its size moves the log aside first, over the one moved before`, () => {
+    const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
+    const p = join(d, 'llm-calls.test.jsonl');
+    const moved = join(d, 'llm-calls.test.1.jsonl');
+    const earlier = join(d, 'llm-calls.an-earlier-run.jsonl');
+    writeFileSync(earlier, 'kept\n');
+    const adapter = make(p) as unknown as { log(r: object): void };
+    const line = JSON.stringify(head) + '\n';
+    for (const round of ['first', 'second']) {
+      fill(p, round, CALL_LOG_MAX_BYTES - line.length);
+      adapter.log(head);
+      expect(statSync(p).size).toBe(CALL_LOG_MAX_BYTES);
+      adapter.log(head);
+      expect(readFileSync(p, 'utf8')).toBe(line);
+      expect(statSync(moved).size).toBe(CALL_LOG_MAX_BYTES);
+      expect(readFileSync(moved).subarray(0, round.length).toString()).toBe(round);
+    }
+    expect(readdirSync(d).sort()).toEqual(['llm-calls.an-earlier-run.jsonl', 'llm-calls.test.1.jsonl', 'llm-calls.test.jsonl']);
+    expect(readFileSync(earlier, 'utf8')).toBe('kept\n');
+  });
+}
+test('a full log that can\'t be moved aside still takes the record', () => {
+  const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
+  const p = join(d, 'llm-calls.test.jsonl');
+  mkdirSync(join(d, 'llm-calls.test.1.jsonl'));
+  fill(p, '', CALL_LOG_MAX_BYTES);
+  (factories.generic(p) as unknown as { log(r: object): void }).log(head);
+  expect(statSync(p).size).toBe(CALL_LOG_MAX_BYTES + JSON.stringify(head).length + 1);
+});
 
 describe('serializeRecord drops parts in order, each step checked against the cap', () => {
   test('a record whose line fills the cap exactly, its newline included, is written whole; one byte more drops its raw bodies', () => {

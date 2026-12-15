@@ -61,10 +61,9 @@ import type {
   KeepaliveCall,
 } from '@animalabs/membrane';
 import { createHash } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
 import { parseLoggedCall, summarizeCacheControls, type ProviderCallRecord } from './call-ledger.js';
 import { describeErrorObject } from './logging-error-fields.js';
-import { MAX_RECORD_BYTES, serializeRecordOutcome, type RecordKept } from './logging-record.js';
+import { appendRecord, MAX_RECORD_BYTES, type RecordKept } from './logging-record.js';
 
 export type ReasoningGetter = () => {
   enabled: boolean;
@@ -649,8 +648,7 @@ export class LoggingAnthropicAdapter extends AnthropicAdapter {
 
   private log(record: Record<string, unknown>): LogOutcome {
     try {
-      const { line, kept, truncated } = serializeRecordOutcome(record);
-      appendFileSync(this.logPath, line);
+      const { kept, truncated } = appendRecord(this.logPath, record);
       return truncated === undefined ? { written: true, kept } : { written: true, kept, truncated };
     } catch (err) {
       const message = guarded(() => (err instanceof Error ? err.message : String(err)));
