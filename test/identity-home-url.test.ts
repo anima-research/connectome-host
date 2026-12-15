@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,6 +58,31 @@ describe('identity homeUrls', () => {
       expect(await m.accessFor('svc')).toBe('aid1.t.x');
       expect(seen).toEqual([`${NEAR}/token`, 'https://id.test/token']);
     }
+  });
+
+  test('a near URL that times out leaves https://<home> what is left of one 15 s deadline, not 15 s more', async () => {
+    const seen: string[] = [];
+    const timeouts: number[] = [];
+    let clock = Date.now();
+    const m = await registered(seen, (u) => {
+      if (u.origin === 'https://id.test') return token();
+      clock += timeouts[timeouts.length - 1]!; // the near URL stalls until its own timeout
+      return Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' });
+    });
+    const now = spyOn(Date, 'now').mockImplementation(() => clock);
+    const timeout = spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      timeouts.push(ms);
+      return new AbortController().signal;
+    });
+    try {
+      expect(await m.accessFor('svc')).toBe('aid1.t.x');
+    } finally {
+      now.mockRestore();
+      timeout.mockRestore();
+    }
+    expect(seen).toEqual([`${NEAR}/token`, 'https://id.test/token']);
+    expect(timeouts.length).toBe(2);
+    expect(timeouts[0]! + timeouts[1]!).toBeLessThanOrEqual(15_000);
   });
 
   test('an answer from the home itself is final', async () => {
