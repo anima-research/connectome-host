@@ -1,31 +1,16 @@
-// What a long-lived resident costs: memory, disk writes, CPU and start time of
-// a real host (`bun src/index.ts --headless`) on a synthetic store, with a fake
-// model answering over HTTP from this process, so none of its work is counted.
-// Linux only: it reads the host's /proc files.
+// What a long-lived resident costs: memory, disk writes, CPU and start time of a
+// real host on a synthetic store, with a fake model answering over HTTP from this
+// process, so none of its work is counted. Linux only: it reads /proc.
 //
-//   bun bench/resident.mjs                          # make a store, then measure
-//   bun bench/resident.mjs --make /tmp/store        # only make a store
-//   bun bench/resident.mjs --store /tmp/store       # measure a copy of that one
+//   bun bench/resident.mjs                      # make a store, then measure
+//   bun bench/resident.mjs --make /tmp/store    # only make one
+//   bun bench/resident.mjs --store /tmp/store   # measure a copy of that one
 //
-// Compare two builds on ONE store made once with --make: a change can alter how
-// a store is written as well as how it is read. To measure a change in another
-// package, put that build in node_modules/@animalabs/<package> first; the first
-// line printed says which builds ran.
-//
-//   --messages 20000   messages in the store (about 1 KB each on average, with
-//                      5% tool results of up to 60 KB and 1% images of 150 KB)
-//   --branches 8       side branches, each inheriting the whole history
-//   --turns 1000       turns run back to back
-//   --paced 40         turns before those, one every 1.5 s, for bytes per turn:
-//                      the store syncs on a 1 s timer, so back-to-back turns
-//                      share a sync that a resident's turns each pay for
-//   --idle 60          seconds of each idle window: one left alone, one with a
-//                      supervisor's GET /healthz every 1.2 s
-//   --json             print the result as JSON too
-//
-// Every leg prints one row. `written` is what the host passed to write calls
-// (/proc io wchar) and `to disk` is what reached the block device (write_bytes,
-// always 0 on tmpfs). The per-file lines count a replaced file at its full size.
+// Compare builds on ONE store: a change can alter how a store is written too.
+// bench/use.sh puts another build of a package in node_modules. The --paced turns
+// come first, one every 1.5 s: the store syncs on a 1 s timer, so back-to-back
+// turns (--turns) share a sync that a resident's turns each pay for. `written` is
+// what the host passed to write calls, `to disk` what reached the device.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -42,7 +27,7 @@ const root = resolve(import.meta.dir, '..');
 const { values: opt } = parseArgs({
   options: {
     make: { type: 'string' }, store: { type: 'string' }, json: { type: 'boolean' },
-    messages: { type: 'string', default: '20000' }, branches: { type: 'string', default: '8' },
+    messages: { type: 'string', default: '5000' }, branches: { type: 'string', default: '8' },
     turns: { type: 'string', default: '1000' }, paced: { type: 'string', default: '40' }, idle: { type: 'string', default: '60' },
   },
 });
@@ -110,6 +95,9 @@ async function makeStore(path) {
       const child = await cm.derive({ branch: `side-${i}`, strategy: strategy() });
       for (let k = 0; k < 20; k++) child.addMessage(k % 2 ? 'agent' : 'user', [{ type: 'text', text: prose(300) }], at(k));
       child.close();
+      // Opened once more, as after a restart: only an opened branch gets field
+      // indexes of its own, which are most of an old store's state-indexes.bin.
+      (await ContextManager.open({ store: store.view(`side-${i}`), namespace: 'agents/agent', strategy: strategy() })).close();
     }
     // Fold as a resident would have, so opening the store has no backlog.
     if (i % 50 === 0) await fold(64);
