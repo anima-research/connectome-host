@@ -52,6 +52,8 @@ export interface StrategyFactoryContext {
   timeZone: string;
 }
 
+/** Must build a new instance for each call: the agent and each fork of it need
+ *  one of their own. */
 export type StrategyFactory = (ctx: StrategyFactoryContext) => ContextStrategy;
 
 export interface ModuleFactoryContext {
@@ -64,12 +66,11 @@ export interface ModuleFactoryContext {
   config: Record<string, unknown>;
   /** The name the framework runs the recipe's agent under. */
   agentName: string;
-  /** A new instance of the agent's context strategy for each call: a
-   *  strategy holds state and is never shared. */
+  /** A new instance of the agent's context strategy for each call, voiced as
+   *  the agent: for a fork `deriveAgent` makes in its default `shared` mode,
+   *  one call per fork. The host's compression alerts don't watch it. */
   strategyFactory: () => ContextStrategy;
 }
-
-export type ExtensionModuleHost = Omit<ModuleFactoryContext, 'config'>;
 
 export type ModuleFactory = (ctx: ModuleFactoryContext) => Module;
 
@@ -103,8 +104,19 @@ export function isBuiltinStrategyType(type: string): boolean {
   return (BUILTIN_STRATEGY_TYPES as readonly string[]).includes(type);
 }
 
-export function instantiateExtensionModules(registry: ExtensionRegistry, host: ExtensionModuleHost): Module[] {
-  return registry.modules.map((entry) => entry.factory({ ...host, config: entry.config }));
+/** `build`, refusing an instance it already returned: a strategy holds the
+ *  state of one context manager, and detaching it from one detaches it from
+ *  all, so a shared one would stop the agent's compression with its fork's. */
+export function freshStrategies(build: () => ContextStrategy): () => ContextStrategy {
+  const returned = new WeakSet<ContextStrategy>();
+  return () => {
+    const strategy = build();
+    if (returned.has(strategy)) {
+      throw new Error('the strategy factory an extension registered returned an instance already in use; it must build a new one for each call');
+    }
+    returned.add(strategy);
+    return strategy;
+  };
 }
 
 export function emptyExtensionRegistry(): ExtensionRegistry {
