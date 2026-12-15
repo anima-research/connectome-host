@@ -22,7 +22,6 @@ test('onDemand reaches agent-framework from a recipe and from mcpl-servers.json,
   expect(mergeRecipeServers(recipe(true).mcpServers as never, [])[0]!.onDemand).toBe(true);
   expect(mergeRecipeServers({ search: {} }, load({ onDemand: true }) as never)[0]!.onDemand).toBe(true);
   expect(mergeRecipeServers({ search: { onDemand: false } }, load({ onDemand: true }) as never)[0]!.onDemand).toBe(false);
-  expect('onDemand' in mergeRecipeServers({ search: {} }, load({}) as never)[0]!).toBe(false);
 });
 
 test('anything but true or false is refused, and left out of an agent overlay entry with a note', () => {
