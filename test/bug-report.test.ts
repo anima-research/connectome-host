@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, devNull } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AgentFramework } from '@animalabs/agent-framework';
@@ -41,11 +41,21 @@ function fakeScope(realpath: (file: string) => string | null = (file) => file): 
   return {
     hostRoot: ROOT,
     tracked: null,
+    unlisted: false,
     packageRoots: new Map([['agent-framework', join(ROOT, 'node_modules/@animalabs/agent-framework')]]),
     realpath,
   };
 }
 const SESSION_FILE_DIR = join(ROOT, `data-bug-probe-${process.pid}`, 'workspace');
+
+/** git in `root`, with the caller's own repository kept out of it: a GIT_DIR,
+ *  GIT_WORK_TREE or GIT_INDEX_FILE inherited from a hook would make init, add
+ *  and commit act on that repository instead (#747 R2-1). */
+function gitIn(root: string): (...args: string[]) => ReturnType<typeof Bun.spawnSync> {
+  const env: Record<string, string | undefined> = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+  return (...args) => Bun.spawnSync(['git', '-C', root, ...args], { env });
+}
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), 'bug-report-'));
@@ -148,6 +158,29 @@ afterAll(() => rmSync(dirname(SESSION_FILE_DIR), { recursive: true, force: true 
 
 function expectNoCanary(text: string, where: string): void {
   expect(text.toLowerCase().includes(CANARY), `${where} carries the canary:\n${text}`).toBe(false);
+}
+
+/** Runs `f` with git refusing every checkout as another user's: git's own
+ *  switch for its ownership check, with the system and global configs out of
+ *  the way, since GitHub's runner images allow every directory there
+ *  (`safe.directory = *`). */
+function withGitRefusing<T>(f: () => T): T {
+  const names = ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'] as const;
+  const had = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  process.env.GIT_CONFIG_GLOBAL = devNull;
+  // Configuration passed in the environment (a safe.directory = * from a runner) would let git answer.
+  delete process.env.GIT_CONFIG_COUNT;
+  delete process.env.GIT_CONFIG_PARAMETERS;
+  try {
+    return f();
+  } finally {
+    for (const name of names) {
+      const value = had[name];
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
 }
 
 describe('the guarantee', () => {
@@ -331,12 +364,62 @@ describe('the shapes', () => {
     }
   });
 
+  test('from a checkout git refuses to list, or with no git, the host\'s own frames are left out and the scope says why', () => {
+    const root = scratch();
+    const had = { path: process.env.PATH, dir: process.env.GIT_DIR };
+    try {
+      mkdirSync(join(root, 'src'));
+      writeFileSync(join(root, 'src/tracked.ts'), '// tracked\n');
+      const git = gitIn(root);
+      git('init', '-q');
+      git('add', 'src/tracked.ts');
+      git('commit', '-q', '-m', 'x');
+      writeFileSync(join(root, `src/${CANARY}.ts`), '// a session wrote this\n');
+      // A package's frame is git's business nowhere: it is named whether or not git answers.
+      mkdirSync(join(root, 'node_modules/@animalabs/agent-framework/dist'), { recursive: true });
+      writeFileSync(join(root, 'node_modules/@animalabs/agent-framework/package.json'), JSON.stringify({ name: '@animalabs/agent-framework', version: '0.1.0' }));
+      writeFileSync(join(root, 'node_modules/@animalabs/agent-framework/dist/index.js'), '// the package\n');
+      const packageFrame = '@animalabs/agent-framework/dist/index.js:1';
+      const log = ['TypeError: x', `    at a (${join(root, 'src/tracked.ts')}:2:1)`, `    at b (${join(root, `src/${CANARY}.ts`)}:1:1)`, `    at c (${join(root, 'node_modules/@animalabs/agent-framework/dist/index.js')}:1:1)`].join('\n');
+      // The checkout owned by another user.
+      const refused = withGitRefusing(() => frameScope(root));
+      expect(refused.unlisted).toBe(true);
+      expect(refused.tracked).toBe(null);
+      expect(parseErrorLog(log, refused).errors[0]!.frames).toEqual([packageFrame]);
+      // No git on the machine (an empty PATH would fall back to the C library's default search path).
+      process.env.PATH = join(root, 'no-bin');
+      const noGit = frameScope(root);
+      expect(noGit.unlisted).toBe(true);
+      expect(parseErrorLog(log, noGit).errors[0]!.frames).toEqual([packageFrame]);
+      process.env.PATH = had.path ?? '';
+      // An inherited GIT_DIR naming another repository is not git's answer about this one.
+      process.env.GIT_DIR = join(root, '.git');
+      const other = scratch();
+      try {
+        mkdirSync(join(other, 'src'));
+        writeFileSync(join(other, 'src/real.ts'), '// ours\n');
+        writeFileSync(join(other, '.git'), `gitdir: ${join(other, 'zz-no-such-gitdir')}\n`);
+        const scope = frameScope(other);
+        expect(scope.unlisted).toBe(true);
+      } finally { rmSync(other, { recursive: true, force: true }); }
+      // Listed as usual once git answers: the tracked file is named, the canary is not.
+      if (had.dir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = had.dir;
+      const listed = frameScope(root);
+      expect(listed.unlisted).toBe(false);
+      expect(parseErrorLog(log, listed).errors[0]!.frames).toEqual(['connectome-host/src/tracked.ts:2', packageFrame]);
+    } finally {
+      process.env.PATH = had.path ?? '';
+      if (had.dir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = had.dir;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('from a checkout, a frame names only a file git tracks', () => {
     const root = scratch();
     try {
       mkdirSync(join(root, 'src'));
       writeFileSync(join(root, 'src/tracked.ts'), '// tracked\n');
-      const git = (...args: string[]) => Bun.spawnSync(['git', '-C', root, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+      const git = gitIn(root);
       git('init', '-q');
       git('add', 'src/tracked.ts');
       git('commit', '-q', '-m', 'x');
@@ -673,17 +756,30 @@ describe('what the report says about itself', () => {
 
   test("a log that can't be read says so, and one read only in part says how much", () => {
     const dir = scratch();
+    // A checkout of the test's own: the suite's tree may have no .git (a source archive), or one git refuses.
+    const repo = scratch();
     try {
+      const git = gitIn(repo);
+      writeFileSync(join(repo, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+      git('init', '-q');
+      git('add', 'package.json');
+      git('commit', '-q', '-m', 'x');
       mkdirSync(join(dir, 'tui-error.log'));
       const unreadable = gatherBugReportFacts({ now: NOW, mode: 'tui', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined, callLog: null });
       expect(buildBugReport('x', unreadable).full.report).toContain("Host errors: tui-error.log couldn't be read");
       rmSync(join(dir, 'tui-error.log'), { recursive: true });
       writeFileSync(join(dir, 'tui-error.log'), `${'x'.repeat(4 * 1024 * 1024 + 10)}\n[mcpl] after\n`);
-      const big = gatherBugReportFacts({ now: NOW, mode: 'tui', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined, callLog: null });
+      const big = gatherBugReportFacts({ now: NOW, mode: 'tui', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined, callLog: null, root: repo });
       expect(buildBugReport('x', big).full.report).toContain("(only tui-error.log's last 4 MiB were read)");
+      expect(big.hostErrors?.framesUnlisted).toBe(false);
+      // Git refusing the host's own checkout: the report says the host's frames were left out, and why.
+      const refused = withGitRefusing(() => gatherBugReportFacts({ now: NOW, mode: 'tui', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined, callLog: null, root: repo }));
+      expect(refused.hostErrors?.framesUnlisted).toBe(true);
+      expect(buildBugReport('x', refused).full.report).toContain("(frames in connectome-host's own code left out: git couldn't list the checkout)");
       expect(tailLines(join(dir, 'missing.log'), 10)).toBe(null);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
@@ -773,7 +869,7 @@ describe('the shapes, at their edges', () => {
       writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
       mkdirSync(join(root, 'node_modules/@animalabs/agent-framework'), { recursive: true });
       writeFileSync(join(root, 'node_modules/@animalabs/agent-framework/package.json'), JSON.stringify({ version: '0.21.0' }));
-      const git = (...args: string[]) => Bun.spawnSync(['git', '-C', root, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+      const git = gitIn(root);
       git('init', '-q');
       git('add', 'package.json');
       git('commit', '-q', '-m', 'x');
