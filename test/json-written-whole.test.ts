@@ -68,4 +68,39 @@ describe('JSON the host rewrites through writeJsonAtomic', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a link to a file not made yet is written where opening it would write: from the link\'s real directory, through further links', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'json-whole-'));
+    try {
+      // A link straight to a file not there yet: the file is made at the target, and the link stays.
+      mkdirSync(join(dir, 'real'));
+      symlinkSync(join(dir, 'real', 'direct.json'), join(dir, 'direct.json'));
+      writeJsonAtomic(join(dir, 'direct.json'), { n: 1 }, undefined, { followLink: true });
+      expect(lstatSync(join(dir, 'direct.json')).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(dir, 'real', 'direct.json'), 'utf-8')).toBe('{\n  "n": 1\n}\n');
+      // A chain of links whose last target is missing: every link stays a link, and the last target is made.
+      symlinkSync(join(dir, 'real', 'chain.json'), join(dir, 'chain-b.json'));
+      symlinkSync(join(dir, 'chain-b.json'), join(dir, 'chain-a.json'));
+      writeJsonAtomic(join(dir, 'chain-a.json'), { n: 2 }, undefined, { followLink: true });
+      expect(lstatSync(join(dir, 'chain-a.json')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(dir, 'chain-b.json')).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(dir, 'real', 'chain.json'), 'utf-8')).toBe('{\n  "n": 2\n}\n');
+      // A relative link under a data directory that is itself a link: the kernel reads the relative
+      // target from the link's real directory, so the file is made beside the real data directory,
+      // not beside the link to it (#741 R3-1).
+      mkdirSync(join(dir, 'vol', 'host', 'data'), { recursive: true });
+      mkdirSync(join(dir, 'vol', 'host', 'shared'));
+      symlinkSync(join(dir, 'vol', 'host', 'data'), join(dir, 'data'));
+      symlinkSync(join('..', 'shared', 'i.json'), join(dir, 'vol', 'host', 'data', 'sessions.json'));
+      writeJsonAtomic(join(dir, 'data', 'sessions.json'), { n: 3 }, undefined, { followLink: true });
+      expect(readFileSync(join(dir, 'vol', 'host', 'shared', 'i.json'), 'utf-8')).toBe('{\n  "n": 3\n}\n');
+      expect(readFileSync(join(dir, 'data', 'sessions.json'), 'utf-8')).toBe('{\n  "n": 3\n}\n');
+      expect(lstatSync(join(dir, 'shared'), { throwIfNoEntry: false })).toBeUndefined();
+      // A loop of links is the path's own error, not taken for a file not there yet.
+      symlinkSync(join(dir, 'loop.json'), join(dir, 'loop.json'));
+      expect(() => writeJsonAtomic(join(dir, 'loop.json'), { n: 4 }, undefined, { followLink: true })).toThrow(/ELOOP/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

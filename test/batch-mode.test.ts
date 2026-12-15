@@ -223,10 +223,13 @@ describe('batch mode end to end', () => {
     const index = join(dir, 'data', 'sessions.json');
     let timer: ReturnType<typeof setTimeout> | undefined;
     let outcome: number | null | 'still running';
+    let sessionId = '';
     try {
       await waitFor(() => stdout.includes(batchModeStartNotice()) && statSync(index, { throwIfNoEntry: false }) !== undefined, 30_000, 'the host to start and write its index');
       // What a stop mid-write left before #740: a prefix of the JSON.
-      writeFileSync(index, readFileSync(index, 'utf-8').slice(0, 20));
+      const whole = readFileSync(index, 'utf-8');
+      sessionId = (JSON.parse(whole) as { activeSessionId: string }).activeSessionId;
+      writeFileSync(index, whole.slice(0, 20));
       child.stdin!.end('/session list\n');
       outcome = await Promise.race([
         exited,
@@ -246,9 +249,11 @@ describe('batch mode end to end', () => {
     expect(done).toBeGreaterThan(refusal);
     expect(teardown).toBeGreaterThan(done);
 
-    const log = findFile(join(dir, 'data'), join('mcpl-stderr', 'fake.log'));
-    expect(log).not.toBeNull();
-    expect(readFileSync(log!, 'utf-8')).toContain(BATCH_MCPL_LOG_NOTE);
+    // The note went to the running session's own log, and the framework was stopped after it.
+    const text = readFileSync(join(dir, 'data', 'sessions', sessionId, 'mcpl-stderr', 'fake.log'), 'utf-8');
+    const note = text.indexOf(BATCH_MCPL_LOG_NOTE);
+    expect(note).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('[host] connection closed')).toBeGreaterThan(note);
   }, 60_000);
 
   test("a /auth token line is echoed without its credential", async () => {

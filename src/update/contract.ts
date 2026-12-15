@@ -522,12 +522,15 @@ export function writeJsonAtomic(path: string, value: unknown, mode?: number, opt
 export function writeTextAtomic(path: string, text: string, mode?: number, opts: AtomicWriteOptions = {}): void {
   if (opts.followLink && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     // The link's target is written, as an in-place write through the link would write it. A link to a
-    // file not made yet names the file to make, as opening it would; its directory has to exist.
+    // file not made yet names the file to make, as opening it would: a relative link is read from the
+    // link's real directory, and further links are followed; the last target's directory has to exist.
     try {
       path = realpathSync(path);
-    } catch {
-      const target = readlinkSync(path);
-      path = isAbsolute(target) ? target : join(dirname(path), target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      while (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        path = resolve(realpathSync(dirname(path)), readlinkSync(path));
+      }
     }
   }
   if (mode === undefined && opts.keepMode) {
