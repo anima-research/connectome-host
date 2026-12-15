@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -9,20 +9,23 @@ import { handleCommand } from '../src/commands.js';
 import { SessionManager, STORE_PAST_FILES, noStoreRefusal, tornStoreReason } from '../src/session-manager.js';
 
 const TORN_REASON = "a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past; copy the store again from its source, whole";
-const BRANCHLESS_REASON = "records.log holds records and branches.bin is not there: Chronicle rebuilds state.bin from the log but not the branches, so a branched resident would come back with main alone and its other branches' turns lost; copy the store again from its source, whole";
+const BRANCHLESS_REASON = "records.log holds records and state.bin is there, but branches.bin is not: one checkpoint writes both, and Chronicle rebuilds state.bin from the log but not the branches, so a branched resident would come back with main alone and its other branches' turns lost; copy the store again from its source, whole";
+const NO_BLOBS_REASON = "records.log is there and blobs/ is not: Chronicle makes blobs/ before the MANIFEST, so this is a copy or a move of a store that left its blobs behind; copy the store again from its source, whole";
 
 /** What a copy that didn't finish leaves beside a MANIFEST (#738), as a
- *  change to a real store: the files removed, and a blob written where the
- *  shape keeps one. A MANIFEST with an empty blobs directory and nothing else
- *  is not among them: that is what a create Chronicle stopped after its
+ *  change to a real store: the files removed, and an empty shard directory
+ *  under blobs/ where the shape keeps one, which is what rsync leaves when
+ *  cut between the MANIFEST and branches.bin on a store with a blob (it
+ *  makes the directories first). A MANIFEST with an empty blobs/ and nothing
+ *  else is not among them: that is what a create Chronicle stopped after its
  *  MANIFEST leaves, which Chronicle completes. */
-const TORN_SHAPES: Record<string, { remove: readonly string[]; blob?: true }> = {
+const TORN_SHAPES: Record<string, { remove: readonly string[]; shard?: true }> = {
   'the MANIFEST and state-indexes.bin': { remove: STORE_PAST_FILES },
-  'the MANIFEST and a blob': { remove: [...STORE_PAST_FILES, 'state-indexes.bin'], blob: true },
+  'the MANIFEST and an empty shard directory under blobs/': { remove: [...STORE_PAST_FILES, 'state-indexes.bin'], shard: true },
 };
-function tear(dir: string, shape: { remove: readonly string[]; blob?: true }): void {
+function tear(dir: string, shape: { remove: readonly string[]; shard?: true }): void {
   for (const file of shape.remove) rmSync(join(dir, file));
-  if (shape.blob) writeFileSync(join(dir, 'blobs', 'sha256-0000'), 'a blob the copy brought');
+  if (shape.shard) mkdirSync(join(dir, 'blobs', '55'));
 }
 import { trackOperatorWork } from '../src/session-switch.js';
 
@@ -71,6 +74,7 @@ function contents(dir: string): string[] {
   if (statSync(dir).isFile()) return [`a file: ${readFileSync(dir, 'hex')}`];
   return readdirSync(dir, { recursive: true }).map(String).sort().map((entry) => {
     const path = join(dir, entry);
+    if (lstatSync(path).isSymbolicLink()) return `${entry} -> ${readlinkSync(path)}`;
     return statSync(path).isFile() ? `${entry}: ${readFileSync(path, 'hex')}` : `${entry}/`;
   });
 }
@@ -357,21 +361,32 @@ describe('/session switch', () => {
     });
   }
 
-  test('/session switch to a session whose store Chronicle refuses itself is refused in its words, before the session that runs is stopped', () => {
-    const { app, sessions, first, other } = appOn(join(root, 'data'));
-    const dir = sessions.getStorePath(other.id);
-    makeRealStore(dir);
-    rmSync(join(dir, 'records.log'));
-    const reason = chronicleReason(dir);
-    const before = contents(dir);
+  /** Shapes Chronicle refuses in its own words, which the host opens for them before the running session is stopped (R1-1, R2-1). */
+  const CHRONICLE_SHAPES: Record<string, (dir: string) => void> = {
+    'a MANIFEST and branches.bin with no records.log': (dir) => rmSync(join(dir, 'records.log')),
+    'a records.log of 0 bytes beside a state.bin that holds heads': (dir) => truncateSync(join(dir, 'records.log'), 0),
+    'a branches.bin that is a link to nothing, beside the log': (dir) => {
+      rmSync(join(dir, 'branches.bin'));
+      symlinkSync(join(root, 'unmounted', 'branches.bin'), join(dir, 'branches.bin'));
+    },
+  };
+  for (const [shape, make] of Object.entries(CHRONICLE_SHAPES)) {
+    test(`/session switch to a session whose store holds ${shape} is refused in Chronicle's words, before the session that runs is stopped`, () => {
+      const { app, sessions, first, other } = appOn(join(root, 'data'));
+      const dir = sessions.getStorePath(other.id);
+      makeUsedStore(dir);
+      make(dir);
+      const reason = chronicleReason(dir);
+      const before = contents(dir);
 
-    const result = handleCommand(`/session switch ${other.id}`, app);
+      const result = handleCommand(`/session switch ${other.id}`, app);
 
-    expect(result.lines.map((line) => line.text)).toEqual([switchWords(other, dir, reason)]);
-    expect(result.refused).toBe(true);
-    expect(sessions.getActiveSession()?.id).toBe(first.id);
-    expect(contents(dir)).toEqual(before);
-  });
+      expect(result.lines.map((line) => line.text)).toEqual([switchWords(other, dir, reason)]);
+      expect(result.refused).toBe(true);
+      expect(sessions.getActiveSession()?.id).toBe(first.id);
+      expect(contents(dir)).toEqual(before);
+    });
+  }
 
   test('while other work runs, answers that the work runs before it looks at the store directory', async () => {
     const { app, sessions, other } = appOn(join(root, 'data'));
@@ -400,9 +415,9 @@ describe('/session switch', () => {
     expect(existsSync(sessions.getStorePath(fresh!.id))).toBe(false);
   });
 
-  test("to a session whose store holds a MANIFEST switches, and doesn't open its store first", () => {
+  test("to a session whose store holds a MANIFEST and a records.log with records switches, and doesn't open its store first", () => {
     const { app, sessions, other } = appOn(join(root, 'data'));
-    makeRealStore(sessions.getStorePath(other.id));
+    makeUsedStore(sessions.getStorePath(other.id));
     const opening = spyOn(JsStore, 'open');
     try {
       expect(handleCommand(`/session switch ${other.id}`, app).switchToSessionId).toBe(other.id);
@@ -476,7 +491,7 @@ describe('a torn copy of a store (#738)', () => {
   // place when complete, in name order). Chronicle opens it as a store with
   // no past; with records.log it rebuilds the rest, and without records.log
   // but with state.bin or branches.bin it refuses itself.
-  const torn = (dir: string, shape: { remove: readonly string[]; blob?: true }): void => {
+  const torn = (dir: string, shape: { remove: readonly string[]; shard?: true }): void => {
     makeRealStore(dir);
     tear(dir, shape);
   };
@@ -508,54 +523,94 @@ describe('a torn copy of a store (#738)', () => {
 
   test('what is beside the MANIFEST decides who speaks: a store, Chronicle, or the host', () => {
     const dir = join(root, 'whole');
+    const start = { kind: 'start', session: { name: 'W', id: 'w' } } as const;
     makeUsedStore(dir);
     expect(tornStoreReason(dir)).toBeUndefined();
-    // Without state.bin and state-indexes.bin, Chronicle rebuilds both from the log.
+    // Without branches.bin beside a state.bin, Chronicle would open the log with main alone (chronicle#81): the host's refusal.
+    rmSync(join(dir, 'branches.bin'));
+    expect(tornStoreReason(dir)).toBe(BRANCHLESS_REASON);
+    expect(noStoreRefusal(dir, start)).toContain(BRANCHLESS_REASON);
+    // Without state.bin as well, nothing says a checkpoint was ever written (a host on chronicle before 0.5, killed
+    // before its first sync, left this), and Chronicle rebuilds both from the log with nothing lost.
     rmSync(join(dir, 'state.bin'));
     rmSync(join(dir, 'state-indexes.bin'));
     expect(tornStoreReason(dir)).toBeUndefined();
     expect(() => JsStore.open({ path: dir }).close()).not.toThrow();
     expect(existsSync(join(dir, 'state.bin'))).toBe(true);
-    // Without branches.bin, Chronicle would open the log with main alone (chronicle#81): the host's refusal.
+    expect(existsSync(join(dir, 'branches.bin'))).toBe(true);
+    // A log of 0 bytes beside a state.bin that holds heads is Chronicle's to refuse, with or without branches.bin.
+    truncateSync(join(dir, 'records.log'), 0);
     rmSync(join(dir, 'branches.bin'));
-    expect(tornStoreReason(dir)).toBe(BRANCHLESS_REASON);
-    expect(noStoreRefusal(dir, { kind: 'start', session: { name: 'W', id: 'w' } })).toContain(BRANCHLESS_REASON);
+    expect(tornStoreReason(dir)).toBeUndefined();
+    expect(noStoreRefusal(dir, start)).toMatch(/records\.log is empty, though/);
     writeFileSync(join(dir, 'branches.bin'), '');
     // Without records.log, with state.bin or branches.bin there, Chronicle refuses it itself, before it writes
     // anything: the host opens it to quote that, so a switch is refused before the running session is stopped.
     rmSync(join(dir, 'records.log'));
     expect(tornStoreReason(dir)).toBeUndefined();
     const before = contents(dir);
-    expect(noStoreRefusal(dir, { kind: 'start', session: { name: 'W', id: 'w' } })).toMatch(/records\.log is missing, though/);
+    expect(noStoreRefusal(dir, start)).toMatch(/records\.log is missing, though/);
     expect(contents(dir)).toEqual(before);
-    // With none of the three, and state-indexes.bin or a blob beside the MANIFEST, it is a copy that didn't finish.
+    // With none of the three, and state-indexes.bin, a blob, an empty shard directory, or no blobs/ at all beside
+    // the MANIFEST, it is a copy that didn't finish.
     for (const file of STORE_PAST_FILES) rmSync(join(dir, file), { force: true });
     expect(tornStoreReason(dir)).toBe(TORN_REASON);
     rmSync(join(dir, 'state-indexes.bin'));
     writeFileSync(join(dir, 'blobs', 'sha256-0000'), 'a blob');
     expect(tornStoreReason(dir)).toBe(TORN_REASON);
-    // An empty blobs directory and nothing else is what a create stopped after its MANIFEST leaves: Chronicle
-    // completes it on the next open, as on main.
     rmSync(join(dir, 'blobs', 'sha256-0000'));
+    mkdirSync(join(dir, 'blobs', '55'));
+    expect(tornStoreReason(dir)).toBe(TORN_REASON);
+    rmSync(join(dir, 'blobs'), { recursive: true });
+    expect(tornStoreReason(dir)).toBe(TORN_REASON);
+    // An empty blobs/ and nothing else is what a create stopped after its MANIFEST leaves (and what a cut rsync copy
+    // of a store with no blob leaves): Chronicle completes it on the next open, as on main.
+    mkdirSync(join(dir, 'blobs'));
     expect(tornStoreReason(dir)).toBeUndefined();
-    expect(noStoreRefusal(dir, { kind: 'start', session: { name: 'W', id: 'w' } })).toBeNull();
+    expect(noStoreRefusal(dir, start)).toBeNull();
     expect(existsSync(join(dir, 'records.log'))).toBe(true);
   });
 
-  test("a link to nothing at records.log, and an empty MANIFEST, get Chronicle's words, not the host's", () => {
+  test("a log with no blobs/ beside it is a copy that left the blobs; a link to nothing, an empty MANIFEST and a MANIFEST alone are told apart", () => {
+    // A records.log with no blobs/ at all: Chronicle makes blobs/ before the MANIFEST, so no store it left looks like this.
+    const noBlobs = join(root, 'no-blobs');
+    makeUsedStore(noBlobs);
+    rmSync(join(noBlobs, 'blobs'), { recursive: true });
+    expect(tornStoreReason(noBlobs)).toBe(NO_BLOBS_REASON);
+    // A link to nothing at records.log, and nothing else of the past: it counts as there (lstat), so Chronicle names
+    // the link and its target, rather than the host calling it a MANIFEST alone.
     const linked = join(root, 'linked');
     makeRealStore(linked);
-    rmSync(join(linked, 'records.log'));
+    for (const file of STORE_PAST_FILES) rmSync(join(linked, file));
     symlinkSync(join(root, 'unmounted', 'records.log'), join(linked, 'records.log'));
     expect(tornStoreReason(linked)).toBeUndefined();
     expect(noStoreRefusal(linked, { kind: 'start', session: { name: 'L', id: 'l' } })?.trimEnd()).toBe(
       startWords({ name: 'L', id: 'l' }, linked, chronicleReason(linked)).trimEnd(),
     );
+    // An empty MANIFEST, with nothing else at all, is not a MANIFEST: Chronicle's words.
     const empty = join(root, 'empty-manifest');
-    makeRealStore(empty);
+    mkdirSync(empty, { recursive: true });
     writeFileSync(join(empty, 'MANIFEST'), '');
+    expect(tornStoreReason(empty)).toBeUndefined();
     expect(noStoreRefusal(empty, { kind: 'start', session: { name: 'E', id: 'e' } })?.trimEnd()).toBe(
       startWords({ name: 'E', id: 'e' }, empty, chronicleReason(empty)).trimEnd(),
     );
+    // A MANIFEST alone, with no blobs/: a missing blobs/ is not an empty one, so this is the host's torn copy.
+    const alone = join(root, 'alone');
+    mkdirSync(alone, { recursive: true });
+    writeFileSync(join(alone, 'MANIFEST'), readFileSync(join(linked, 'MANIFEST')));
+    expect(tornStoreReason(alone)).toBe(TORN_REASON);
+  });
+
+  test("where the open for Chronicle's words takes a LOCK that wasn't there, the words say so", () => {
+    const dir = join(root, 'unlocked');
+    makeRealStore(dir);
+    rmSync(join(dir, 'records.log'));
+    rmSync(join(dir, 'LOCK'));
+    const before = readdirSync(dir).sort();
+    const words = noStoreRefusal(dir, { kind: 'start', session: { name: 'U', id: 'u' } });
+    expect(words).toMatch(/records\.log is missing, though/);
+    expect(words).toContain("Nothing was written there but Chronicle's LOCK file, which its open takes before it refuses.");
+    expect(readdirSync(dir).sort()).toEqual([...before, 'LOCK'].sort());
   });
 });

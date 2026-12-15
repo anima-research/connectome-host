@@ -20,9 +20,9 @@ import { OWN_SETTINGS_FILE, ownSettingsDir } from '../src/own-settings-table.js'
 import { SessionManager, STORE_PAST_FILES, tornStoreReason } from '../src/session-manager.js';
 
 /** What a copy that didn't finish leaves beside a MANIFEST (#738), as a change to a real store. */
-const TORN_SHAPES: Record<string, { remove: readonly string[]; blob?: true }> = {
+const TORN_SHAPES: Record<string, { remove: readonly string[]; shard?: true }> = {
   'the MANIFEST and state-indexes.bin': { remove: STORE_PAST_FILES },
-  'the MANIFEST and a blob': { remove: [...STORE_PAST_FILES, 'state-indexes.bin'], blob: true },
+  'the MANIFEST and an empty shard directory under blobs/': { remove: [...STORE_PAST_FILES, 'state-indexes.bin'], shard: true },
 };
 import { startFramework } from '../src/start-framework.js';
 import { auditStores, childAuditLimitMs, fleetChildRepair, type AuditOptions } from '../src/update/audit-stores.js';
@@ -1029,7 +1029,7 @@ describe('the store audit', () => {
         { namespace: 'agents/agent', crossed: false },
       ]);
       for (const file of torn.remove) rmSync(join(stores[1]!, file));
-      if (torn.blob) fs.writeFileSync(join(stores[1]!, 'blobs', 'sha256-0000'), 'a blob the copy brought');
+      if (torn.shard) fs.mkdirSync(join(stores[1]!, 'blobs', '55'));
       const contents = () => fs.readdirSync(stores[1]!, { recursive: true }).map(String).sort().map((entry) => {
         const path = join(stores[1]!, entry);
         return statSync(path).isFile() ? `${entry}: ${readFileSync(path, 'hex')}` : `${entry}/`;
