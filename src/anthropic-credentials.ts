@@ -179,7 +179,7 @@ export class AnthropicOAuthCredentials implements CredentialSource {
     this.writeBack();
   }
 
-  async probe(): Promise<void> {
+  async probe(): Promise<void | 'authenticated'> {
     const res = await this.fetchImpl(`${this.baseURL}/api/oauth/usage`, {
       headers: {
         authorization: `Bearer ${this.accessToken}`,
@@ -192,8 +192,7 @@ export class AnthropicOAuthCredentials implements CredentialSource {
       void res.body?.cancel().catch(() => {});
       return;
     }
-    // An inference-only token (`claude setup-token`) is valid but lacks this endpoint's scope.
-    if (await lacksUsageScope(res)) return;
+    if (await lacksUsageScope(res)) return 'authenticated';
     void res.body?.cancel().catch(() => {});
     throw new ProbeError(`usage endpoint answered HTTP ${res.status}`, res.status);
   }
