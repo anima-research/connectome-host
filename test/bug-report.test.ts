@@ -783,6 +783,30 @@ describe('the shapes, at their edges', () => {
       expect(clean.host.commit?.modified).toBe(false);
       expect(clean.host.commit?.sha).toMatch(/^[0-9a-f]{40}$/);
       expect(clean.packages.find((p) => p.name === '@animalabs/agent-framework')?.version).toBe('0.21.0');
+      // Git's own environment names another repository, work tree or index (a hook, a tool that runs the host
+      // inside its own git call): the report still answers for this checkout (#804).
+      const other = scratch();
+      const had = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE, index: process.env.GIT_INDEX_FILE };
+      try {
+        writeFileSync(join(other, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+        const otherGit = (...args: string[]) => Bun.spawnSync(['git', '-C', other, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+        otherGit('init', '-q');
+        otherGit('add', 'package.json');
+        otherGit('commit', '-q', '-m', 'other');
+        process.env.GIT_DIR = join(other, '.git');
+        expect(facts().host.commit).toEqual(clean.host.commit);
+        delete process.env.GIT_DIR;
+        process.env.GIT_WORK_TREE = other;
+        expect(facts().host.commit).toEqual(clean.host.commit);
+        delete process.env.GIT_WORK_TREE;
+        process.env.GIT_INDEX_FILE = join(other, 'no-such-index');
+        expect(facts().host.commit).toEqual(clean.host.commit);
+      } finally {
+        for (const [name, value] of [['GIT_DIR', had.dir], ['GIT_WORK_TREE', had.tree], ['GIT_INDEX_FILE', had.index]] as const) {
+          if (value === undefined) delete process.env[name]; else process.env[name] = value;
+        }
+        rmSync(other, { recursive: true, force: true });
+      }
       writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.4' }));
       expect(facts().host.commit?.modified).toBe(true);
       expect(formatBugReport('x', clean).report).toContain(`connectome-host 1.2.3 (commit ${clean.host.commit!.sha.slice(0, 12)}, modified: no) · mode: batch`);

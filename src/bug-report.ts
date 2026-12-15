@@ -493,11 +493,23 @@ function realpathOrNull(file: string): string | null {
   }
 }
 
+/** The environment git runs in for the host's own checkout: the host's,
+ *  without GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE. Those name another
+ *  repository, work tree or index (a hook, a tool that runs the host inside
+ *  its own git call, a shell that exports them), and git takes them over -C,
+ *  so the report would carry that repository's commit as connectome-host's,
+ *  or call a clean checkout modified (#804). */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+  return env;
+}
+
 export function frameScope(root: string): FrameScope {
   const hostRoot = realpathOrNull(root) ?? root;
   let tracked: Set<string> | null = null;
   if (existsSync(join(root, '.git'))) {
-    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000 });
+    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000, env: gitEnv() });
     tracked = new Set(listed.status === 0 ? listed.stdout.split('\0').filter((name) => name !== '') : []);
   }
   const packageRoots = new Map<string, string>();
@@ -810,10 +822,10 @@ export function packageVersionsLine(packages: HostVersions['packages']): string 
 
 function hostCommit(root: string): BugReportFacts['host']['commit'] {
   if (!existsSync(join(root, '.git'))) return null;
-  const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 1000 });
+  const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 1000, env: gitEnv() });
   const sha = head.status === 0 ? head.stdout.trim() : '';
   if (!SHA.test(sha)) return null;
-  const status = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8', timeout: 1000 });
+  const status = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8', timeout: 1000, env: gitEnv() });
   return { sha, modified: status.status === 0 ? status.stdout.trim() !== '' : null };
 }
 
