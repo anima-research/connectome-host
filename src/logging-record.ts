@@ -20,9 +20,11 @@ import { boundText } from './logging-error-fields.js';
 /** Most UTF-8 bytes one line may take, its newline included. */
 export const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 
-/** A call log that a record would take past this moves aside first. It is as
- *  much as /bug and the call ledger read back. */
-export const CALL_LOG_MAX_BYTES = 64 * 1024 * 1024;
+/** A call log that a record would take past this moves aside first. */
+export const CALL_LOG_MAX_BYTES = 256 * 1024 * 1024;
+
+/** A log with every request in full is a capture, kept whole: it never moves. */
+const capturing = (): boolean => /^(1|true)$/i.test(process.env.LLM_CALLS_FULL_PAYLOADS?.trim() ?? '');
 
 /** Where a full call log moves, over the one before. The name still matches
  *  `llm-calls.*.jsonl`, so whatever reads the logs by that name reads it. */
@@ -145,7 +147,7 @@ export function serializeRecordOutcome(record: Record<string, unknown>): Seriali
 export function appendRecord(path: string, record: Record<string, unknown>): SerializedRecord {
   const serialized = serializeRecordOutcome(record);
   try {
-    if (statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) renameSync(path, rolledCallLog(path));
+    if (!capturing() && statSync(path).size + Buffer.byteLength(serialized.line) > CALL_LOG_MAX_BYTES) renameSync(path, rolledCallLog(path));
   } catch { }
   appendFileSync(path, serialized.line);
   return serialized;

@@ -17,8 +17,8 @@
 // call that fails before membrane builds its request names none, and a
 // keepalive row names its receipt's key.
 //
-// One file per process lifetime (timestamped at construction). Each line is a
-// JSON object with shape:
+// One log per process (timestamped at construction), moved aside when it is
+// full (appendRecord). Each line is a JSON object with shape:
 //   { type: 'call'|'error', kind: 'complete'|'stream'|'keepalive', timestamp, durationMs,
 //     messageId?, requestId?, requestSummary, rawRequest?, requestSha256?, rawRequestOmitted?,
 //     rawResponse, anomaly?, error?, errorType?, httpStatus?, providerErrorCode?, retryable?,

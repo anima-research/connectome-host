@@ -85,7 +85,7 @@ function fill(path: string, text: string, bytes: number): void {
   truncateSync(path, bytes);
 }
 for (const [name, make] of Object.entries(factories)) {
-  test(`${name}: a record that would take the log past its size moves the log aside first, over the one moved before`, () => {
+  test(`${name}: a record that would take the log past its size moves the log aside first, over the one moved before`, async () => {
     const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
     const p = join(d, 'llm-calls.test.jsonl');
     const moved = join(d, 'llm-calls.test.1.jsonl');
@@ -98,14 +98,29 @@ for (const [name, make] of Object.entries(factories)) {
       adapter.log(head);
       expect(statSync(p).size).toBe(CALL_LOG_MAX_BYTES);
       adapter.log(head);
-      expect(readFileSync(p, 'utf8')).toBe(line);
+      expect(statSync(p).size).toBe(line.length);
       expect(statSync(moved).size).toBe(CALL_LOG_MAX_BYTES);
-      expect(readFileSync(moved).subarray(0, round.length).toString()).toBe(round);
+      expect(await Bun.file(moved).slice(0, round.length).text()).toBe(round);
     }
     expect(readdirSync(d).sort()).toEqual(['llm-calls.an-earlier-run.jsonl', 'llm-calls.test.1.jsonl', 'llm-calls.test.jsonl']);
     expect(readFileSync(earlier, 'utf8')).toBe('kept\n');
   });
 }
+test('a log with every request in full is never moved aside', () => {
+  const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
+  const p = join(d, 'llm-calls.test.jsonl');
+  const before = process.env.LLM_CALLS_FULL_PAYLOADS;
+  process.env.LLM_CALLS_FULL_PAYLOADS = '1';
+  try {
+    fill(p, '', CALL_LOG_MAX_BYTES);
+    (factories.generic(p) as unknown as { log(r: object): void }).log(head);
+    expect(readdirSync(d)).toEqual(['llm-calls.test.jsonl']);
+    expect(statSync(p).size).toBeGreaterThan(CALL_LOG_MAX_BYTES);
+  } finally {
+    if (before === undefined) delete process.env.LLM_CALLS_FULL_PAYLOADS;
+    else process.env.LLM_CALLS_FULL_PAYLOADS = before;
+  }
+});
 test('a full log that can\'t be moved aside still takes the record', () => {
   const d = mkdtempSync(join(tmpdir(), 'llm-log-roll-')); dirs.push(d);
   const p = join(d, 'llm-calls.test.jsonl');

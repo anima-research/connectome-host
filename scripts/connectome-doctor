@@ -415,10 +415,9 @@ if llm_files:
     # U+0085, which JSON.stringify leaves unescaped inside a row.
     llm_text, llm_unread = read_text(newest, last=LLM_WINDOW + 1)
     # The host moves a full log here and goes on in a new file under the old name.
-    rolled = re.sub(r"\.jsonl$", ".1.jsonl", newest)
-    if llm_text is not None and size < LLM_WINDOW and rolled != newest and os.path.exists(rolled):
-        where = "the newest file's last 30 MB"
-        llm_text = (read_text(rolled, last=LLM_WINDOW + 1 - size)[0] or "") + llm_text
+    rolled = read_text(newest[:-6] + ".1.jsonl", last=LLM_WINDOW + 1 - size)[0] if size < LLM_WINDOW else None
+    if rolled and llm_text is not None:
+        where, llm_text = "the newest file's last 30 MB", rolled + llm_text
     lines = (llm_text or "").split("\n")
     last = lines.pop() if lines else ""
     incomplete = False

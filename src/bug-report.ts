@@ -863,13 +863,10 @@ export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
     let truncated = false;
     let readable = true;
     try {
-      let budget = CALL_LOG_READ_BUDGET;
-      for (const path of [callLog, rolledCallLog(callLog)]) {
-        if (truncated || !existsSync(path)) break;
-        const read = readLinesFromEnd(path, budget, (line) => { newestFirst.push(line); });
-        budget -= read.bytes;
-        truncated = read.truncated;
-      }
+      const push = (line: string): void => { newestFirst.push(line); };
+      const read = readLinesFromEnd(callLog, CALL_LOG_READ_BUDGET, push);
+      const rolled = rolledCallLog(callLog);
+      truncated = read.truncated || (existsSync(rolled) && readLinesFromEnd(rolled, CALL_LOG_READ_BUDGET - read.bytes, push).truncated);
     } catch {
       newestFirst.length = 0;
       readable = false;
