@@ -190,7 +190,7 @@ describe('startFramework, for a host an install started', () => {
 
   test('a start on the release already current writes nothing, whatever its servers did', async () => {
     const order: string[] = [];
-    await startFramework(framework(order, { servers: [{ id: 'discord', connected: false }] }), { root, release: '0.10.2' });
+    await startFramework(framework(order, { servers: [{ id: 'discord', connected: false, connecting: true }] }), { root, release: '0.10.2' });
     expect(order).toEqual(['framework starts its agents']);
     expect(readCurrent(root)).toBe('0.10.2');
     expect(existsSync(installPaths(root).journal)).toBe(false);

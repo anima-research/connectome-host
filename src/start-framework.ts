@@ -17,7 +17,7 @@ export async function startFramework(
       const current = currentForStart(here.root);
       const onTrial = current !== null && current !== here.release;
       // A framework that starts before its slow servers have connected lists them as `connecting`,
-      // and the commit would take one for a server that failed. Each connect has its own time limit.
+      // and the commit would take one for a server that failed. Every connect ends by itself.
       while (onTrial && framework.listMcplServers().some((server) => (server as { connecting?: boolean }).connecting)) await Bun.sleep(100);
       if (trial !== undefined && onTrial) {
         await auditBeforeCommit(trial.dataDir, trial.activeStore, current, trial.places, framework.notifyOps.bind(framework), trial.extensions);
