@@ -529,7 +529,7 @@ async function createFramework(
       env: composeMcplChildEnv(server.env as Record<string, string> | undefined, timeZone),
     };
     if (Array.isArray(withEnv.tokenCommand)) {
-      withEnv.accessProvider = tokenCommandProvider(server.id, withEnv.tokenCommand as string[]);
+      withEnv.accessProvider = tokenCommandProvider(withEnv as { id: string; tokenCommand: string[] });
       delete withEnv.tokenCommand;
     } else if (typeof withEnv.access === 'string' && withEnv.access) {
       if (identityModule) {

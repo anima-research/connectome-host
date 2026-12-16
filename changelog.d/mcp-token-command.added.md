@@ -1,3 +1,4 @@
-- Recipe `mcpServers.<id>.tokenCommand`: a program and its arguments, run for
-  each dial without a shell, whose output is sent as the server's token, so a
-  single-use or short-lived token works. An agent's own overlay can't set it.
+- Recipe `mcpServers.<id>.tokenCommand`: a program and its arguments that
+  prints a `url` server's token. It runs for every connection to a ws(s)
+  server, so a single-use token works there, and for an http(s) server at first
+  use and after a 401. An agent's own overlay can't set it.
