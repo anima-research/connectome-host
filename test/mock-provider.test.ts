@@ -198,11 +198,13 @@ describe('the host builds its mock from agent.mock', () => {
       expect(existsSync(registry)).toBe(true);
       writeFileSync(registry, '');
       const { code, err } = await run();
-      const refused = err.includes(`the agent registry (${registry}) can't be read. The framework doesn't start without it`);
+      const refused = err.includes(`the agent registry (${registry}) can't be read`) && err.includes('The framework doesn\'t start without it');
+      // The reason is printed: in the sentence (agent-framework#1109) or on the line after it (refusalLines).
+      const reason = /JSON Parse error|Unexpected end of JSON/.test(err);
       const stack = /^\s+at /m.test(err);
       const fatal = err.includes('Fatal error:');
-      const output = code === 1 && refused && !stack && !fatal ? '' : `stderr (tail):\n${err.slice(-3000)}`;
-      expect({ code, refused, stack, fatal, output }).toEqual({ code: 1, refused: true, stack: false, fatal: false, output: '' });
+      const output = code === 1 && refused && reason && !stack && !fatal ? '' : `stderr (tail):\n${err.slice(-3000)}`;
+      expect({ code, refused, reason, stack, fatal, output }).toEqual({ code: 1, refused: true, reason: true, stack: false, fatal: false, output: '' });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

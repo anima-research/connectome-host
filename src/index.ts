@@ -94,7 +94,7 @@ import { SessionManager, noStoreRefusal } from './session-manager.js';
 import { startFramework } from './start-framework.js';
 import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
 import { stopFramework } from './stop-framework.js';
-import { StartRefusal, currentForStart, releaseHere, type ReleaseHere } from './update/host.js';
+import { StartRefusal, currentForStart, isFrameworkStartRefusal, refusalLines, releaseHere, type ReleaseHere } from './update/host.js';
 import { installCommandAt } from './update/install-command-name.js';
 import { childrenFilePath, trialPlaces } from './update/contract.js';
 import { hostUpdate, hostVersionOf } from './update/update.js';
@@ -1446,20 +1446,11 @@ async function main() {
   }
 }
 
-/** A start the framework refused on purpose (agent-framework's
- *  FrameworkStartRefusal: its agent registry, usage totals, host mode or
- *  another of its records can't be read or holds the wrong shape). Its
- *  message is the whole of it for the operator, as a StartRefusal's is.
- *  Known by name, not by class, so the host runs on an agent-framework from
- *  before the class as well as after it, and across two copies of the
- *  package (#809). */
-function isFrameworkStartRefusal(err: unknown): err is Error {
-  return err instanceof Error && err.name === 'FrameworkStartRefusal';
-}
-
 main().catch(async (err) => {
   earlyTerminal?.end();
-  if (err instanceof StartRefusal || isFrameworkStartRefusal(err)) console.error(err.message);
+  // A refusal, the host's own or the framework's: its sentence, and the cause's words where the sentence lacks
+  // them; no stack (#783, #809).
+  if (err instanceof StartRefusal || isFrameworkStartRefusal(err)) for (const line of refusalLines(err)) console.error(line);
   else console.error('Fatal error:', err);
   // Headless, headless.log may still hold lines written just before the
   // failure, such as the server's error; exiting at once would drop them.

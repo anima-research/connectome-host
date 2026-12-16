@@ -11,6 +11,32 @@ export const HOST_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 
 
 export class StartRefusal extends Error {}
 
+/** A start the framework refused on purpose (agent-framework's
+ *  FrameworkStartRefusal: its agent registry, usage totals, host mode or
+ *  another of its records can't be read or holds the wrong shape). Known by
+ *  name, not by class, so the host runs on an agent-framework from before
+ *  the class as well as after it, and across two copies of the package
+ *  (#809). */
+export function isFrameworkStartRefusal(err: unknown): err is Error {
+  return err instanceof Error && err.name === 'FrameworkStartRefusal';
+}
+
+/** What a refused start prints: the refusal's sentence, and, where it was
+ *  thrown with a cause whose words the sentence doesn't already carry, the
+ *  cause's own message on one further line, in parentheses. No stack: the
+ *  sentence says what to do, and a stack would hide it. The second line is
+ *  for a site that put the read's error in the cause alone, so that an empty
+ *  file, a directory and a permission-denied file still read differently. */
+export function refusalLines(err: Error): string[] {
+  const lines = [err.message];
+  const cause = (err as { cause?: unknown }).cause;
+  if (cause !== undefined && cause !== null) {
+    const text = cause instanceof Error ? cause.message : String(cause);
+    if (text !== '' && !err.message.includes(text)) lines.push(`(${text})`);
+  }
+  return lines;
+}
+
 export interface ReleaseHere {
   root: string;
   release: string;
