@@ -11,7 +11,9 @@
   checkpoint writes both, so that shape is a `branches.bin` lost); and a
   `records.log` with no `blobs/` at all, which no Chronicle leaves. The
   refusal names the directory and says to copy the store again from its
-  source, whole. `rsync` makes `blobs/` and its shard directories first,
+  source, whole (and, for a store that never branched, that one open with
+  context-manager's inspect-store writes a main-only `branches.bin`; for a
+  source whose `blobs/` is empty, to make an empty one). `rsync` makes `blobs/` and its shard directories first,
   renames the files into place (`LOCK`, `MANIFEST`, `branches.bin`,
   `records.log`, `state-indexes.bin`, `state.bin`), and fills `blobs/` last,
   so a copy it cut between the `MANIFEST` and `branches.bin` is the first

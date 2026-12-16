@@ -9,8 +9,8 @@ import { handleCommand } from '../src/commands.js';
 import { SessionManager, STORE_PAST_FILES, noStoreRefusal, tornStoreReason } from '../src/session-manager.js';
 
 const TORN_REASON = "a MANIFEST is there and records.log, state.bin and branches.bin are not: a copy or a move of a store that didn't finish, which would open as a store with no past; copy the store again from its source, whole";
-const BRANCHLESS_REASON = "records.log holds records and state.bin is there, but branches.bin is not: one checkpoint writes both, and Chronicle rebuilds state.bin from the log but not the branches, so a branched resident would come back with main alone and its other branches' turns lost; copy the store again from its source, whole";
-const NO_BLOBS_REASON = "records.log is there and blobs/ is not: Chronicle makes blobs/ before the MANIFEST, so this is a copy or a move of a store that left its blobs behind; copy the store again from its source, whole";
+const BRANCHLESS_REASON = "records.log holds records and state.bin is there, but branches.bin is not: one checkpoint writes both, and Chronicle rebuilds state.bin from the log but not the branches, so a branched resident would come back with main alone and its other branches' turns lost; copy the store again from its source, whole. If this store never branched (a host on chronicle before 0.5, killed during its first save, left this shape), nothing is lost: open it once with context-manager's inspect-store, which writes a main-only branches.bin, and start again";
+const NO_BLOBS_REASON = "records.log is there and blobs/ is not: Chronicle makes blobs/ before the MANIFEST, so this is a copy or a move of a store that left its blobs behind; copy the store again from its source, whole; if the source's blobs/ is empty (a copier that skips empty directories leaves it out), make an empty blobs/ here instead";
 
 /** What a copy that didn't finish leaves beside a MANIFEST (#738), as a
  *  change to a real store: the files removed, and an empty shard directory
