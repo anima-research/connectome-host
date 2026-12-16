@@ -29,6 +29,7 @@ const { values: opt } = parseArgs({
     make: { type: 'string' }, store: { type: 'string' }, json: { type: 'boolean' },
     messages: { type: 'string', default: '5000' }, branches: { type: 'string', default: '8' },
     turns: { type: 'string', default: '1000' }, paced: { type: 'string', default: '40' }, idle: { type: 'string', default: '60' },
+    pauses: { type: 'string', default: '200' }, probe: { type: 'string' },
   },
 });
 const n = (key) => Number(opt[key]);
@@ -41,6 +42,26 @@ const recipe = {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const mb = (bytes) => bytes / 1048576;
 const say = (line) => process.stderr.write(`${line}\n`);
+
+// The pause meter: asks the host's /healthz every 10 ms until stdin closes. It runs as
+// a process of its own, so that a wait is the host's and not this benchmark's.
+if (opt.probe) {
+  const waits = [];
+  let asking = true;
+  process.stdin.on('end', () => { asking = false; }).resume();
+  while (asking) {
+    const asked = performance.now();
+    const answer = await fetch(opt.probe);
+    await answer.arrayBuffer();
+    if (!answer.ok) throw new Error(`${opt.probe} answered ${answer.status}`);
+    waits.push(performance.now() - asked);
+    if (waits.length === 1) console.log('asking');
+    await sleep(10);
+  }
+  waits.sort((a, b) => a - b);
+  console.log(JSON.stringify({ answers: waits.length, middleMs: waits[waits.length >> 1], longestMs: waits.at(-1), over100ms: waits.filter((w) => w > 100).length }));
+  process.exit(0);
+}
 
 // The same store for the same options: a seeded generator (mulberry32).
 let seed = 1;
@@ -292,13 +313,23 @@ async function measure(work) {
     await answer.arrayBuffer();
   }
   leg('health');
+  const probe = spawn('bun', [import.meta.path, '--probe', `http://127.0.0.1:${recipe.modules.webui.port}/healthz`], { stdio: ['pipe', 'pipe', 'inherit'] });
+  let heard = '', probing = true;
+  probe.stdout.on('data', (text) => { heard += text; });
+  const probed = new Promise((done) => probe.on('close', () => { probing = false; done(); }));
+  while (probing && !heard.includes('\n')) await sleep(20);
+  for (let i = 0; i < n('pauses'); i++) await turn(i);
+  probe.stdin.end();
+  await probed;
+  const pauses = JSON.parse(heard.split('\n')[1]);
+  leg('pauses', n('pauses'));
   const stopMs = await stop();
   files.stop();
   model.server.close();
-  return { firstStartMs: first.startMs, startMs, stopMs, legs };
+  return { firstStartMs: first.startMs, startMs, stopMs, pauses, legs };
 }
 
-function report({ firstStartMs, startMs, stopMs, legs }) {
+function report({ firstStartMs, startMs, stopMs, pauses, legs }) {
   const by = Object.fromEntries(legs.map((l) => [l.name, l]));
   const { open, idle, health } = by, paced = by['paced turns'], fast = by['fast turns'];
   const per = (total, count) => (count ? total / count : 0);
@@ -313,6 +344,7 @@ function report({ firstStartMs, startMs, stopMs, legs }) {
     `CPU per turn              ${per(fast.cpuMs, fast.turns).toFixed(0)} ms`,
     `written per idle minute   ${(idle.writtenMb / idle.seconds * 60).toFixed(2)} MB`,
     `idle CPU                  ${idle.cpuPercent.toFixed(2)} % (${health.cpuPercent.toFixed(2)} % with 50 health checks a minute)`, `start time                ${(startMs / 1000).toFixed(1)} s`,
+    `longest pause             ${pauses.longestMs.toFixed(0)} ms in ${n('pauses')} turns (${pauses.over100ms} of ${pauses.answers} answers took over 100 ms, the middle one ${pauses.middleMs.toFixed(1)} ms)`,
   ].join('\n'));
 }
 

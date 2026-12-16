@@ -18,8 +18,8 @@ for spec in "$@"; do
     npm run build
     npm pack --ignore-scripts --pack-destination "$src"
   ) >"$src.log" 2>&1 || { tail -40 "$src.log" >&2; exit 1; }
-  find "$dest" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
+  # Moved aside, not deleted: this runs on a machine that is thrown away afterwards.
+  find "$dest" -mindepth 1 -maxdepth 1 ! -name node_modules -exec mv -t "$(mktemp -d)" {} +
   tar -xzf "$src"/*.tgz -C "$dest" --strip-components=1
   echo "$name $(git -C "$src" rev-parse --short HEAD) ($ref)"
-  rm -rf "$src" "$src.log"
 done
