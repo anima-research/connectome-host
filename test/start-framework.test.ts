@@ -7,7 +7,7 @@ import { NoticesModule } from '../src/modules/notices-module.js';
 import { startFramework } from '../src/start-framework.js';
 import { installPaths, moveCurrent, readCurrent, readJournal, switchQuiesceReason, writeMark } from '../src/update/contract.js';
 
-type Servers = Array<{ id: string; connected: boolean; closedTab?: boolean }>;
+type Servers = Array<{ id: string; connected: boolean; closedTab?: boolean; connecting?: boolean }>;
 
 function framework(order: string[], options: {
   fleet?: FleetModule; notices?: NoticesModule; servers?: Servers; atStart?: () => void; stopFails?: true; quiesceReason?: string; resumeFails?: true;
@@ -149,6 +149,15 @@ describe('startFramework, for a host an install started', () => {
     expect(readCurrent(root)).toBe('0.10.2');
   });
 
+  test('a start on trial waits for a server that is still connecting, then commits', async () => {
+    const order: string[] = [];
+    const servers: Servers = [{ id: 'discord', connected: false, connecting: true }];
+    setTimeout(() => { servers[0] = { id: 'discord', connected: true, connecting: false }; }, 50);
+    await startFramework(framework(order, { servers }), { root, release: '0.11.0' });
+    expect(order).toEqual(['framework starts its agents']);
+    expect(readCurrent(root)).toBe('0.11.0');
+  });
+
   test('a start on trial whose only unconnected server is a closed tab commits', async () => {
     const order: string[] = [];
     const servers = [{ id: 'games', connected: false, closedTab: true }, { id: 'heartbeat', connected: true }];
@@ -181,7 +190,7 @@ describe('startFramework, for a host an install started', () => {
 
   test('a start on the release already current writes nothing, whatever its servers did', async () => {
     const order: string[] = [];
-    await startFramework(framework(order, { servers: [{ id: 'discord', connected: false }] }), { root, release: '0.10.2' });
+    await startFramework(framework(order, { servers: [{ id: 'discord', connected: false, connecting: true }] }), { root, release: '0.10.2' });
     expect(order).toEqual(['framework starts its agents']);
     expect(readCurrent(root)).toBe('0.10.2');
     expect(existsSync(installPaths(root).journal)).toBe(false);
