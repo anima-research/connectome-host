@@ -128,6 +128,7 @@ import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupport
 import { probeAccountBinding } from './thinking-binding-probe.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
+import { externalContentOption } from './external-content-option.js';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
 import { AUDIT_STORES_FLAG, auditStoresFromEntry, checkActiveStore, placesOnTrial } from './update/audit-stores.js';
 import { ownSettingsMount, workspaceConfig } from './workspace-mounts.js';
@@ -580,6 +581,7 @@ agents: [agentConfig],
     // the one field a recipe cannot state.
     ...dendriteCreateOptions(recipe, model, timeZone, extensionRegistry),
     ...(toolClassConfig(recipe) as object),
+    ...externalContentOption(recipe),
     maintenanceIntervalMs: recipe.maintenanceIntervalMs,
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,
