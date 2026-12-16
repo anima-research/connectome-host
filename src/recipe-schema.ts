@@ -840,8 +840,8 @@ const agentShape = {
   /** Tools this agent and its subagents and forks are refused at dispatch
    *  (agent-framework `denyToolsAtDispatch`). They stay listed, so the
    *  request's tool block, and the prefix forks share, doesn't change. The
-   *  framework compares whole names, so a pattern would refuse nothing. */
-  denyTools: listOf(textWhere('the full name of a tool, with no "*"', (s) => s.trim() !== '' && !s.includes('*')),
+   *  framework compares whole names, so a pattern or a joined list would refuse nothing. */
+  denyTools: listOf(textWhere('the full name of one tool, with no space, comma or "*"', (s) => /^[^\s*,]+$/.test(s)),
     'a list of tool names').optional(),
   /** The reply's max_tokens. When unset, 32,000 on a model that binds its
    *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise

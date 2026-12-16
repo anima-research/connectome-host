@@ -46,7 +46,9 @@ describe('agent.denyTools', () => {
   });
 
   test('is refused at load when it could not deny what it says', () => {
-    expect(() => recipeWith({ denyTools: ['observers--*'] })).toThrow(/agent\.denyTools\[0\] must be the full name of a tool, with no "\*", got "observers--\*"/);
+    for (const name of ['observers--*', DENIED.join(','), ' observers--grant', '']) {
+      expect(() => recipeWith({ denyTools: [name] })).toThrow(/agent\.denyTools\[0\] must be the full name of one tool/);
+    }
     expect(() => recipeWith({ denyTools: 'observers--grant' })).toThrow(/agent\.denyTools must be a list of tool names/);
   });
 });
