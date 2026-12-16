@@ -49,6 +49,10 @@ const TURN_BLOCKS_MAX = 64;
 
 const EXCERPT_CHARS = 60;
 
+/** Longest one model call may take. A turn stops waiting sooner, and an answer
+ * that comes after that is kept for the turn's next request. */
+const CALL_TIMEOUT_MS = 60_000;
+
 export interface RetrievalModuleConfig {
   membrane: Membrane;
   retrievalModel?: string;
@@ -369,7 +373,7 @@ export class RetrievalModule implements Module {
     trace?.startConceptExtraction(CONCEPT_FLAG_PROMPT, input);
     let response;
     try {
-      response = await this.config.membrane.complete(request);
+      response = await this.config.membrane.complete(request, { timeoutMs: CALL_TIMEOUT_MS });
     } catch (error) {
       trace?.recordStageError('conceptExtraction', error);
       throw error;
@@ -465,7 +469,7 @@ export class RetrievalModule implements Module {
     trace?.startRelevance(RELEVANCE_VALIDATION_PROMPT, input);
     let response;
     try {
-      response = await this.config.membrane.complete(request);
+      response = await this.config.membrane.complete(request, { timeoutMs: CALL_TIMEOUT_MS });
     } catch (error) {
       trace?.recordStageError('relevance', error);
       throw error;
