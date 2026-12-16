@@ -16,6 +16,8 @@ function wired(options: {
   gateFails?: boolean;
   entries?: Array<{ serverId: string; descriptor: { id: string } }>;
   modules?: string[];
+  /** The calling agent's deny list. */
+  denied?: string[];
 } = {}) {
   const calls: ToolCall[] = [];
   const rules = new Map<string, Rule>();
@@ -27,6 +29,7 @@ function wired(options: {
     // Never consulted: routing is the prefix only.
     channels: { listChannelsRaw: () => options.entries ?? [], getDesiredState: () => undefined, isChannelOpen: () => false },
     listMcplServers: () => options.servers ?? ['discord', 'zulip', 'slack'].map(id => ({ id, connected: true })),
+    getAgent: () => ({ deniesAtDispatch: (name: string) => options.denied?.includes(name) === true }),
     addGatePolicy: (rule: Rule) => {
       gates.push(`add ${rule.name}`);
       if (options.gateFails) throw new Error('debounce rule refused');
@@ -43,7 +46,7 @@ function wired(options: {
     return options.failing?.includes(call.name) ? { success: false, error: `${call.name} refused` } : { success: true };
   } } as unknown as ModuleContext);
   const set = (channelId: unknown, mode = 'debounced', extra: Record<string, unknown> = {}) => m.handleToolCall({
-    id: 'test', name: 'set_channel_mode', input: { channelId, mode, ...extra },
+    id: 'test', name: 'set_channel_mode', input: { channelId, mode, ...extra }, callerAgentName: 'agent',
   });
   const holdCalls = () => {
     let release!: () => void;
@@ -52,6 +55,19 @@ function wired(options: {
   };
   return { m, calls, rules, removed, gates, set, holdCalls };
 }
+
+test('a mode that calls a tool the agent is denied changes nothing, and the other mode still works', async () => {
+  const pin = 'subscription-gc--pin_channel_idle_limit';
+  for (const [denied, refused, allowed] of [['channel_open', ['debounced'], ['mentions']], ['channel_close', ['mentions'], ['debounced']], [pin, ['debounced', 'mentions'], []]] as const) {
+    const w = wired({ denied: [denied] });
+    for (const mode of refused) {
+      expect(await w.set('zulip:backend', mode)).toMatchObject({ success: false, error: `Nothing changed: ${mode} mode calls ${denied}, which is not available to agent.` });
+    }
+    expect([w.calls, w.gates]).toEqual([[], []]);
+    for (const mode of allowed) expect((await w.set('zulip:backend', mode)).success).toBe(true);
+  }
+  expect((await wired({ denied: [pin], modules: [] }).set('zulip:backend')).success).toBe(true);
+});
 
 describe('channel-mode routes each call to the server named by the id prefix', () => {
   for (const [channelId, serverId] of [

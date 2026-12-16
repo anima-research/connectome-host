@@ -476,8 +476,29 @@ patterns elsewhere in a recipe match that model-facing form, so
 `mcpl--blender--*`, not `blender--*`. Host module tools are
 `<module>--<tool>` (`fleet--send`). `enabledTools` and `disabledTools` are
 the exception: they take bare names, as the server exports them.
-`agent.denyTools` takes whole model-facing names, letter case included, and no
-patterns.
+
+### Refusing an agent tools (`agent.denyTools`)
+
+`agent.denyTools` lists tools that the agent is refused when it calls them. The
+same goes for its forks, its subagents and the agents that `conversations`
+starts. The tools stay listed. An entry is a tool's whole model-facing name,
+letter case included, never a pattern. The start warns of an entry that matches
+no tool the host lists.
+
+The list refuses calls by name. It doesn't cover:
+
+- **Other hosts.** A fleet child follows its own recipe. Set
+  `modules.fleet.allowedRecipes`, or deny `fleet--launch` too.
+- **New names.** With `modules.mcplAdmin` on, `mcpl-admin--mcpl_deploy` can run
+  a server again under another prefix, so deny it too.
+- **Extensions.** A call that a module makes itself isn't checked, and an agent
+  that an extension creates with `createEphemeralAgent` has only the list the
+  extension gives it.
+- **Other ways to the same thing.** `fetch--fetch` with `local: true` reads
+  workspace files even where `workspace--read` is denied.
+
+For an MCPL server's tool, `disabledTools` on the server's entry is stronger: it
+takes the tool away from every agent.
 
 ### Tool lifecycle and tool classes (MCPL RFC-007 / RFC-008)
 
