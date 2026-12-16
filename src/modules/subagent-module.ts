@@ -2722,7 +2722,7 @@ export class SubagentModule implements Module {
       parent = primary;
     }
     const route = previous?.relationships.resultTo;
-    if (route && route.to === parent) return { parent, resultTo: { ...route } };
+    if (route && route.to === parent) return { parent, resultTo: { to: parent, as: sync ? route.as : 'message' } };
     return { parent, resultTo: parent === launched && !previous ? firstRoute : { to: parent, as: 'message' } };
   }
 
@@ -2815,6 +2815,15 @@ export class SubagentModule implements Module {
           err => this.deliverAsyncError(name, err, launcher, launcherShown),
         )
         .catch(err => console.error(`[subagent] delivering ${name}'s result: ${err instanceof Error ? err.message : String(err)}`));
+      // Nobody awaits it now. Its record has to say so, or the start after a
+      // crash tells nobody that the run was cut off: agent-framework reports
+      // only a run whose result returns as a message.
+      try {
+        const attempt = this.recordNamed(name)?.name;
+        if (attempt !== undefined) this.framework?.returnResultAsMessage(attempt);
+      } catch (err) {
+        console.error(`[subagent] ${name} moved to the background, but its record still names a waiting caller: ${err instanceof Error ? err.message : String(err)}`);
+      }
 
       return {
         success: true,
@@ -3320,7 +3329,7 @@ export class SubagentModule implements Module {
         // A spawn is a registered worker (Dendrite): its record names who
         // spawned it and where its result goes, so an ended caller's result
         // is held as mail rather than lost, and the tree shows the edge.
-        const edges = this.attemptEdges(run, launch.parentAgent?.name, input.sync);
+        const edges = this.attemptEdges(run, launch.parentAgent?.name, input.sync && !this.asyncHandles.has(input.name));
         if (edges && edges.parent !== launch.parentAgent?.name) this.followParent(input.name, edges.parent);
         const { name: _specName, ...spec } = workerSpec(agentName, {
           ...(edges ? { spawnedBy: edges.parent, resultTo: edges.resultTo } : {}),
@@ -3513,7 +3522,7 @@ export class SubagentModule implements Module {
         // removed. A shared branch would
         // need the fork to run the parent's strategy class; a subagent runs
         // its own, so the copy stays, and `deriveAgent` is for later.
-        const edges = this.attemptEdges(run, parentAgent?.name, input.sync);
+        const edges = this.attemptEdges(run, parentAgent?.name, input.sync && !this.asyncHandles.has(input.name));
         if (edges && edges.parent !== parentAgent?.name) this.followParent(input.name, edges.parent);
         const spec = parentAgent && edges
           ? (() => {

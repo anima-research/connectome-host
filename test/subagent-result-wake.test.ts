@@ -129,7 +129,7 @@ describe("a synchronous subagent's failure after it was detached from its caller
       await until(() => h.rowWith('parent', "[Subagent 'scout' failed]") !== undefined, 'the failure stored for the launcher');
       await atRest(h);
       const run = h.framework.listAgents({ includeEnded: true }).find((record) => record.name.startsWith('spawn-scout-'))!;
-      expect(run.relationships.resultTo).toEqual({ to: 'parent', as: 'tool-result' });
+      expect(run.relationships.resultTo).toEqual({ to: 'parent', as: 'message' });
       const rows = h.framework.getAgent('parent')!.getContextManager().getAllMessages()
         .filter((m) => m.content.some((b) => (b as { text?: string }).text?.startsWith("[Subagent 'scout' failed]")));
       expect(rows).toHaveLength(1);
