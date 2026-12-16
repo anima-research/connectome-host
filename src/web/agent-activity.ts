@@ -23,10 +23,13 @@ export function waitText(ms: number): string {
 
 /** What an agent's health row says it is doing. agent-framework's `status` is
  *  its agent's state machine, which reads `idle` between a failed call and
- *  its retry: the failed call reset it. `budgetHold`, `retrying` and
- *  `turnAlive` describe a turn that's still pending. */
+ *  its retry: the failed call reset it. `budgetHold`, `retrying`,
+ *  `providerAdmission` and `turnAlive` describe a turn that's still pending. */
 export function agentActivity(
-  a: { status?: string; turnAlive?: boolean; retrying?: AgentRetrying | null; budgetHold?: AgentBudgetHold | null },
+  a: {
+    status?: string; turnAlive?: boolean; retrying?: AgentRetrying | null; budgetHold?: AgentBudgetHold | null;
+    providerAdmission?: { hostHold?: boolean; cooldownReason?: string | null; cooldownUntil?: number | null; heldRequests?: number } | null;
+  },
   /** The snapshot's `at`, the host's time when it was taken: `until` is the
    *  host's clock, and the browser's may be minutes off. Without an `at` it
    *  can read, it counts from this process's clock. */
@@ -47,6 +50,12 @@ export function agentActivity(
       parts.push(r.until > now ? `in ${inFor(r.until - now)}` : 'due now');
     }
     return parts.length ? { word: 'retrying', detail: parts.join(' · ') } : { word: 'retrying' };
+  }
+  const p = a.providerAdmission;
+  if (p?.heldRequests && a.status === 'idle') {
+    // The host's own hold, for a spent quota, ends in slices: its reason has the reset time. Another's reason is the provider's text.
+    if (p.hostHold) return { word: 'waiting for quota', detail: p.cooldownReason || undefined };
+    return { word: 'waiting for the provider', detail: p.cooldownUntil ? `until ${new Date(p.cooldownUntil).toISOString()}` : undefined };
   }
   if (a.turnAlive && a.status === 'idle') return { word: 'idle+turn-alive' };
   return { word: a.status ?? '?' };
