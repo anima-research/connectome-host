@@ -63,6 +63,11 @@ describe('recipe retry at the real AgentFramework.create call', () => {
   test('control: a silent recipe omits errorPolicy entirely', () => {
     expect(capture().hasErrorPolicy).toBe(false);
   });
+  test('an exhausted turn is sent again every 2 minutes for 20 minutes, every 10 until three hours, hourly until twelve', () => {
+    const minutes = capture().exhaustedTurnRearmMs.map((ms: number) => ms / 60_000);
+    expect(minutes).toEqual([...Array(10).fill(2), ...Array(16).fill(10), ...Array(9).fill(60)]);
+    expect(minutes.reduce((sum: number, m: number) => sum + m)).toBe(12 * 60);
+  });
   for (const retry of [undefined, { maxRetries: 4 }, { overloaded: { maxRetries: 9, retryDelayMs: 123 } }]) {
     test(`control: Membrane-side settings unchanged for ${JSON.stringify(retry)}`, () => {
       const observed = capture(retry);

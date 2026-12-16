@@ -445,8 +445,12 @@ cut ends that cycle, regardless of `agent.retry` (including `maxRetries: 0`).
 Provider quota holds and other framework admission rules are unchanged.
 
 Send counts above are per policy cycle, not lifetime totals. Exhausted resident
-turns can be re-armed independently by `exhaustedTurnRearmMs` (by default after
-2, 8 and 32 minutes); these re-arms apply under either policy.
+turns are re-armed independently by the framework's `exhaustedTurnRearmMs`, which
+this host sets to every 2 minutes for 20 minutes, every 10 until three hours, and
+every hour until twelve. Each is a single send, without the resends above, unless
+it first gets through a tool round. A wake for the agent meanwhile starts its turn
+at once and, if that fails too, uses up a step; a message said to it starts the
+count again. These re-arms apply under either policy.
 
 ### Feature sets and tool names
 
