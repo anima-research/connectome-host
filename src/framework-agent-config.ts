@@ -107,30 +107,30 @@ export type FrameworkAgentConfig = AgentConfig & {
   thinkingBinding?: { binds?: boolean; dropBlock?: boolean };
 };
 
-/** For a Claude model, the drop control and the window go only on the
- *  Anthropic route, the one they were tried on (anima-research/context-manager#155). Where the start-up
+/** For a Claude model, the drop control goes only on the Anthropic route, the
+ *  one it was tried on (anima-research/context-manager#155). Where the start-up
  *  probe found the account still shows the model a block whose earlier
  *  conversation changed, neither the binding nor the control goes: the
  *  thinking is the model's to read, and the control would have it dropped.
  *
- *  On `openai-codex` the window goes alone, for the models measured there
- *  (model-limits.ts, #628). A turn's tool rounds are appended to its request
- *  without a compile, and the framework's other limit on that growth,
+ *  The window goes wherever the host knows it: on `anthropic`, for every model
+ *  whose limits it has (model-limits.ts: what the Models API said, else the
+ *  table), whether or not the model binds its thinking; on `openai-codex`, for
+ *  the models measured there (#628). A turn's tool rounds are appended to its
+ *  request without a compile, and the framework's other limit on that growth,
  *  `maxStreamTokens`, counts only input the provider didn't serve from cache,
- *  so a well-cached turn can reach the backend's window far inside it and is
- *  refused there, which ends the turn. With the window set, the framework
- *  starts a fresh stream from a new compile before that request is sent. */
+ *  so a well-cached turn can reach the window far inside it and is refused
+ *  there, which ends the turn. With the window set, the framework starts a
+ *  fresh stream from a new compile before that request is sent. These are the
+ *  windows the start-up fit check already refuses a recipe by. */
 export function thinkingBindingSettings(model: string, provider: string | undefined): {
   thinkingBinding?: { binds: true; dropBlock: boolean };
   physicalWindowTokens?: number;
 } {
-  const facts = modelThinking(model);
-  if (!facts.binds) {
-    const measured = provider === 'openai-codex' ? codexWindowTokens(model) : undefined;
-    return measured !== undefined ? { physicalWindowTokens: measured } : {};
-  }
   const direct = provider === 'anthropic';
-  const window = direct && facts.windowShownByRefusal ? getDefaultModelLimits(model)?.maxContextTokens : undefined;
+  const window = direct ? getDefaultModelLimits(model)?.maxContextTokens
+    : provider === 'openai-codex' ? codexWindowTokens(model)
+    : undefined;
   return {
     ...(leavesOutChangedThinking(model) ? { thinkingBinding: { binds: true as const, dropBlock: direct && sendsDropControl(model) } } : {}),
     ...(window !== undefined ? { physicalWindowTokens: window } : {}),

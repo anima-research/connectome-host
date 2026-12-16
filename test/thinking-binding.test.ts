@@ -322,15 +322,28 @@ describe('thinkingBindingSettings and the agent config', () => {
     }
   });
 
-  test('a model recorded as binding without the control binds, with no window', () => {
-    for (const model of ['claude-mythos-5-2', 'claude-mythos-5-1', 'claude-opus-5-6']) {
-      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+  test('a model recorded as binding without the control binds, with the window the host has for it', () => {
+    for (const model of ['claude-mythos-5-2', 'claude-mythos-5-1']) {
+      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false }, physicalWindowTokens: 1_000_000 });
+    }
+    expect(thinkingBindingSettings('claude-opus-5-6', 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+  });
+
+  test('a model that doesn\'t bind gets its window alone on anthropic, where the host has one', () => {
+    for (const [model, window] of [
+      ['claude-opus-4-8', 1_000_000], ['claude-opus-4-6', 1_000_000], ['claude-opus-5', 1_000_000], ['claude-fable-5', 1_000_000],
+      ['claude-opus-4-5', 200_000], ['claude-sonnet-4-5', 200_000], ['claude-haiku-4-5', 200_000], ['claude-haiku-4-5-20251001', 200_000],
+    ] as const) {
+      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ physicalWindowTokens: window });
+    }
+    for (const model of ['gpt-5.4', 'claude-opus-4-1', 'claude-3-5-sonnet-20241022']) {
+      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({});
     }
   });
 
-  test('a model that doesn\'t bind gets neither', () => {
-    for (const model of ['claude-opus-4-8', 'claude-opus-5', 'gpt-5.4']) {
-      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({});
+  test('a model that doesn\'t bind gets no window on another route', () => {
+    for (const provider of ['bedrock', 'openrouter', 'openai-codex', undefined]) {
+      for (const model of ['claude-opus-4-8', 'claude-haiku-4-5']) expect(thinkingBindingSettings(model, provider)).toEqual({});
     }
   });
 
@@ -375,7 +388,8 @@ describe('thinkingBindingSettings and the agent config', () => {
     expect(bedrock.systemPrompt).toBe('Be yourself.');
     const older = build('claude-opus-4-8');
     expect(older.thinkingBinding).toBeUndefined();
-    expect(older.physicalWindowTokens).toBeUndefined();
+    expect(older.physicalWindowTokens).toBe(1_000_000);
+    expect(build('claude-opus-4-8', 'bedrock').physicalWindowTokens).toBeUndefined();
     expect(older.systemPrompt).toBe('Be yourself.');
   });
 
@@ -455,7 +469,9 @@ describe('subagents', () => {
       expect(plain.systemPrompt).toBe('Look it up.');
       const plainConfig = inner.ephemeralAgentConfig(plain, 'old-1');
       expect(plainConfig.thinkingBinding).toBeUndefined();
-      expect(plainConfig.physicalWindowTokens).toBeUndefined();
+      expect(plainConfig.physicalWindowTokens).toBe(1_000_000);
+      const small = inner.resolveLaunch('spawn', { name: 'small', systemPrompt: 'Look it up.', task: 't', model: 'claude-haiku-4-5-20251001' }, 'parent', 0);
+      expect(inner.ephemeralAgentConfig(small, 'small-1').physicalWindowTokens).toBe(200_000);
     } finally {
       await framework.stop();
     }
