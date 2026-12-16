@@ -15,7 +15,11 @@ export async function startFramework(
     let moved: { from: string } | undefined;
     try {
       const current = currentForStart(here.root);
-      if (trial !== undefined && current !== null && current !== here.release) {
+      const onTrial = current !== null && current !== here.release;
+      // A framework that starts before its slow servers have connected lists them as `connecting`,
+      // and the commit would take one for a server that failed. Each connect has its own time limit.
+      while (onTrial && framework.listMcplServers().some((server) => (server as { connecting?: boolean }).connecting)) await Bun.sleep(100);
+      if (trial !== undefined && onTrial) {
         await auditBeforeCommit(trial.dataDir, trial.activeStore, current, trial.places, framework.notifyOps.bind(framework), trial.extensions);
       }
       moved = commitRelease(here, {
