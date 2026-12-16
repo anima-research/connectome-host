@@ -476,6 +476,8 @@ patterns elsewhere in a recipe match that model-facing form, so
 `mcpl--blender--*`, not `blender--*`. Host module tools are
 `<module>--<tool>` (`fleet--send`). `enabledTools` and `disabledTools` are
 the exception: they take bare names, as the server exports them.
+`agent.denyTools` takes whole model-facing names, letter case included, and no
+patterns.
 
 ### Tool lifecycle and tool classes (MCPL RFC-007 / RFC-008)
 

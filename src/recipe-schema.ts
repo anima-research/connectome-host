@@ -839,8 +839,10 @@ const agentShape = {
     takes('"all" or a list of tool names')).optional(),
   /** Tools this agent and its subagents and forks are refused at dispatch
    *  (agent-framework `denyToolsAtDispatch`). They stay listed, so the
-   *  request's tool block, and the prefix forks share, doesn't change. */
-  denyTools: textList().optional(),
+   *  request's tool block, and the prefix forks share, doesn't change. The
+   *  framework compares whole names, so a pattern would refuse nothing. */
+  denyTools: listOf(textWhere('the full name of a tool, with no "*"', (s) => s.trim() !== '' && !s.includes('*')),
+    'a list of tool names').optional(),
   /** The reply's max_tokens. When unset, 32,000 on a model that binds its
    *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
    *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
