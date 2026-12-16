@@ -1843,6 +1843,10 @@ export class SubagentModule implements Module {
     // agent-framework ended the run because it won't sleep the stated wait.
     // The name also identifies the error from another copy of the package.
     if (err.name === 'ProviderWaitNotSleptError') return undefined;
+    // A compile that refused the context, as it is or as the cause agent-framework gives a run's failure: no provider's
+    // failure, and the counts in its text can read as a status ("L2=429").
+    const refused = (e: unknown) => e instanceof Error && (e.name === 'OverBudgetError' || e.name === 'UncoveredDropError');
+    if (refused(err) || refused(err.cause)) return undefined;
 
     const classify = (message: string) => {
       // Framework errors can quote the ephemeral name the caller chose.

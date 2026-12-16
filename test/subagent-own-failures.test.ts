@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentFramework } from '@animalabs/agent-framework';
 import type { Module, ToolCall } from '@animalabs/agent-framework';
+import { OverBudgetError, UncoveredDropError } from '@animalabs/context-manager';
 import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
 import { SubagentModule } from '../src/modules/subagent-module.js';
 
@@ -200,6 +201,59 @@ describe('the module\'s own failures end the retry loop without their words bein
       } finally { await h.cleanup(); }
     }, 20_000);
   }
+});
+
+describe('a context that doesn\'t fit is no rate limit, though a count in its refusal is 429', () => {
+  const refusal = () => new OverBudgetError({ budget: 128_974, actual: 148_798, diagnostics: {
+    solver: 'kv-unified', headTokens: 4_107, tailTokens: 113_391, middleTokens: 31_300, middleChunkCount: 48_555, deepestLevel: 5,
+    summaryCountsByLevel: { 1: 2_577, 2: 429, 3: 71 },
+  } });
+  type Compile = (budget?: unknown, injections?: unknown, options?: { dryRun?: boolean }) => Promise<unknown>;
+
+  test('a fork whose copy of the parent\'s context is over the budget is refused at once', async () => {
+    const h = await harness({});
+    const cm = h.framework.getAgent('parent')!.getContextManager() as unknown as { compile: Compile };
+    const compile = cm.compile.bind(cm);
+    cm.compile = async (budget, injections, options) => { if (options?.dryRun) throw refusal(); return compile(budget, injections, options); };
+    internal(h.subagent).retryBackoffMs = 0;
+    try {
+      const res = await h.subagent.handleToolCall(fork('scout', { sync: true }));
+      expect(res.error).toStartWith("Fork 'scout' didn't start, so nothing ran: ");
+      expect(res.error).toContain('L2=429');
+      expect(h.runs()).toBe(1);
+      expect(h.subagent.getConcurrencyStatus().effective).toBe(5);
+    } finally { await h.cleanup(); }
+  }, 20_000);
+
+  test('a run that outgrows its budget isn\'t started over', async () => {
+    const h = await harness({});
+    const fw = h.framework as unknown as { createEphemeralAgent: (c: unknown) => Promise<{ contextManager: { compile: Compile } }> };
+    const create = fw.createEphemeralAgent.bind(fw);
+    fw.createEphemeralAgent = async (c) => {
+      const made = await create(c);
+      const compile = made.contextManager.compile.bind(made.contextManager);
+      let compiles = 0;
+      made.contextManager.compile = async (...args) => { if (++compiles > 1) throw refusal(); return compile(...args); };
+      return made;
+    };
+    internal(h.subagent).retryBackoffMs = 0;
+    try {
+      const res = await h.subagent.handleToolCall(spawn('scout', { sync: true }));
+      expect(res.error).toStartWith("Subagent 'scout' stopped and returned no result: ");
+      expect(res.error).toContain('L2=429');
+      expect(h.runs()).toBe(1);
+      expect(h.subagent.getConcurrencyStatus().effective).toBe(5);
+    } finally { await h.cleanup(); }
+  }, 20_000);
+
+  test('a compile that would drop messages no summary covers isn\'t retried either', async () => {
+    const h = await harness({});
+    try {
+      const dropped = new UncoveredDropError({ droppedIds: Array.from({ length: 429 }, (_, i) => `m${i}`), site: 'render', diagnostics: { budget: 128_974, totalTokens: 120_000 } });
+      expect(dropped.message).toContain('dropped 429 middle message(s)');
+      expect(internal(h.subagent).classifyRetry(dropped)).toBeUndefined();
+    } finally { await h.cleanup(); }
+  });
 });
 
 describe('a framework failure is read without the ephemeral agent\'s name, and numbers as whole numbers', () => {
