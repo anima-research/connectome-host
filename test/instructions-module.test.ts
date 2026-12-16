@@ -416,6 +416,53 @@ describe('InstructionsModule', () => {
     expect(alerts.map((a) => a.kind)).toEqual(['instructions-unavailable', 'instructions-unavailable-clear']);
   });
 
+  test('a turn whose read is late gets the last copy read, and one after an edit or a removal does not', async () => {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+    const first = mod.gatherContext('resident');
+    calls[0]!.resolve(readOf('version one'));
+    const injected = await first;
+
+    expect(await mod.gatherContext('resident')).toEqual(injected);
+    expect(alerts).toEqual([{
+      kind: 'instructions-unavailable',
+      agent: 'resident',
+      message: 'the last copy read was injected: reading "instructions/AGENTS.md" hasn\'t finished after 0.3 s, and no other ' +
+        'read starts until it finishes, the session is switched or the host restarts',
+    }]);
+
+    calls[1]!.resolve(readOf('the late read'));
+    await settle();
+    const edited = mod.gatherContext('resident');
+    calls[2]!.resolve(readOf('version two'));
+    expect(textOf(await edited)).toContain('version two');
+    const removed = mod.gatherContext('resident');
+    calls[3]!.reject(missing());
+    expect(await removed).toEqual([]);
+  });
+
+  test('a host that holds the event loop past the whole wait still gives the turn the last copy read', async () => {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+    const first = mod.gatherContext('resident');
+    calls[0]!.resolve(readOf('version one'));
+    await first;
+
+    // The registry's own race: it skips the module once contextTimeoutMs is over.
+    const turn = Promise.race([
+      mod.gatherContext('resident'),
+      new Promise<'skipped'>((resolve) => setTimeout(() => resolve('skipped'), mod.contextTimeoutMs)),
+    ]);
+    Bun.sleepSync(mod.contextTimeoutMs + 200);
+    const injections = await turn;
+    if (injections === 'skipped') throw new Error('the registry skipped the module');
+    expect(textOf(injections)).toContain('version one');
+  });
+
   test("a step in the wall clock moves no read's budget", async () => {
     const { reader, calls } = settledByTest();
     const mod = await moduleOver(reader);

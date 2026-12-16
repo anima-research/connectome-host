@@ -169,7 +169,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'refusal': "a request couldn't be completed",
   'context-maintenance-failed': "its context maintenance didn't finish; failures.log says why",
   'compression-quarantine': "part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held",
-  'instructions-unavailable': "its instructions couldn't be loaded, so none are injected; failures.log says why",
+  'instructions-unavailable': "its instructions couldn't be loaded, so it has an earlier copy or none; failures.log says which, and why",
 });
 
 const UNTIL_WORDS: Readonly<Record<string, string>> = Object.freeze({

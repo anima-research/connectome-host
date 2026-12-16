@@ -66,6 +66,8 @@ export class InstructionsModule implements Module {
   private warned = new Set<string>();
   private alerted = false;
   private pending: PendingRead | null = null;
+  /** The document as this session last read it, for a turn whose own read is late. */
+  private lastContent: string | null = null;
   private generation = 0;
 
   constructor(config: InstructionsModuleConfig) {
@@ -87,6 +89,7 @@ export class InstructionsModule implements Module {
   async stop(): Promise<void> {
     this.generation++;
     this.pending = null;
+    this.lastContent = null;
     this.workspace = null;
     this.warned.clear();
     this.ctx = null;
@@ -130,8 +133,9 @@ export class InstructionsModule implements Module {
       this.unavailable(
         `reading "${this.path}" hasn't finished after ${this.readBudgetMs / 1000} s, and no other read ` +
         'starts until it finishes, the session is switched or the host restarts',
+        this.lastContent === null ? undefined : 'the last copy read was injected',
       );
-      return [];
+      return this.lastContent === null ? [] : this.injectionsOf(this.lastContent);
     }
     if ('error' in outcome) {
       this.unavailable(this.reasonFor(outcome.error));
@@ -175,6 +179,11 @@ export class InstructionsModule implements Module {
       this.alerted = false;
       this.notifyOps('instructions-unavailable-clear', `"${this.path}" loaded again; agents have their instructions`);
     }
+    this.lastContent = content;
+    return this.injectionsOf(content);
+  }
+
+  private injectionsOf(content: string): ModuleContextInjection[] {
     const injection: ModuleContextInjection = {
       namespace: 'instructions',
       position: this.position,
@@ -242,12 +251,12 @@ export class InstructionsModule implements Module {
     return error instanceof Error ? error.message : String(error);
   }
 
-  private unavailable(reason: string): void {
+  private unavailable(reason: string, outcome = 'no instructions injected'): void {
     if (this.warned.has(reason)) return;
     this.warned.add(reason);
-    console.error(`InstructionsModule: no instructions injected: ${reason}`);
+    console.error(`InstructionsModule: ${outcome}: ${reason}`);
     this.alerted = true;
-    this.notifyOps('instructions-unavailable', `no instructions injected: ${reason}`);
+    this.notifyOps('instructions-unavailable', `${outcome}: ${reason}`);
   }
 
   /** Called on the context object: the real ModuleContext's notifyOps reads

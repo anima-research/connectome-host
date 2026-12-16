@@ -1,3 +1,3 @@
-- A turn waits up to 15 s for the shared instructions document, not 2 s: on a
-  host whose event loop was held for longer than that, the turn went out
-  without it.
+- A turn whose read of the shared instructions document is late now gets the
+  last copy read, where it went out with none. A read also gets 11 s in place
+  of 1.5 s, since a session's first one has no copy to fall back on.
