@@ -244,7 +244,8 @@ agent-framework's own minimum, stops the load, naming it.
 `externalContent`, at the recipe's top level, marks what the named servers
 bring in as outside content (see "External content marking" in
 agent-framework's README). An installed agent-framework without it stops the
-start, and a name that isn't one of the host's servers is warned about.
+start. A name that isn't one of the host's servers, or an `exemptTags` one
+that isn't in `sources`, is warned about.
 
 ```json
 "externalContent": {
@@ -255,10 +256,11 @@ start, and a name that isn't one of the host's servers is warned about.
 }
 ```
 
-`hostLinePattern` matches in any case. `exemptTags` gives, for each server, the
-tags whose messages pass unmarked. Only MCPL and MCP servers are covered: a
-host module isn't one, so a page that `fetch--fetch` returns is not marked.
-Each fleet child follows its own recipe's block.
+`hostLinePattern` matches in any case, and may use `\p{…}`. `exemptTags`
+gives, for each server, the tags whose messages pass unmarked. Only MCPL and
+MCP servers are covered: a host module isn't one, so a page that
+`fetch--fetch` returns is not marked. Each fleet child follows its own
+recipe's block.
 
 ### Prose routing
 

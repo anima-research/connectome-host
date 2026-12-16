@@ -90,6 +90,10 @@ export function serverBoundModuleWarnings(recipe: Recipe, configuredServerIds: r
       .filter((id) => !configured.has(id))
       .map((id) => `[agent-settings] externalContent.${list} names ${JSON.stringify(id)}, and this host has no server ` +
         `${JSON.stringify(id)} (${servers}), so nothing is marked for it unless one is connected later. A host module isn't a server.`)),
+    ...Object.keys(recipe.externalContent?.exemptTags ?? {})
+      .filter((id) => !recipe.externalContent!.sources.includes(id))
+      .map((id) => `[agent-settings] externalContent.exemptTags names ${JSON.stringify(id)}, which externalContent.sources ` +
+        "doesn't, so its tags exempt nothing."),
   ];
 }
 

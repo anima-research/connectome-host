@@ -2635,7 +2635,7 @@ const externalContent = z.strictObject({
   sources: serverIds(),
   toolServers: serverIds().optional(),
   hostLinePattern: textWhere('a regular expression, without slashes or flags', (s) => {
-    try { new RegExp(s); return s !== '' && !/^\/.*\/[a-z]*$/.test(s); } catch { return false; }
+    try { new RegExp(s, 'iu'); return s !== '' && !/^\/.*\/[a-z]*$/.test(s); } catch { return false; }
   }).optional(),
   exemptTags: mapOf(listOf(nonEmptyText(), 'a list of tags'), 'an object of server id → tags').optional(),
 }, takes('an object'));

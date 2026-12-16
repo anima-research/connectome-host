@@ -33,6 +33,8 @@ describe('recipe externalContent', () => {
     const { hostLinePattern, exempt, ...rest } = externalContent;
     expect(rest).toEqual({ sources: FULL.sources, toolServers: FULL.toolServers });
     expect(hostLinePattern.test('Operator: go')).toBe(true);
+    const unicode = externalContentOption(recipe({ sources: [], hostLinePattern: '\\p{Lu}+:' }), { ExternalContent: class {} }) as { externalContent: Record<string, any> };
+    expect(unicode.externalContent.hostLinePattern.test('ÉVE:')).toBe(true);
     expect(exempt({ serverId: 'discord', tags: ['operator'] })).toBe(true);
     expect(exempt({ serverId: 'mail', tags: ['operator'] })).toBe(false);
     expect(exempt({ serverId: 'discord' })).toBe(false);
@@ -43,6 +45,8 @@ describe('recipe externalContent', () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('externalContent.sources names "discrod", and this host has no server "discrod" (its servers: "discord", "mail")');
     expect(lines[1]).toContain('externalContent.toolServers names "fetch"');
+    expect(serverBoundModuleWarnings(recipe({ sources: ['discord'], exemptTags: { discrod: ['operator'], discord: ['operator'] } }), ['discord']))
+      .toEqual([expect.stringContaining('externalContent.exemptTags names "discrod"')]);
     expect(serverBoundModuleWarnings(recipe(FULL), ['discord', 'mail', 'browser'])).toEqual([]);
   });
 });

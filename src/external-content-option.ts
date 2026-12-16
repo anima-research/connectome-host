@@ -13,7 +13,7 @@ export function externalContentOption(recipe: { externalContent?: RecipeExternal
   return {
     externalContent: {
       ...servers,
-      ...(hostLinePattern ? { hostLinePattern: new RegExp(hostLinePattern, 'i') } : {}),
+      ...(hostLinePattern ? { hostLinePattern: new RegExp(hostLinePattern, 'iu') } : {}),
       ...(exemptTags ? { exempt: (m: { serverId: string; tags?: string[] }) => m.tags?.some((tag) => exemptTags[m.serverId]?.includes(tag)) ?? false } : {}),
     },
   };
