@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { AnthropicOAuthCredentials } from '../src/anthropic-credentials.js';
 import { CredentialMonitor, isAuthFailure, type CredentialSource } from '../src/credential-state.js';
-import { QuotaMeter, type QuotaSource, type QuotaWindow } from '../src/quota-meter.js';
+import { AnthropicOAuthQuotaSource, QuotaMeter, type QuotaSource, type QuotaWindow } from '../src/quota-meter.js';
 import { runPanelOp } from '../src/web/panel-data.js';
 
 const HOUR = 3_600_000;
@@ -228,6 +228,61 @@ describe('CredentialMonitor — quota meter', () => {
 });
 
 describe('CredentialMonitor — actions', () => {
+  test("a new token drops the old one's spent window, whether or not it can read quota; the same token keeps it", async () => {
+    const spent = { key: 'seven_day', label: 'weekly', utilization: 100, resetsAt: 50 * HOUR };
+    for (const answer of [[{ ...spent, utilization: 12 }], new Error('HTTP 403')]) {
+      let token = 'sk-ant-old';
+      // The old token's failed reads don't count towards the new one's `quota-unreadable`.
+      const down = new Error('down');
+      const meter = fakeMeter([down, down, [spent], down, down, answer], () => 0);
+      const { monitor } = harness({ meter, now: () => 0, source: { currentToken: () => token, setToken: (t) => { token = t; } } });
+      for (let i = 0; i < 5; i++) await meter.refresh();
+      expect((await monitor.runAction('set-token', { token })).kind).toBe('quota-spent');
+      expect(meter.source.calls).toBe(5);
+      expect((await monitor.runAction('set-token', { token: 'sk-ant-new' })).kind).toBe('ok');
+      expect(meter.source.calls).toBe(6);
+      expect(meter.spentWindows()).toEqual([]);
+      meter.dispose();
+      monitor.dispose();
+    }
+  });
+
+  test("set-token reads the new token's quota beside its probe, and settles on both", async () => {
+    let probed!: () => void;
+    const probing = new Promise<void>((resolve) => { probed = resolve; });
+    const reads = [
+      async () => [{ key: 'seven_day', label: 'weekly', utilization: 100, resetsAt: 50 * HOUR }],
+      // Lands only once the probe has been asked, and after its answer.
+      async () => { await probing; await Bun.sleep(1); return []; },
+    ];
+    const meter = new QuotaMeter({ provider: 'anthropic', fetchWindows: () => reads.shift()!() }, { now: () => 0 });
+    const { monitor, alerts } = harness({ meter, now: () => 0, source: { setToken: () => {}, probe: async () => probed() } });
+    await meter.refresh();
+    monitor.observeError(authErr());
+    expect((await monitor.runAction('set-token', { token: 'sk-ant-new' })).kind).toBe('ok');
+    expect(alerts.map((a) => a.kind)).toEqual(['quota-spent', 'quota-spent-clear', 'auth-rejected', 'auth-rejected-clear']);
+    meter.dispose();
+    monitor.dispose();
+  });
+
+  test("a pasted setup-token, which can't read quota, takes the spent token's place", async () => {
+    const noScope = { error: { details: { error_code: 'oauth_scope_insufficient' } } };
+    const fetchImpl = (async (_url: string, init: RequestInit) =>
+      new Headers(init.headers).get('authorization') === 'Bearer sk-ant-old'
+        ? Response.json({ seven_day: { utilization: 100, resets_at: '2099-01-01T00:00:00Z' } })
+        : Response.json(noScope, { status: 403 })) as unknown as typeof fetch;
+    const source = new AnthropicOAuthCredentials({ token: 'sk-ant-old', fetchImpl });
+    const meter = new QuotaMeter(new AnthropicOAuthQuotaSource({ authToken: () => source.currentToken(), fetchImpl }));
+    let replaced = 0;
+    const monitor = new CredentialMonitor({ source, quotaMeter: meter, alert: () => {}, onReplaced: () => { replaced++; } });
+    await meter.refresh();
+    expect(monitor.snapshot().kind).toBe('quota-spent');
+    expect((await monitor.runAction('set-token', { token: 'sk-ant-new' })).kind).toBe('ok');
+    expect(replaced).toBe(1);
+    meter.dispose();
+    monitor.dispose();
+  });
+
   test('refresh on a non-rotatable source fails without changing state', async () => {
     const { monitor } = harness({ source: { setToken: () => {} } });
     monitor.observeError(authErr());

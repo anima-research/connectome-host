@@ -292,6 +292,20 @@ describe('review follow-ups', () => {
   });
 });
 
+describe('QuotaMeter.restart', () => {
+  test('reads again inside the refresh floor, without waiting for a read under way, whose answer is dropped', async () => {
+    let land!: (windows: QuotaWindow[]) => void;
+    const reads = [new Promise<QuotaWindow[]>((resolve) => { land = resolve; }), Promise.resolve([{ key: 'seven_day', label: 'weekly', utilization: 5 }])];
+    const meter = new QuotaMeter({ provider: 'anthropic', fetchWindows: () => reads.shift()! }, { now: () => 1, minRefreshIntervalMs: 60_000 });
+    const old = meter.refresh();
+    await meter.restart();
+    land([{ key: 'seven_day', label: 'weekly', utilization: 100 }]);
+    await old;
+    expect(meter.getSnapshot()?.windows.map((w) => w.utilization)).toEqual([5]);
+    meter.dispose();
+  });
+});
+
 describe('AnthropicOAuthQuotaSource', () => {
   test('a 403 for the scope says the token cannot read quota, not only the status', async () => {
     const body = { type: 'error', error: { type: 'permission_error', details: { error_code: 'oauth_scope_insufficient' } } };
