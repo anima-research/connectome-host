@@ -2634,7 +2634,7 @@ const serverIds = () => listOf(nonEmptyText(), 'a list of server ids');
 const externalContent = z.strictObject({
   sources: serverIds(),
   toolServers: serverIds().optional(),
-  hostLinePattern: textWhere('a regular expression, without slashes or flags', (s) => {
+  hostLinePattern: textWhere('a regular expression that is valid with the u flag, without slashes or flags', (s) => {
     try { new RegExp(s, 'iu'); return s !== '' && !/^\/.*\/[a-z]*$/.test(s); } catch { return false; }
   }).optional(),
   exemptTags: mapOf(listOf(nonEmptyText(), 'a list of tags'), 'an object of server id → tags').optional(),

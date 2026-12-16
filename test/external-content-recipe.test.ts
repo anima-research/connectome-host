@@ -16,6 +16,7 @@ describe('recipe externalContent', () => {
     ['a missing sources', {}],
     ['an unknown key', { sources: [], exempt: 'x' }],
     ['a pattern that is no regular expression', { sources: [], hostLinePattern: '(' }],
+    ['a pattern that is invalid with the u flag', { sources: [], hostLinePattern: '\\-' }],
     ['a pattern written as a literal', { sources: [], hostLinePattern: '/operator:/i' }],
     ['a toolServers that is no list', { sources: [], toolServers: 'browser' }],
     ['exemptTags for no server', { sources: [], exemptTags: ['operator'] }],
