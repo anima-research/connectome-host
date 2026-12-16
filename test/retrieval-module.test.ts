@@ -965,6 +965,25 @@ describe('RetrievalModule observability', () => {
   });
 });
 
+describe('RetrievalModule call limits', () => {
+  test('gives each of its two model calls a time limit', async () => {
+    const lessons = [1, 2, 3, 4].map(n => lesson(`l${n}`, `memory detail ${n}`));
+    const h = harness(['["memory"]', '["l1"]'], lessons);
+    const limits: Array<number | undefined> = [];
+    const membrane = {
+      complete: (request: NormalizedRequest, options?: { timeoutMs?: number }) => {
+        limits.push(options?.timeoutMs);
+        return h.membrane.complete(request);
+      },
+    } as unknown as Membrane;
+    const mod = new RetrievalModule({ membrane });
+    h.installContext(mod);
+
+    expect(await mod.gatherContext(TEST_AGENT)).toHaveLength(1);
+    expect(limits).toEqual([60_000, 60_000]);
+  });
+});
+
 describe('RetrievalModule keyed on the turn\'s opening message', () => {
   const AGENT = 'alice';
 
