@@ -267,8 +267,8 @@ it off).
   it loads only when the recipe names its id under `mcpServers`. The file
   supplies the command, args and env; the recipe entry may be id-only or
   override policy (`channelSubscription`, `toolPrefix`, feature sets,
-  enabled/disabled tools, reconnect, transport, `access`, `toolLifecycle`,
-  `inheritEnv`).
+  enabled/disabled tools, reconnect, transport, `access`, `tokenCommand`,
+  `toolLifecycle`, `inheritEnv`).
   An id-only entry the file doesn't define is a startup error. A recipe may
   also define servers the file doesn't have. `/mcp add|remove|env` edits the
   file; changes apply on restart.
