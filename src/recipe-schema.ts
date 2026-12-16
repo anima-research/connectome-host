@@ -1840,6 +1840,13 @@ const identityShape = {
   homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query, fragment or whitespace',
     (s) => baseUrlFault(s) === undefined), 'an object of home name to base URL').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
+  services: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query, fragment or whitespace',
+    (s) => baseUrlFault(s) === undefined), 'an object of service name to base URL')
+    .check(rule<Record<string, string>>([''], (services) => {
+      const bad = Object.keys(services).find((name) => name === '' || name.includes('@'));
+      return bad === undefined ? undefined : ({ at }) => `Recipe ${at()} names ${JSON.stringify(bad)}: each name must be a service of the default home, ` +
+        "not empty and with no @. Another home's services come from its own directory.";
+    })).optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
@@ -2201,6 +2208,8 @@ const modulesShape = {
    * can enroll at, each with a keypair of its own: an `access` or service
    * name with no "@" is of `home`, and "<name>@<home>" is of the home it
    * names. `homeUrls` maps a home to a nearer base URL tried first.
+   * `services` gives services of the default home a base URL, over
+   * its directory and the built-in ones; each is sent a token for its name.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**

@@ -130,7 +130,7 @@ export const everySetting = {
         maxSyncBeforeSearch: 10, includePrivateTools: true, allowInsecureHttp: false,
       },
     },
-    identity: { home: 'id.example', homes: ['id.other.example'], homeUrls: { 'id.example': 'http://127.0.0.1:7360' }, audience: 'a' },
+    identity: { home: 'id.example', homes: ['id.other.example'], homeUrls: { 'id.example': 'http://127.0.0.1:7360' }, audience: 'a', services: { zulip: 'https://zulip.example' } },
     fleet: {
       children: [{ name: 'c', recipe: './child.json', dataDir: './data/c', env: { K: 'v' }, subscription: ['lifecycle'], autoStart: false, autoRestart: false }],
       allowedRecipes: ['recipes/*'], defaultSubscription: ['lifecycle'], socketWaitTimeoutMs: 15000, readyTimeoutMs: 10000,
