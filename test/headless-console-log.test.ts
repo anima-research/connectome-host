@@ -1,7 +1,7 @@
 import { SESSION_MARKER } from '../src/session-marker.js';
 import { test, expect } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, existsSync, readFileSync, rmSync, openSync, ftruncateSync, closeSync, statSync, readSync, appendFileSync, renameSync, writeFileSync, mkdirSync, rmdirSync, copyFileSync, truncateSync } from 'node:fs';
+import { mkdtempSync, realpathSync, existsSync, readFileSync, rmSync, openSync, ftruncateSync, closeSync, statSync, readSync, appendFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync, mkdirSync, rmdirSync, copyFileSync, truncateSync } from 'node:fs';
 import { HEADLESS_LOG_MAX_BYTES } from '../src/headless.js';
 import { type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -53,13 +53,13 @@ async function pulsesPast(dir: string, n: number): Promise<number> {
 const shutdown = (socket: Socket) => { socket.write('{"type":"shutdown"}\n'); };
 
 /** Run the mock child to a ready socket, then let `drive` end it; give back its exit code, stderr and the files. */
-async function runChild(dir: string, env: Record<string, string>, drive: (socket: Socket) => Promise<void> | void) {
+async function runChild(dir: string, env: Record<string, string>, drive: (socket: Socket) => Promise<void> | void, stderrTo: number | 'pipe' = 'pipe') {
   const child = spawn(process.execPath, [join(import.meta.dir, 'mock-headless-console-child.ts')], {
-    cwd: dir, env: { ...process.env, DATA_DIR: dir, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: dir, env: { ...process.env, DATA_DIR: dir, ...env }, stdio: ['ignore', 'pipe', stderrTo],
   });
   let output = '', stderr = '', socket: Socket | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   child.stdout!.on('data', (chunk) => { output += chunk; });
-  child.stderr!.on('data', (chunk) => { output += chunk; stderr += chunk; });
+  child.stderr?.on('data', (chunk) => { output += chunk; stderr += chunk; });
   const closed = new Promise<{ code: number | null }>((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code) => resolve({ code }));
@@ -379,6 +379,48 @@ test("a start whose headless.log can't be opened runs with its lines on stderr, 
     expect(inLog[0]).toBeGreaterThan(fixedAt - 1200);
     expect(inLog[0]).toBeLessThanOrEqual(fixedAt + 1200);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 25000);
+
+test("a write to headless.log that fails (a full disk) doesn't end the host: it runs with its lines on stderr, says so there once, and opens the file again within a MiB once writes can go through (#689)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  try {
+    // Every write to /dev/full fails with ENOSPC, as on a full disk; the open itself succeeds.
+    symlinkSync('/dev/full', join(dir, 'headless.log'));
+    const { code, stderr, log } = await runChild(dir, { PULSE: '100' }, async (socket) => {
+      // Up, ready and saying lines after the first write failed (before: the stream's error ended the process).
+      const said = await pulsesPast(dir, 100);
+      unlinkSync(join(dir, 'headless.log'));
+      await pulsesPast(dir, said + 1500);
+      shutdown(socket);
+    });
+    expect(code).toBe(0);
+    expect(stderr.match(/\[host\] a write to headless\.log failed \(/g)).toHaveLength(1);
+    // Each console line once on stderr while the log is down, not twice.
+    expect(stderr.split('[probe] pulse 50 ').length - 1).toBe(1);
+    const opened = log.match(/headless\.log is open again; the (\d+) bytes of lines since a write to it failed went to stderr/);
+    expect(opened).not.toBeNull();
+    expect(Number(opened![1])).toBeGreaterThan(100 * 1000);
+    expect(log.match(/^--- session .* ---$/gm)).toHaveLength(1);
+    expect(pulseNumbers(log).length).toBeGreaterThan(100);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 25000);
+
+test("a full disk under both headless.log and a stderr sent to a file there doesn't end the host: it runs, takes its lines, and exits cleanly (#689)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  const full = openSync('/dev/full', 'w');
+  try {
+    symlinkSync('/dev/full', join(dir, 'headless.log'));
+    const { code } = await runChild(dir, { PULSE: '100' }, async (socket) => {
+      await pulsesPast(dir, 300);
+      shutdown(socket);
+    }, full);
+    expect(code).toBe(0);
+  } finally {
+    closeSync(full);
     rmSync(dir, { recursive: true, force: true });
   }
 }, 25000);

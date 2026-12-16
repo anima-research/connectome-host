@@ -12,7 +12,7 @@ import {
   decodePasteBytes,
   stripAnsiSequences,
 } from '@opentui/core';
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { createWriteStream, mkdirSync, writeSync } from 'node:fs';
 import { sessionMarker } from './session-marker.js';
 import type { AgentFramework, SessionUsage } from '@animalabs/agent-framework';
 import { continuesBody, type AutobiographicalStrategy, type StoredMessage } from '@animalabs/context-manager';
@@ -351,18 +351,34 @@ export async function runTui(app: AppContext): Promise<void> {
   mkdirSync(logDir, { recursive: true });
   const logPath = `${logDir}/tui-error.log`;
   const logStream = createWriteStream(logPath, { flags: 'a' });
-  logStream.write(`\n${sessionMarker(new Date())}\n`);
-  for (const warning of takeRecipeWarnings()) logStream.write(`warning: ${warning}\n`);
+  // A write that fails (a full disk) errors the stream; unheard, that ends
+  // the TUI over a log line. Heard, the log is given up for this run and its
+  // later lines dropped — the screen is the renderer's — and the exit says so
+  // once, where the operator can see it (#689).
+  let logFailed: Error | null = null;
+  // Said once the screen is the terminal's again (stderr restored), whichever
+  // comes last: the failure, or the exit. Synchronous: an exit follows at
+  // once, and a stderr pipe's pending write would be dropped with it.
+  let screenReleased = false, logFailedSaid = false;
+  const sayLogFailed = (): void => {
+    if (!logFailed || logFailedSaid || !screenReleased) return;
+    logFailedSaid = true;
+    try { writeSync(2, `[host] tui-error.log stopped taking lines this run (${logFailed.message}); what was written after that was dropped\n`); } catch { /* nowhere left to say it */ }
+  };
+  logStream.on('error', (error: Error) => { logFailed ??= error; sayLogFailed(); });
+  const toLog = (chunk: string | Uint8Array): void => { if (!logFailed) logStream.write(chunk); };
+  toLog(`\n${sessionMarker(new Date())}\n`);
+  for (const warning of takeRecipeWarnings()) toLog(`warning: ${warning}\n`);
   const origStderrWrite = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
-    logStream.write(chunk);
+    toLog(chunk);
     return true;
   }) as typeof process.stderr.write;
 
   const consoleBeforeRenderer = consoleMethods();
   const renderer = await createCliRenderer({ exitOnCtrlC: false });
   // After the renderer, which reassigns the console methods itself (#670).
-  const restoreConsole = routeConsoleToLog(logStream, consoleBeforeRenderer);
+  const restoreConsole = routeConsoleToLog({ write: toLog }, consoleBeforeRenderer);
 
   let stopping = false;
 
@@ -3087,7 +3103,7 @@ export async function runTui(app: AppContext): Promise<void> {
       try {
         run();
       } catch (error) {
-        logStream.write(`stopping: ${what} failed (${describe(error)}); the stop goes on\n`);
+        toLog(`stopping: ${what} failed (${describe(error)}); the stop goes on\n`);
       }
     };
     step('clearing the poll timer', () => clearInterval(pollTimer));
@@ -3104,6 +3120,8 @@ export async function runTui(app: AppContext): Promise<void> {
     step('resetting the title', () => { process.stdout.write('\x1b]0;\x07'); });
     restoreConsole();
     process.stderr.write = origStderrWrite;
+    screenReleased = true;
+    sayLogFailed();
     const settled = async (): Promise<void> => {
       logEnded = true;
       await new Promise<void>((done) => {
@@ -3111,6 +3129,7 @@ export async function runTui(app: AppContext): Promise<void> {
           console.error(`[host] tui-error.log hadn't taken its last lines after ${LOG_CLOSE_LIMIT_MS / 1000} s, so the TUI ends without them`);
           done();
         }, LOG_CLOSE_LIMIT_MS);
+        if (logFailed) { clearTimeout(limit); done(); return; }
         logStream.end(() => { clearTimeout(limit); done(); });
       });
       for (const signal of STOP_SIGNALS) process.off(signal, cleanup);
@@ -3143,7 +3162,7 @@ export async function runTui(app: AppContext): Promise<void> {
   const terminalFailed = (error: unknown): void => {
     if (!terminalReported && !logEnded) {
       terminalReported = true;
-      logStream.write(`terminal failed (${describe(error)}): stopping as /quit does\n`);
+      toLog(`terminal failed (${describe(error)}): stopping as /quit does\n`);
     }
     cleanup();
   };

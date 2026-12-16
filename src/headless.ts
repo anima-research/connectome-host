@@ -78,6 +78,11 @@ const LOG_FLUSH_LIMIT_MS = 2_000;
 const EXITING_FLUSH_MS = 50;
 
 let activeLog: WriteStream | null = null;
+// A write to the process's own stdout or stderr can fail too (a supervisor's
+// pipe closed, stderr sent to a file on a full disk): with nothing listening,
+// the error would end the host over a line nobody could take. Heard once per
+// process; there is nowhere left to say so.
+let stdioErrorsHeard = false;
 
 /** headless.log is rolled over to headless.log.1 past this, at a start and
  *  live: nothing else rotates it, and /bug reads the last 4 MiB of it and,
@@ -157,6 +162,10 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     try {
       const fd = openSync(logPath, 'a');
       const stream = createWriteStream(logPath, { fd });
+      // A write that fails (ENOSPC on a full disk, EIO) errors the stream;
+      // unheard, that ends the process. Heard, the log is dropped and tried
+      // again a MiB on, with the lines on stderr meanwhile (#689).
+      stream.on('error', (err: Error) => onWriteError(stream, err));
       // Given an fd, Bun leaves the stream's path unset; set it, so what reads
       // a stream's path (the shutdown fixtures among them) sees the log's.
       if (stream.path === undefined) Object.defineProperty(stream, 'path', { value: logPath, configurable: true });
@@ -171,6 +180,11 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // stream error, drop the lines still pending and, with nothing listening,
   // end the process.
   const toStderr = process.stderr.write.bind(process.stderr) as (...args: unknown[]) => boolean;
+  if (!stdioErrorsHeard) {
+    stdioErrorsHeard = true;
+    process.stdout.on('error', () => {});
+    process.stderr.on('error', () => {});
+  }
   // Set while writeLog takes a line the console already printed (the wrapper
   // below, and the boot replay): with no file open, such a line is counted
   // toward the reopen and not mirrored to stderr a second time (R5-2).
@@ -198,7 +212,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // the start's open failed. Its own state, apart from the rename's
   // backoff: while set, each RETRY_STEP tries openLog() alone — no rename —
   // and the notice written on success is the cause's.
-  type Reopen = { cause: 'moved' | 'gone' | 'unopened'; crossedAt: number; said: boolean };
+  type Reopen = { cause: 'moved' | 'gone' | 'unopened' | 'failed'; crossedAt: number; said: boolean };
   let reopen: Reopen | null = null;
   let retryAt = 0;
   // After a rename that failed for a reason other than the file being gone,
@@ -243,6 +257,21 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     retiring.add(done); void done.then(() => retiring.delete(done));
     old.end();
   };
+  /** The open stream's write failed: the stream is dead (its pending lines
+   *  with it), so the log is dropped — the lines go to stderr from here, as
+   *  for a start whose open failed — said once where something can still
+   *  hear it, and the file is tried again a MiB on. A stream a rollover
+   *  retired is `retire`'s to hear. */
+  const onWriteError = (stream: WriteStream, err: Error): void => {
+    if (stream !== logStream) return;
+    logStream = null;
+    logFd = -1;
+    activeLog = null;
+    stream.destroy();
+    reopen ??= { cause: 'failed', crossedAt: logBytes, said: true };
+    retryAt = logBytes + RETRY_STEP;
+    toStderr(`[host] a write to headless.log failed (${err.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`);
+  };
   /** Try the open a reopen owes; on failure say so once and try again a MiB on. */
   const tryReopen = (firstBytes: number): void => {
     const owed = reopen!;
@@ -251,14 +280,14 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       retryAt = logBytes + RETRY_STEP;
       if (!owed.said) {
         owed.said = true;
-        const after = owed.cause === 'moved' ? 'it was moved to headless.log.1' : owed.cause === 'gone' ? 'it was deleted or moved' : 'this start';
+        const after = owed.cause === 'moved' ? 'it was moved to headless.log.1' : owed.cause === 'gone' ? 'it was deleted or moved' : owed.cause === 'failed' ? 'a write to it failed' : 'this start';
         put(`[${new Date().toISOString()}] headless.log couldn't be opened after ${after} (${next.message}); ${logStream ? 'still writing to the old file' : 'writing to stderr'}, trying again every ${RETRY_STEP} bytes\n`);
       }
       return;
     }
     // What this run wrote while the reopen was owed: on stderr for a start
     // that never opened the file, which the notice says (R5-3).
-    const before = logBytes - firstBytes;
+    const before = logBytes - firstBytes - (owed.cause === 'failed' ? owed.crossedAt : 0);
     if (logStream) retire(logStream);
     logStream = next.stream;
     logFd = next.fd;
@@ -272,6 +301,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     openSession();
     const notice = owed.cause === 'moved' ? rolloverNotice(owed.crossedAt)
       : owed.cause === 'gone' ? 'headless.log was gone (deleted, or moved by something other than the host) and was opened anew'
+      : owed.cause === 'failed' ? `headless.log is open again; the ${before} bytes of lines since a write to it failed went to stderr`
       : `headless.log is open from here; the ${before} bytes of lines before this went to stderr`;
     put(`[${new Date().toISOString()}] ${notice}\n`);
   };
