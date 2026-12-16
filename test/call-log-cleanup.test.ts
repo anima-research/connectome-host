@@ -14,10 +14,10 @@ describe('old request logs at start', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'call-log-cleanup-'));
     said = spyOn(console, 'error').mockImplementation(() => {});
-    // Seven logs of 1 kB, the first the oldest.
+    // Seven logs of 1 kB, the first the oldest by name and the newest by modified time, as a copy can leave them.
     for (let n = 1; n <= 7; n++) {
       writeFileSync(join(dir, log(n)), 'x'.repeat(1000));
-      utimesSync(join(dir, log(n)), n * 1000, n * 1000);
+      utimesSync(join(dir, log(n)), (8 - n) * 1000, (8 - n) * 1000);
     }
   });
   afterEach(() => {
@@ -40,20 +40,26 @@ describe('old request logs at start', () => {
     expect(said).not.toHaveBeenCalled();
   });
 
+  test.each(['-1', '2GB'])('%s is no limit: none go, and one line says so', (value) => {
+    deleteOldCallLogs(dir, value);
+    expect(left()).toHaveLength(7);
+    expect(said.mock.calls.map(([line]) => line)).toEqual([expect.stringContaining(`LLM_CALLS_KEEP_GB="${value}"`)]);
+  });
+
   test('the newest four stay even when they are over the limit', () => {
     deleteOldCallLogs(dir, '0');
     expect(left()).toEqual([4, 5, 6, 7].map(log));
   });
 
-  test('only llm-calls files go: not another file, a compressed log, a link or a folder', () => {
-    const others = ['headless.log', `${log(1)}.gz`, 'llm-calls.folder.jsonl', 'llm-calls.link.jsonl'];
-    writeFileSync(join(dir, others[0]!), 'x');
-    writeFileSync(join(dir, others[1]!), 'x');
-    mkdirSync(join(dir, others[2]!));
-    symlinkSync(join(dir, others[0]!), join(dir, others[3]!));
-    for (const name of others.slice(0, 3)) utimesSync(join(dir, name), 1, 1);
+  test('only llm-calls files go: not another file, a renamed or compressed log, a folder or a link', () => {
+    const files = ['headless.log', 'llm-calls.keep.jsonl', `${log(1)}.gz`, `${log(1)}.zst`];
+    const folder = 'llm-calls.2025-01-01T00-00-00-000Z.jsonl';
+    const link = 'llm-calls.2025-01-02T00-00-00-000Z.jsonl';
+    for (const name of files) writeFileSync(join(dir, name), 'x');
+    mkdirSync(join(dir, folder));
+    symlinkSync(join(dir, 'headless.log'), join(dir, link));
     deleteOldCallLogs(dir, '0');
-    expect(left()).toEqual([...others, ...[4, 5, 6, 7].map(log)].sort());
+    expect(left()).toEqual([...files, folder, link, ...[4, 5, 6, 7].map(log)].sort());
   });
 
   // Root may delete from a read-only folder.

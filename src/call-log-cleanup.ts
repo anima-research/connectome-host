@@ -5,23 +5,28 @@ import { join } from 'node:path';
 const NEWEST_KEPT = 4;
 
 /** Deletes the oldest llm-calls files in `dataDir` until the rest fit in
- *  `keepGb`, and never the newest four. `all`, like any other value that isn't
- *  a number, deletes none. */
+ *  `keepGb`, and never the newest four; `all` deletes none. Their names give
+ *  the order: an update copies them, which can change their modified times. */
 export function deleteOldCallLogs(dataDir: string, keepGb = process.env.LLM_CALLS_KEEP_GB?.trim() || '2'): void {
-  const limit = Number(keepGb) * 1e9;
+  const limit = keepGb === 'all' ? Infinity : Number(keepGb) * 1e9;
+  if (!(limit >= 0)) {
+    console.error(`[llm-calls] LLM_CALLS_KEEP_GB=${JSON.stringify(keepGb)} is neither a number of GB nor "all", so no old request log is deleted`);
+    return;
+  }
   let kept = 0;
   let deleted = 0;
   let freed = 0;
   let failure: unknown;
   try {
     const logs = readdirSync(dataDir)
-      .filter((name) => /^llm-calls\..*\.jsonl$/.test(name))
+      .filter((name) => /^llm-calls\.\d{4}-\d\d-\d\dT[\d-]+Z\.jsonl$/.test(name))
+      .sort()
+      .reverse()
       .map((name) => ({ path: join(dataDir, name), stat: lstatSync(join(dataDir, name)) }))
-      .filter(({ stat }) => stat.isFile())
-      .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+      .filter(({ stat }) => stat.isFile());
     for (const [index, { path, stat }] of logs.entries()) {
       kept += stat.size;
-      if (index < NEWEST_KEPT || !(kept > limit)) continue;
+      if (index < NEWEST_KEPT || kept <= limit) continue;
       try {
         unlinkSync(path);
         deleted++;
