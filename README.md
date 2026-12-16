@@ -1251,7 +1251,9 @@ The same commands work in the TUI, readline mode, the web UI and over the
 headless socket, except `/release-provider-wait`: of the host's own
 surfaces, only its console (TUI, readline, piped) and a full Web UI client
 can give it, and a headless socket's client, a fleet parent and an observer
-are refused. agent-framework's own ways in stay open as agent-framework
+are refused. (`/auth token` with a different token lifts every such wait
+itself unless the provider rejects it, from any surface that can give it.)
+agent-framework's own ways in stay open as agent-framework
 sets them: its API's `host.releaseProviderWait` (behind its `adminToken`
 when one is configured), and the `release-provider-wait` host command of any
 MCPL server the recipe gives `allowHostCommands: true` (as a Discord server
