@@ -488,7 +488,7 @@ export interface SubagentLaunch {
     recentWindowTokens: number;
     maxMessageTokens: number;
     compressionModel: string;
-    /** Set for a fork given more than the default (forkContext). Absent: agent-framework's default. */
+    /** Set for a subagent given more than the default (launchContext). Absent: agent-framework's default. */
     contextBudgetTokens?: number;
   };
   proseRouting?: LaunchProseRouting;
@@ -2224,18 +2224,23 @@ export class SubagentModule implements Module {
   }
 
   /**
-   * A fork's context budget and recent window where its parent has more than the default room for messages:
-   * the parent's room, as far as the launch cap and the fork's model's window allow.
+   * A subagent's context budget where its parent has more than the default room for messages: the parent's room,
+   * as far as the subagent's model's window allows. The launch cap, which is for a first prompt, bounds a fork, whose
+   * first prompt holds its parent's context, and stands in for a spawn's window where that isn't known: the table is for
+   * Anthropic's own API, and another provider can give the same model a smaller one. A fork's recent window grows with
+   * its room, to hold its copy. A spawn's doesn't: what it adds is for messages past the window that no summary covers
+   * yet.
    */
-  private forkContext(parent: Agent, model: string, systemPrompt: string, maxTokens: number): { contextBudgetTokens?: number; recentWindowTokens?: number } {
+  private launchContext(kind: 'fork' | 'spawn', parent: Agent, model: string, systemPrompt: string, maxTokens: number): { contextBudgetTokens?: number; recentWindowTokens?: number } {
     const parentRoom = parent.getRuntimeSettings().effectiveContextBudgetTokens - Math.max(4_000, parent.maxTokens);
-    const window = getDefaultModelLimits(model)?.maxContextTokens ?? Infinity;
+    const window = getDefaultModelLimits(model)?.maxContextTokens;
+    const cap = kind === 'spawn' && window !== undefined && this.config.provider === 'anthropic' ? Infinity : this.maxPromptTokens;
     const beside = this.estimatePromptTokens(systemPrompt, [], this.requestTools(parent));
-    const room = Math.min(parentRoom, Math.min(this.maxPromptTokens, window - maxTokens) - beside);
+    const room = Math.min(parentRoom, Math.min(cap, (window ?? Infinity) - maxTokens) - beside);
     if (room <= DEFAULT_MESSAGE_ROOM) return {};
     return {
       contextBudgetTokens: room + maxTokens,
-      recentWindowTokens: SUBAGENT_STRATEGY.recentWindowTokens + room - DEFAULT_MESSAGE_ROOM,
+      ...(kind === 'fork' ? { recentWindowTokens: SUBAGENT_STRATEGY.recentWindowTokens + room - DEFAULT_MESSAGE_ROOM } : {}),
     };
   }
 
@@ -2308,7 +2313,7 @@ export class SubagentModule implements Module {
       strategy: {
         ...SUBAGENT_STRATEGY,
         compressionModel: model,
-        ...(kind === 'fork' && parentAgent ? this.forkContext(parentAgent, model, given, maxTokens) : {}),
+        ...(parentAgent ? this.launchContext(kind, parentAgent, model, given, maxTokens) : {}),
       },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
       tools: {
