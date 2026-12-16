@@ -28,7 +28,7 @@ type DiskRead = { bytes: Buffer; size: number; truncated: boolean };
 
 interface PendingRead {
   outcome: Promise<{ read: DiskRead } | { error: unknown }>;
-  deadline: number;
+  startedAt: number;
 }
 
 export interface InstructionsModuleConfig {
@@ -49,9 +49,9 @@ export class InstructionsModule implements Module {
 
   // agent-framework's registry skips a module whose gatherContext answers
   // after its budget, 15 s unless the module declares one. The read's own
-  // budget is three quarters of this one (readBudgetMs), so a read that hangs
-  // raises the alert before the registry gives up on the turn. It's wall time,
-  // so it must outlast a host holding the event loop; a hung read costs it once.
+  // budget is part of this one (readBudgetMs), so a read that hangs raises the
+  // alert before the registry gives up on the turn. It's wall time, so a
+  // session's first read, with no copy to fall back on, must outlast a held loop.
   readonly contextTimeoutMs: number = 15_000;
 
   private readonly path: string;
@@ -66,8 +66,8 @@ export class InstructionsModule implements Module {
   private warned = new Set<string>();
   private alerted = false;
   private pending: PendingRead | null = null;
-  /** What this session's last read to settle gave (null: an error), for a turn whose own read is late. */
-  private lastRead: DiskRead | null = null;
+  /** What this session's last read to settle gave (null: an error; undefined: none has yet), for a turn whose own read is late. */
+  private lastRead: DiskRead | null | undefined;
   private generation = 0;
 
   constructor(config: InstructionsModuleConfig) {
@@ -89,7 +89,7 @@ export class InstructionsModule implements Module {
   async stop(): Promise<void> {
     this.generation++;
     this.pending = null;
-    this.lastRead = null;
+    this.lastRead = undefined;
     this.workspace = null;
     this.warned.clear();
     this.ctx = null;
@@ -108,7 +108,7 @@ export class InstructionsModule implements Module {
       (heading ? ` under the heading ${JSON.stringify(heading)}` : '') +
       ', so the text there is the current one, or the last copy read when a read is late. If ' +
       (heading ? 'that heading is' : 'they are') +
-      " missing from your context, the file couldn't be read, and whoever runs this host can see why in " +
+      " missing from your context, the file couldn't be read, or not in time, and whoever runs this host can see why in " +
       "its log. workspace--read shows the workspace's stored copy, which on a read-only mount can be older than the file; " +
       'on a mount running direct it reads the file itself. workspace--edit changes the file where its mount allows writing.',
     );
@@ -130,12 +130,17 @@ export class InstructionsModule implements Module {
     const outcome = await this.within(pending);
     if (this.generation !== generation) return [];
     if (outcome === 'late') {
-      this.unavailable(
-        `reading "${this.path}" hasn't finished after ${this.readBudgetMs / 1000} s, and no other read ` +
-        'starts until it finishes, the session is switched or the host restarts',
-        this.lastRead === null ? undefined : 'the last copy read was injected',
-      );
-      return this.lastRead === null ? [] : this.injectionsOf(this.lastRead);
+      const copy = this.lastRead;
+      // A turn with a copy lost nothing, so its read is reported only once a first read would be.
+      const lateMs = copy ? this.firstReadMs : this.readBudgetMs;
+      if (!copy || performance.now() - pending.startedAt >= lateMs) {
+        this.unavailable(
+          `reading "${this.path}" hasn't finished after ${lateMs / 1000} s, and no other read ` +
+          'starts until it finishes, the session is switched or the host restarts',
+          copy ? 'the last copy read was injected' : undefined,
+        );
+      }
+      return copy ? this.injectionsOf(copy) : [];
     }
     if ('error' in outcome) {
       this.unavailable(this.reasonFor(outcome.error));
@@ -190,8 +195,13 @@ export class InstructionsModule implements Module {
     return [injection];
   }
 
-  private get readBudgetMs(): number {
+  private get firstReadMs(): number {
     return this.contextTimeoutMs * 0.75;
+  }
+
+  /** Long for a session's first read only: a turn that waits holds every agent in the host. */
+  private get readBudgetMs(): number {
+    return this.lastRead === undefined ? this.firstReadMs : this.contextTimeoutMs * 0.1;
   }
 
   private startRead(workspace: WorkspaceDiskReader): PendingRead {
@@ -200,7 +210,7 @@ export class InstructionsModule implements Module {
         (read) => ({ read }),
         (error: unknown) => ({ error }),
       ),
-      deadline: performance.now() + this.readBudgetMs,
+      startedAt: performance.now(),
     };
     void pending.outcome.then((settled) => {
       if (this.pending !== pending) return; // a stop let go of it
@@ -212,7 +222,7 @@ export class InstructionsModule implements Module {
   }
 
   private async within(pending: PendingRead): Promise<{ read: DiskRead } | { error: unknown } | 'late'> {
-    const left = pending.deadline - performance.now();
+    const left = pending.startedAt + this.readBudgetMs - performance.now();
     if (left <= 0) return 'late';
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<'late'>((resolve) => {
