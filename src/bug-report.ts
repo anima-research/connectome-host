@@ -493,15 +493,31 @@ function realpathOrNull(file: string): string | null {
   }
 }
 
+/** The variables that name a repository's own files, which git takes over
+ *  -C when they are absolute: a hook in a linked worktree exports GIT_DIR and
+ *  GIT_INDEX_FILE so, and a tool that runs the host inside its own git call
+ *  can export any of them. With one of them inherited, the report carried
+ *  another repository's commit as connectome-host's, or called a clean
+ *  checkout modified; with GIT_OBJECT_DIRECTORY or GIT_COMMON_DIR, the status
+ *  read "unknown". The list is git's own (`git rev-parse --local-env-vars`),
+ *  less its configuration variables (#804). */
+const GIT_LOCATION_VARIABLES = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_IMPLICIT_WORK_TREE', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
+  'GIT_REPLACE_REF_BASE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_PREFIX',
+];
+
 /** The environment git runs in for the host's own checkout: the host's,
- *  without GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE. Those name another
- *  repository, work tree or index (a hook, a tool that runs the host inside
- *  its own git call, a shell that exports them), and git takes them over -C,
- *  so the report would carry that repository's commit as connectome-host's,
- *  or call a clean checkout modified (#804). */
+ *  without the variables that would point git at another repository. The
+ *  configuration passed in the environment (GIT_CONFIG_COUNT and the pairs,
+ *  GIT_CONFIG_PARAMETERS) is kept on purpose: an operator's safe.directory
+ *  for a checkout owned by another user travels that way, and without it the
+ *  version line would lose its commit. GIT_OPTIONAL_LOCKS=0 keeps git status
+ *  from refreshing the index under index.lock, since this runs at every start
+ *  beside whatever else works in the checkout. */
 function gitEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+  for (const key of GIT_LOCATION_VARIABLES) delete env[key];
   return env;
 }
 

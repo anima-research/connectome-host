@@ -47,6 +47,15 @@ function fakeScope(realpath: (file: string) => string | null = (file) => file): 
 }
 const SESSION_FILE_DIR = join(ROOT, `data-bug-probe-${process.pid}`, 'workspace');
 
+/** git in `root`, with the caller's own repository kept out of it: a GIT_DIR,
+ *  GIT_WORK_TREE or GIT_INDEX_FILE inherited from a hook would make init, add
+ *  and commit act on that repository instead (#747 R2-1). */
+function gitIn(root: string): (...args: string[]) => ReturnType<typeof Bun.spawnSync> {
+  const env: Record<string, string | undefined> = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+  return (...args) => Bun.spawnSync(['git', '-C', root, ...args], { env });
+}
+
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), 'bug-report-'));
 }
@@ -336,7 +345,7 @@ describe('the shapes', () => {
     try {
       mkdirSync(join(root, 'src'));
       writeFileSync(join(root, 'src/tracked.ts'), '// tracked\n');
-      const git = (...args: string[]) => Bun.spawnSync(['git', '-C', root, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+      const git = gitIn(root);
       git('init', '-q');
       git('add', 'src/tracked.ts');
       git('commit', '-q', '-m', 'x');
@@ -773,7 +782,7 @@ describe('the shapes, at their edges', () => {
       writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
       mkdirSync(join(root, 'node_modules/@animalabs/agent-framework'), { recursive: true });
       writeFileSync(join(root, 'node_modules/@animalabs/agent-framework/package.json'), JSON.stringify({ version: '0.21.0' }));
-      const git = (...args: string[]) => Bun.spawnSync(['git', '-C', root, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+      const git = gitIn(root);
       git('init', '-q');
       git('add', 'package.json');
       git('commit', '-q', '-m', 'x');
@@ -789,18 +798,33 @@ describe('the shapes, at their edges', () => {
       const had = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE, index: process.env.GIT_INDEX_FILE };
       try {
         writeFileSync(join(other, 'package.json'), JSON.stringify({ version: '9.9.9' }));
-        const otherGit = (...args: string[]) => Bun.spawnSync(['git', '-C', other, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
-        otherGit('init', '-q');
-        otherGit('add', 'package.json');
-        otherGit('commit', '-q', '-m', 'other');
+        // The scratch repository's git runs with the caller's own repository kept out of it: a GIT_DIR or
+        // GIT_INDEX_FILE inherited from a hook would make init, add and commit act on that repository (R1-1).
+        const otherGit = gitIn(other);
+        for (const args of [['init', '-q'], ['add', 'package.json'], ['commit', '-q', '-m', 'other']]) {
+          expect(otherGit(...args).exitCode, `git ${args.join(' ')} in the scratch repository`).toBe(0);
+        }
+        // A tracked file under src/, which is what the listing is of.
+        mkdirSync(join(root, 'src'));
+        writeFileSync(join(root, 'src/own.ts'), '// ours\n');
+        for (const args of [['add', 'src/own.ts'], ['commit', '-q', '-m', 'own']]) expect(git(...args).exitCode).toBe(0);
+        const listedClean = frameScope(root).tracked;
+        expect(listedClean).toEqual(new Set(['src/own.ts']));
+        const own = facts().host.commit;
+        expect(own?.modified).toBe(false);
         process.env.GIT_DIR = join(other, '.git');
-        expect(facts().host.commit).toEqual(clean.host.commit);
+        expect(facts().host.commit).toEqual(own);
+        // The listing of the checkout's files, which decides the host's own frames, answers for this checkout too (R1-2).
+        expect(frameScope(root).tracked).toEqual(listedClean);
+        process.env.GIT_OBJECT_DIRECTORY = join(other, '.git', 'objects');
+        expect(facts().host.commit).toEqual(own);
+        delete process.env.GIT_OBJECT_DIRECTORY;
         delete process.env.GIT_DIR;
         process.env.GIT_WORK_TREE = other;
-        expect(facts().host.commit).toEqual(clean.host.commit);
+        expect(facts().host.commit).toEqual(own);
         delete process.env.GIT_WORK_TREE;
         process.env.GIT_INDEX_FILE = join(other, 'no-such-index');
-        expect(facts().host.commit).toEqual(clean.host.commit);
+        expect(facts().host.commit).toEqual(own);
       } finally {
         for (const [name, value] of [['GIT_DIR', had.dir], ['GIT_WORK_TREE', had.tree], ['GIT_INDEX_FILE', had.index]] as const) {
           if (value === undefined) delete process.env[name]; else process.env[name] = value;
