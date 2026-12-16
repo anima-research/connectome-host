@@ -66,8 +66,8 @@ export class InstructionsModule implements Module {
   private warned = new Set<string>();
   private alerted = false;
   private pending: PendingRead | null = null;
-  /** The document as this session last read it, for a turn whose own read is late. */
-  private lastContent: string | null = null;
+  /** What this session's last read to settle gave (null: an error), for a turn whose own read is late. */
+  private lastRead: DiskRead | null = null;
   private generation = 0;
 
   constructor(config: InstructionsModuleConfig) {
@@ -89,7 +89,7 @@ export class InstructionsModule implements Module {
   async stop(): Promise<void> {
     this.generation++;
     this.pending = null;
-    this.lastContent = null;
+    this.lastRead = null;
     this.workspace = null;
     this.warned.clear();
     this.ctx = null;
@@ -106,7 +106,7 @@ export class InstructionsModule implements Module {
       call.name,
       `Your instructions are read from the workspace file ${this.path} each turn and put in your context` +
       (heading ? ` under the heading ${JSON.stringify(heading)}` : '') +
-      ', so the text there is the current one. If ' +
+      ', so the text there is the current one, or the last copy read when a read is late. If ' +
       (heading ? 'that heading is' : 'they are') +
       " missing from your context, the file couldn't be read, and whoever runs this host can see why in " +
       "its log. workspace--read shows the workspace's stored copy, which on a read-only mount can be older than the file; " +
@@ -133,16 +133,23 @@ export class InstructionsModule implements Module {
       this.unavailable(
         `reading "${this.path}" hasn't finished after ${this.readBudgetMs / 1000} s, and no other read ` +
         'starts until it finishes, the session is switched or the host restarts',
-        this.lastContent === null ? undefined : 'the last copy read was injected',
+        this.lastRead === null ? undefined : 'the last copy read was injected',
       );
-      return this.lastContent === null ? [] : this.injectionsOf(this.lastContent);
+      return this.lastRead === null ? [] : this.injectionsOf(this.lastRead);
     }
     if ('error' in outcome) {
       this.unavailable(this.reasonFor(outcome.error));
       return [];
     }
-    const { bytes, size, truncated: over } = outcome.read;
+    this.warned.clear();
+    if (this.alerted) {
+      this.alerted = false;
+      this.notifyOps('instructions-unavailable-clear', `"${this.path}" loaded again; agents have their instructions`);
+    }
+    return this.injectionsOf(outcome.read);
+  }
 
+  private injectionsOf({ bytes, size, truncated: over }: DiskRead): ModuleContextInjection[] {
     let content: string;
     if (over) {
       // Back the cut up to a UTF-8 sequence boundary so a multibyte
@@ -174,16 +181,6 @@ export class InstructionsModule implements Module {
       content = bytes.toString('utf-8');
     }
 
-    this.warned.clear();
-    if (this.alerted) {
-      this.alerted = false;
-      this.notifyOps('instructions-unavailable-clear', `"${this.path}" loaded again; agents have their instructions`);
-    }
-    this.lastContent = content;
-    return this.injectionsOf(content);
-  }
-
-  private injectionsOf(content: string): ModuleContextInjection[] {
     const injection: ModuleContextInjection = {
       namespace: 'instructions',
       position: this.position,
@@ -205,8 +202,10 @@ export class InstructionsModule implements Module {
       ),
       deadline: performance.now() + this.readBudgetMs,
     };
-    void pending.outcome.then(() => {
-      if (this.pending === pending) this.pending = null;
+    void pending.outcome.then((settled) => {
+      if (this.pending !== pending) return; // a stop let go of it
+      this.pending = null;
+      this.lastRead = 'read' in settled ? settled.read : null;
     });
     this.pending = pending;
     return pending;
@@ -252,11 +251,12 @@ export class InstructionsModule implements Module {
   }
 
   private unavailable(reason: string, outcome = 'no instructions injected'): void {
-    if (this.warned.has(reason)) return;
-    this.warned.add(reason);
-    console.error(`InstructionsModule: ${outcome}: ${reason}`);
+    const said = `${outcome}: ${reason}`;
+    if (this.warned.has(said)) return;
+    this.warned.add(said);
+    console.error(`InstructionsModule: ${said}`);
     this.alerted = true;
-    this.notifyOps('instructions-unavailable', `${outcome}: ${reason}`);
+    this.notifyOps('instructions-unavailable', said);
   }
 
   /** Called on the context object: the real ModuleContext's notifyOps reads

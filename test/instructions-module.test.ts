@@ -416,7 +416,7 @@ describe('InstructionsModule', () => {
     expect(alerts.map((a) => a.kind)).toEqual(['instructions-unavailable', 'instructions-unavailable-clear']);
   });
 
-  test('a turn whose read is late gets the last copy read, and one after an edit or a removal does not', async () => {
+  test('a turn whose read is late gets the last copy read, and none once the file is gone', async () => {
     const { reader, calls } = settledByTest();
     const mod = new QuickInstructionsModule({ agentName: 'resident' });
     await mod.start(ctx);
@@ -433,14 +433,28 @@ describe('InstructionsModule', () => {
         'read starts until it finishes, the session is switched or the host restarts',
     }]);
 
-    calls[1]!.resolve(readOf('the late read'));
+    calls[1]!.resolve(readOf('an edit, read late'));
     await settle();
-    const edited = mod.gatherContext('resident');
-    calls[2]!.resolve(readOf('version two'));
-    expect(textOf(await edited)).toContain('version two');
-    const removed = mod.gatherContext('resident');
-    calls[3]!.reject(missing());
-    expect(await removed).toEqual([]);
+    expect(textOf(await mod.gatherContext('resident'))).toContain('an edit, read late');
+    expect(alerts).toHaveLength(1);
+
+    calls[2]!.reject(missing());
+    await settle();
+    expect(await mod.gatherContext('resident')).toEqual([]);
+    expect(alerts.at(-1)!.message).toStartWith('no instructions injected: reading "instructions/AGENTS.md" hasn\'t finished');
+  });
+
+  test("a session's first read that finishes late is the copy its next late turn gets, and the alert says so", async () => {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+
+    expect(await mod.gatherContext('resident')).toEqual([]);
+    calls[0]!.resolve(readOf('version one'));
+    await settle();
+    expect(textOf(await mod.gatherContext('resident'))).toContain('version one');
+    expect(alerts.map((a) => a.message.split(':')[0])).toEqual(['no instructions injected', 'the last copy read was injected']);
   });
 
   test('a host that holds the event loop past the whole wait still gives the turn the last copy read', async () => {
