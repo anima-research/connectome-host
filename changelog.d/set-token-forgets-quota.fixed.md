@@ -1,3 +1,5 @@
-- `set-token` with a new token drops the quota readings of the token it
-  replaces and reads the quota again at once, so an old spent window no
-  longer keeps the credential in `quota-spent`.
+- `set-token` with a different token drops what was known of the old one's
+  quota: the meter starts over and reads at once, and unless the provider
+  rejects the new token, the retry-after waits stated to the old one are
+  lifted. An old spent window no longer holds the agent until its reset.
+  Any different token counts as another subscription's.

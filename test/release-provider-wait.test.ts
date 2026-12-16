@@ -13,7 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentFramework, type ModuleContext } from '@animalabs/agent-framework';
 import { AutobiographicalStrategy } from '@animalabs/context-manager';
-import { handleCommand, releaseProviderWaitFor } from '../src/commands.js';
+import { handleCommand, releaseProviderWaitFor, releaseReplacedTokenHolds } from '../src/commands.js';
+import { CredentialMonitor } from '../src/credential-state.js';
 import { WebUiModule, __getSharedServerPortForTests, releaseQuiesceRefusalFor, stopWebUiServer } from '../src/modules/web-ui-module.js';
 import { switchQuiesceReason } from '../src/update/contract.js';
 import { connectWhenAccepting } from './ipc-connect.js';
@@ -91,6 +92,32 @@ describe('/release-provider-wait on a real framework', () => {
     const star = text(handleCommand('/release-provider-wait *', app(framework)));
     expect(star).toStartWith('Released 2 provider wait(s) for main:');
     expect(framework.providerWaitSnapshot('main')).toEqual([]);
+  });
+
+  test('set-token with a different token lifts the waits stated to the old one; the same token, or a rejected one, keeps them', async () => {
+    const fw = framework = await start();
+    recordWait(fw, 'test-model');
+    recordWait(fw, 'other-model');
+    let reconsulted = 0;
+    Object.assign(fw, { reconsultHostProviderHolds: () => { reconsulted++; } });
+    let token = 'sk-ant-old';
+    const monitor = new CredentialMonitor({
+      source: {
+        provider: 'anthropic', canRefresh: () => false, currentToken: () => token, setToken: (t) => { token = t; },
+        probe: async () => { if (token === 'sk-ant-cut') throw Object.assign(new Error('HTTP 401'), { status: 401 }); },
+      },
+      alert: () => {},
+      onReplaced: () => releaseReplacedTokenHolds(fw),
+    });
+    for (const kept of [token, 'sk-ant-cut']) {
+      await monitor.runAction('set-token', { token: kept });
+      expect(fw.providerWaitSnapshot()).toHaveLength(2);
+      expect(reconsulted).toBe(0);
+    }
+    await monitor.runAction('set-token', { token: 'sk-ant-new' });
+    expect(fw.providerWaitSnapshot()).toEqual([]);
+    expect(reconsulted).toBe(1);
+    monitor.dispose();
   });
 
   test('a model with a space in it is released as itself, not as the model without it', async () => {

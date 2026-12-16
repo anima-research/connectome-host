@@ -73,6 +73,8 @@ export interface CredentialMonitorOptions {
   quotaMeter?: QuotaMeter | null;
   modelFor?: () => string | undefined;
   alert: (kind: string, message: string, data: Record<string, unknown>) => void;
+  /** A different token took the old one's place and wasn't rejected; the meter no longer has the old one's readings. */
+  onReplaced?: () => void;
   now?: () => number;
   expiryWarningMs?: number;
   unreadableAfterErrors?: number;
@@ -106,11 +108,11 @@ export class CredentialMonitor {
   private readonly meter: QuotaMeter | null;
   private readonly modelFor: () => string | undefined;
   private readonly alert: CredentialMonitorOptions['alert'];
+  private readonly onReplaced: CredentialMonitorOptions['onReplaced'];
   private readonly now: () => number;
   private readonly expiryWarningMs: number;
   private readonly unreadableAfter: number;
   private state: CredentialState;
-  private meterErrors = 0;
   private meterVerdict: PendingState | null = null;
   private unsubMeter: (() => void) | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -125,6 +127,7 @@ export class CredentialMonitor {
     this.meter = options.quotaMeter ?? null;
     this.modelFor = options.modelFor ?? (() => undefined);
     this.alert = options.alert;
+    this.onReplaced = options.onReplaced;
     this.now = options.now ?? Date.now;
     this.expiryWarningMs = options.expiryWarningMs ?? DEFAULT_EXPIRY_WARNING_MS;
     this.unreadableAfter = options.unreadableAfterErrors ?? DEFAULT_UNREADABLE_AFTER;
@@ -281,9 +284,8 @@ export class CredentialMonitor {
       return;
     }
     if (snapshot.error && snapshot.fetchedAt === 0) {
-      this.meterErrors++;
       this.meterVerdict = null;
-      if (this.meterErrors >= this.unreadableAfter) {
+      if (this.meter.failedReads >= this.unreadableAfter) {
         this.meterVerdict = {
           kind: 'quota-unreadable',
           message: `${this.source.provider} quota cannot be read (${trim(snapshot.error)}) — ` +
@@ -297,7 +299,6 @@ export class CredentialMonitor {
       return;
     }
     if (!snapshot.error) {
-      this.meterErrors = 0;
       this.meterVerdict = null;
       this.applyMeterVerdict();
     }
@@ -411,8 +412,10 @@ export class CredentialMonitor {
           if (!token) return done(false, 'set-token needs a non-empty token');
           const replaced = this.bearer() !== token;
           await this.source.setToken(token);
-          if (replaced) await this.meter?.restart();
-          return done(...(await this.settle('token replaced', id)));
+          const settled = await this.settle('token replaced', id, replaced);
+          // With a rejected token, the turns this lets go would only fail.
+          if (replaced && settled[0]) this.onReplaced?.();
+          return done(...settled);
         }
         case 'recheck': {
           if (this.unsaved !== undefined) this.source.writeBack?.();
@@ -431,17 +434,20 @@ export class CredentialMonitor {
     }
   }
 
-  private async settle(what: string, id: CredentialActionId): Promise<[boolean, string, string?]> {
+  private async settle(what: string, id: CredentialActionId, replaced = false): Promise<[boolean, string, string?]> {
     this.armExpiryTimer();
+    // Beside the probe: a fleet parent waits 30 s for the action, and each may take 15.
+    const restarted = replaced ? this.meter?.restart() : undefined;
     if (!this.source.probe) {
       if (id === 'recheck') {
         return [true, `${what}; nothing to verify for ${this.source.provider} (no probe) — state unchanged`];
       }
+      await restarted;
       if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
       return [true, `${what}; not verified (no probe for ${this.source.provider}) — the next call will tell`];
     }
     try {
-      await this.source.probe();
+      await this.source.probe().finally(() => restarted);
       if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
       return [true, `${what}; credential verified`];
     } catch (err) {

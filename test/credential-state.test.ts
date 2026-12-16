@@ -231,17 +231,37 @@ describe('CredentialMonitor — actions', () => {
     const spent = { key: 'seven_day', label: 'weekly', utilization: 100, resetsAt: 50 * HOUR };
     for (const answer of [[{ ...spent, utilization: 12 }], new Error('HTTP 403')]) {
       let token = 'sk-ant-old';
-      const meter = fakeMeter([[spent], answer], () => 0);
+      // The old token's failed reads don't count towards the new one's `quota-unreadable`.
+      const down = new Error('down');
+      const meter = fakeMeter([down, down, [spent], down, down, answer], () => 0);
       const { monitor } = harness({ meter, now: () => 0, source: { currentToken: () => token, setToken: (t) => { token = t; } } });
-      await meter.refresh();
+      for (let i = 0; i < 5; i++) await meter.refresh();
       expect((await monitor.runAction('set-token', { token })).kind).toBe('quota-spent');
-      expect(meter.source.calls).toBe(1);
+      expect(meter.source.calls).toBe(5);
       expect((await monitor.runAction('set-token', { token: 'sk-ant-new' })).kind).toBe('ok');
-      expect(meter.source.calls).toBe(2);
+      expect(meter.source.calls).toBe(6);
       expect(meter.spentWindows()).toEqual([]);
       meter.dispose();
       monitor.dispose();
     }
+  });
+
+  test("set-token reads the new token's quota beside its probe, and settles on both", async () => {
+    let probed!: () => void;
+    const probing = new Promise<void>((resolve) => { probed = resolve; });
+    const reads = [
+      async () => [{ key: 'seven_day', label: 'weekly', utilization: 100, resetsAt: 50 * HOUR }],
+      // Lands only once the probe has been asked, and after its answer.
+      async () => { await probing; await Bun.sleep(1); return []; },
+    ];
+    const meter = new QuotaMeter({ provider: 'anthropic', fetchWindows: () => reads.shift()!() }, { now: () => 0 });
+    const { monitor, alerts } = harness({ meter, now: () => 0, source: { setToken: () => {}, probe: async () => probed() } });
+    await meter.refresh();
+    monitor.observeError(authErr());
+    expect((await monitor.runAction('set-token', { token: 'sk-ant-new' })).kind).toBe('ok');
+    expect(alerts.map((a) => a.kind)).toEqual(['quota-spent', 'quota-spent-clear', 'auth-rejected', 'auth-rejected-clear']);
+    meter.dispose();
+    monitor.dispose();
   });
 
   test('refresh on a non-rotatable source fails without changing state', async () => {

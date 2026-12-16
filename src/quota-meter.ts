@@ -69,6 +69,11 @@ export class QuotaMeter {
     return this.source.provider;
   }
 
+  /** Failed reads since the last good one, or since restart(). */
+  get failedReads(): number {
+    return this.consecutiveErrors;
+  }
+
   getSnapshot(): QuotaSnapshot | null {
     return this.snapshot;
   }
@@ -86,19 +91,20 @@ export class QuotaMeter {
       return Promise.resolve(this.snapshot);
     }
     this.lastAttemptAt = this.now();
-    this.inFlight = this.source.fetchWindows()
-      .then((windows) => {
+    const read: Promise<QuotaSnapshot | null> = this.source.fetchWindows()
+      .then((windows) => () => {
         this.consecutiveErrors = 0;
         this.snapshot = { provider: this.source.provider, windows, fetchedAt: this.now() };
-      })
-      .catch((err: unknown) => {
+      }, (err: unknown) => () => {
         this.consecutiveErrors++;
         const error = err instanceof Error ? err.message : String(err);
         this.snapshot = this.snapshot
           ? { ...this.snapshot, error }
           : { provider: this.source.provider, windows: [], fetchedAt: 0, error };
       })
-      .then(() => {
+      .then((apply) => {
+        if (this.inFlight !== read) return this.snapshot; // restart() dropped this read
+        apply();
         this.inFlight = null;
         const snapshot = this.snapshot!;
         for (const listener of this.listeners) {
@@ -107,16 +113,17 @@ export class QuotaMeter {
         this.schedule();
         return snapshot;
       });
-    return this.inFlight;
+    this.inFlight = read;
+    return read;
   }
 
-  /** For a replaced credential: drops the old one's readings and backoff, and reads at once. */
-  async restart(): Promise<void> {
-    await this.inFlight;
+  /** For a replaced credential: drops the old one's readings, backoff and any read under way, and reads at once. */
+  restart(): Promise<QuotaSnapshot | null> {
+    this.inFlight = null;
     this.snapshot = null;
     this.lastAttemptAt = 0;
     this.consecutiveErrors = 0;
-    await this.refresh();
+    return this.refresh();
   }
 
   watch(): () => void {
