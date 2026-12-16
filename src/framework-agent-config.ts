@@ -1,4 +1,5 @@
 import { AgentFramework } from '@animalabs/agent-framework';
+import { nearestKey } from './recipe-schema.js';
 import { noteRecipeWarning } from './recipe-warnings.js';
 import type { Recipe } from './recipe.js';
 import type { SubagentModuleConfig } from './modules/subagent-module.js';
@@ -66,6 +67,31 @@ export function warnTransportSettings(recipe: Recipe): string | undefined {
     noteRecipeWarning(warning);
   }
   return warning;
+}
+
+/** `names`, with both names of each heartbeat tool among them: agent-framework runs `heartbeat--x` and
+ *  `mcpl--heartbeat--x` as one tool, but refuses only the name that a deny list holds (agent-framework#1125). */
+export function withHeartbeatNames(names: readonly string[]): string[] {
+  return [...new Set(names.flatMap((name) => {
+    const tool = /^(?:mcpl--)?heartbeat--(.+)$/.exec(name)?.[1];
+    return tool === undefined ? [name] : [`heartbeat--${tool}`, `mcpl--heartbeat--${tool}`];
+  }))];
+}
+
+/** Says at start which `agent.denyTools` entries name no tool in `offered`: a misspelled one refuses nothing, with no other
+ *  sign. A server's dynamic tool isn't in the list, and is refused all the same. */
+export function warnUnknownDeniedTools(recipe: Recipe, offered: readonly string[]): string[] {
+  const known = new Set(withHeartbeatNames(offered));
+  const warnings = (recipe.agent.denyTools ?? []).filter((name) => !known.has(name)).map((name) => {
+    const near = nearestKey(name, offered);
+    return `[agent-settings] agent.denyTools names ${JSON.stringify(name)}, but this host lists no tool of that name now` +
+      `${near ? ` (did you mean "${near}"?)` : ''}. The entry refuses something only if it names a tool that a server adds later or offers through its toolsets.`;
+  });
+  for (const warning of warnings) {
+    console.warn(warning);
+    noteRecipeWarning(warning);
+  }
+  return warnings;
 }
 
 export function serverBoundModuleWarnings(recipe: Recipe, configuredServerIds: readonly string[]): string[] {
@@ -297,7 +323,7 @@ export function buildFrameworkAgentConfig(
     ...(recipe.agent.allowedTools !== undefined
       ? { allowedTools: recipe.agent.allowedTools }
       : {}),
-    denyToolsAtDispatch: recipe.agent.denyTools,
+    denyToolsAtDispatch: recipe.agent.denyTools && withHeartbeatNames(recipe.agent.denyTools),
     maxTokens: effectiveMaxTokens(recipe, model),
     maxStreamTokens: recipe.agent.maxStreamTokens
       ?? (recipe.agent.contextBudgetTokens === undefined ? contextBudgetTokens + 20_000 : 150_000),

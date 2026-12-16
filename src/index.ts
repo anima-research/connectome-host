@@ -124,7 +124,7 @@ import {
   runningFit,
 } from './recipe.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
-import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
+import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings, warnUnknownDeniedTools, withHeartbeatNames } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
@@ -514,7 +514,7 @@ async function createFramework(
   const strategy = strategyFactory();
   const extensionModules: Module[] = [];
   for (const entry of extensionRegistry.modules) {
-    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config, denyTools: recipe.agent.denyTools ?? [] });
+    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config, denyTools: withHeartbeatNames(recipe.agent.denyTools ?? []) });
     extensionModules.push(instance);
     moduleInstances.push(instance);
   }
@@ -604,6 +604,7 @@ agents: [agentConfig],
 
     const autoContinueWarning = autoContinueSupportWarning(recipe, framework.getAgent(agentName) ?? undefined);
     if (autoContinueWarning) console.warn(autoContinueWarning);
+    warnUnknownDeniedTools(recipe, framework.listToolClasses().map((t) => t.tool));
 
     {
       const alarmCapable = strategy as unknown as {
