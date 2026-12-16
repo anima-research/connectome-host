@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds another commit of a Connectome package and puts it in node_modules, for bench/resident.mjs to measure.
-#   bench/use.sh chronicle@main context-manager@pr/524 agent-framework@some-branch membrane@<full sha>
+#   bench/use.sh chronicle@main context-manager@pr/524 agent-framework@some-branch membrane@<full sha> owner/chronicle@branch
 set -euo pipefail
 cd "$(dirname "$0")/.."
 for spec in "$@"; do
   name=${spec%%@*} ref=${spec#*@}
-  case $name in membrane) owner=antra-tess ;; *) owner=anima-research ;; esac
+  case $name in */*) owner=${name%%/*} name=${name#*/} ;; membrane) owner=antra-tess ;; *) owner=anima-research ;; esac
   case $ref in pr/*) ref=refs/pull/${ref#pr/}/head ;; esac
   dest=$PWD/node_modules/@animalabs/$name src=$(mktemp -d)
   [ -d "$dest" ] || { echo "$dest isn't there: install the host's dependencies first" >&2; exit 1; }
