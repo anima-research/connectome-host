@@ -506,6 +506,7 @@ async function createFramework(
       ...(quotaMeter ? { quotaMeter } : {}),
       ...(credentials ? { credentials } : {}),
       ...(subscriptionUnmetered ? { subscriptionUnmetered } : {}),
+      ...(extensionRegistry.panels.size > 0 ? { extensionPanels: extensionRegistry.panels } : {}),
     });
     moduleInstances.push(webUiModule);
     moduleInstances.push(new ObserversModule({ path: observersPath }));

@@ -133,6 +133,7 @@ import {
   type ObserverHelloIdentity,
   streamEndedFor,
 } from './web-ui-observers.js';
+import { readPanelSnapshot, type PanelListing, type RegisteredPanel } from '../extension-panels.js';
 
 export interface WebUiAppRef {
   framework: AgentFramework;
@@ -155,6 +156,10 @@ export interface WebUiModuleConfig {
   quotaMeter?: QuotaMeter;
   credentials?: CredentialMonitor;
   subscriptionUnmetered?: boolean;
+  /** Panels the recipe's extensions registered, served at `/panels`. */
+  extensionPanels?: ReadonlyMap<string, RegisteredPanel>;
+  /** A panel snapshot's timeout; PANEL_SNAPSHOT_TIMEOUT_MS when unset. */
+  extensionPanelTimeoutMs?: number;
 }
 
 interface WsData {
@@ -176,6 +181,10 @@ interface ClientState {
 }
 
 const DEFAULT_PORT = 7340;
+
+function isPanelRoute(pathname: string): boolean {
+  return pathname === '/panels' || pathname.startsWith('/panels/');
+}
 
 const REPLY_FLUSH_BEFORE_SIGTERM_MS = 150;
 
@@ -440,6 +449,12 @@ interface SharedServerState {
   agentPhases: AgentPhases;
   callLedgerDetacher: (() => void) | null;
   app: WebUiAppRef | null;
+  /** The bound app's extension panels: set by setApp, since a session
+   *  switch builds a new framework, and loads the extensions again, while
+   *  this server's handlers stay the first module's. */
+  extensionPanels: ReadonlyMap<string, RegisteredPanel>;
+  /** A panel snapshot's timeout; PANEL_SNAPSHOT_TIMEOUT_MS when unset. */
+  extensionPanelTimeoutMs?: number;
   treeAggregator: FleetTreeAggregator | null;
   fleetEventDetacher: (() => void) | null;
   messageListenerDetacher: (() => void) | null;
@@ -539,6 +554,7 @@ export class WebUiModule implements Module {
       autoStartRecords: null,
       bindGeneration: 0,
       app: null,
+      extensionPanels: new Map(),
       treeAggregator: null,
       fleetEventDetacher: null,
       messageListenerDetacher: null,
@@ -596,6 +612,7 @@ export class WebUiModule implements Module {
     sharedServer.treeAggregator?.dispose();
     sharedServer.treeAggregator = null;
     sharedServer.app = null;
+    sharedServer.extensionPanels = new Map();
   }
 
   listeningUrl(): string | null {
@@ -617,6 +634,8 @@ export class WebUiModule implements Module {
     if (!sharedServer) return;
     const ss = sharedServer;
     ss.app = app;
+    ss.extensionPanels = this.config.extensionPanels ?? new Map();
+    ss.extensionPanelTimeoutMs = this.config.extensionPanelTimeoutMs;
     ss.interrupts = new TurnInterrupts((agentName, reason) => app.framework.abortInference(agentName, reason));
 
     ss.fleetEventDetacher?.();
@@ -1064,7 +1083,8 @@ export class WebUiModule implements Module {
       && url.pathname !== '/quota'
       && url.pathname !== '/credential'
       && !url.pathname.startsWith('/files/')
-      && !url.pathname.startsWith('/media/');
+      && !url.pathname.startsWith('/media/')
+      && !isPanelRoute(url.pathname);
     if (!basicOk && !(observersActive && isStatic) && !sessionScopes) {
       return this.unauthorized(isRetrievalTraceRoute);
     }
@@ -1187,6 +1207,15 @@ export class WebUiModule implements Module {
       return Response.json(keptStrings ? keepNamedStrings(credential, keptStrings) : credential);
     }
 
+    // Extension panels: the listing, and one panel's snapshot. The operator
+    // reads every panel; an observer only one whose observerScope its grant
+    // holds.
+    if (isPanelRoute(url.pathname)) {
+      const mayRead = (panel: RegisteredPanel): boolean =>
+        basicOk || (panel.observerScope !== undefined && (sessionScopes?.has(panel.observerScope) ?? false));
+      return this.handleExtensionPanel(url, mayRead);
+    }
+
     // readFileFromDisk keeps the route inside the mount: it refuses a link the
     // mount doesn't follow, and a file whose real path lies outside it.
     if (url.pathname.startsWith('/files/')) {
@@ -1202,6 +1231,41 @@ export class WebUiModule implements Module {
     // where it expects a module script.
     const requested = url.pathname === '/' ? '/index.html' : url.pathname;
     return this.serveStatic(requested, { spaFallback: !url.pathname.startsWith('/assets/') });
+  }
+
+  /**
+   *   GET /panels: `{ panels: [{ id, label }] }`, the panels this client may read.
+   *   GET /panels/<id>[?agent=<name>]: a PanelSnapshotResult. A snapshot
+   *   that fails or times out answers 502 or 504 with `error` set.
+   */
+  private async handleExtensionPanel(url: URL, mayRead: (panel: RegisteredPanel) => boolean): Promise<Response> {
+    const panels = sharedServer!.extensionPanels;
+    const noStore = { 'cache-control': 'no-store' };
+    if (url.pathname === '/panels') {
+      const listed: PanelListing[] = [...panels.values()].filter(mayRead).map((p) => ({ id: p.id, label: p.label }));
+      return Response.json({ panels: listed }, { headers: noStore });
+    }
+    let id: string;
+    try {
+      id = decodeURIComponent(url.pathname.slice('/panels/'.length));
+    } catch {
+      id = '';
+    }
+    const panel = panels.get(id);
+    // A panel this client may not read answers as one that doesn't exist.
+    if (!panel || !mayRead(panel)) {
+      return Response.json({ error: `Unknown panel: ${id.slice(0, 64)}` }, { status: 404, headers: noStore });
+    }
+    const app = this.panelApp();
+    if (!app) return Response.json({ error: 'app not bound yet' }, { status: 503, headers: noStore });
+    const asked = url.searchParams.get('agent');
+    if (asked && !app.framework.getAgent(asked)) {
+      return Response.json({ error: `Agent not found: ${asked.slice(0, 64)}` }, { status: 404, headers: noStore });
+    }
+    const agentName = resolveAgent(app, asked ?? undefined);
+    const result = await readPanelSnapshot(panel, { agentName }, sharedServer!.extensionPanelTimeoutMs);
+    const status = result.error === undefined ? 200 : result.timedOut ? 504 : 502;
+    return Response.json(result, { status, headers: noStore });
   }
 
   private panelApp(): PanelAppRef | null {

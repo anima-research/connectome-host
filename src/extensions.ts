@@ -20,6 +20,9 @@
  *     api.registerModule((ctx) => new ZkFeederModule(config));
  *   }
  *
+ * `registerPanel` adds a read-only Web UI main-area tab drawn from data the extension
+ * returns (see src/extension-panels.ts); no extension code reaches the browser.
+ *
  * It resolves nothing, fetches nothing, and negotiates no versions — it
  * imports a local path and calls `register`. The invariant "this path
  * exists and is compatible with the host's dependency tree" is established
@@ -39,7 +42,10 @@
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ContextStrategy, Module } from '@animalabs/agent-framework';
+import { checkPanelRegistration, type PanelRegistration, type RegisteredPanel } from './extension-panels.js';
 import type { Recipe, RecipeExtension, RecipeStrategy } from './recipe.js';
+
+export type { PanelData, PanelRegistration, PanelSection, PanelSnapshotContext, PanelValue } from './extension-panels.js';
 
 export interface StrategyFactoryContext {
   /** The recipe's `agent.strategy` block as the load gives it, with every
@@ -89,6 +95,11 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
+  /** Register a read-only Web UI panel. Its tab appears in the Web UI's
+   *  main area, next to Chat and Context; the host serves `snapshot`'s data at `GET /panels/<id>`, to
+   *  the operator only unless `observerScope` is set. Ids must be unique
+   *  across extensions. See src/extension-panels.ts for `PanelData`. */
+  registerPanel(panel: PanelRegistration): void;
 }
 
 export interface RegisteredModule {
@@ -102,6 +113,8 @@ export interface RegisteredModule {
 export interface ExtensionRegistry {
   strategies: Map<string, StrategyFactory>;
   modules: RegisteredModule[];
+  /** Panels by id, in registration order. */
+  panels: Map<string, RegisteredPanel>;
 }
 
 export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'frontdesk'] as const;
@@ -126,7 +139,7 @@ export function freshStrategies(build: () => ContextStrategy): () => ContextStra
 }
 
 export function emptyExtensionRegistry(): ExtensionRegistry {
-  return { strategies: new Map(), modules: [] };
+  return { strategies: new Map(), modules: [], panels: new Map() };
 }
 
 export async function loadExtensions(recipe: Recipe): Promise<ExtensionRegistry> {
@@ -195,6 +208,10 @@ async function loadOneExtension(
         throw new Error(`extension "${name}": registerModule requires a factory function`);
       }
       registry.modules.push({ extensionName: name, factory, config });
+    },
+    registerPanel(panel) {
+      const registered = checkPanelRegistration(name, panel, registry.panels);
+      registry.panels.set(registered.id, registered);
     },
   };
 

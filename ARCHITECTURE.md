@@ -144,8 +144,9 @@ A recipe is JSON; the full key set is typed and validated by one schema in
 - **Paths.** Fleet child recipes resolve relative to the parent recipe file;
   runtime paths (data dirs, workspace mounts) resolve against the CWD.
 - **Extensions.** `extensions` maps names to local modules that register
-  extra context strategies or framework modules; they run in-process against
-  the host's own `@animalabs/*` copies.
+  extra context strategies, framework modules or read-only Web UI panels
+  (`src/extension-panels.ts`: data-only sections the Web UI draws with one
+  component, each panel a main-area tab); they run in-process against the host's own `@animalabs/*` copies.
 
 ## Providers
 
@@ -458,7 +459,7 @@ Claude Code transcripts are ingested by the procedure in
 | `src/recipe.ts` | Recipe defaults, substitution, loading, persistence, CLI parsing. |
 | `src/own-settings-table.ts`, `src/own-settings.ts` | The settings that a recipe's `ownSettings` lets a resident manage; the start's part with the resident's file, the `settings--own` answer and doctor's lines. |
 | `src/framework-strategy.ts`, `src/framework-agent-config.ts` | Recipe → memory strategy / agent config. |
-| `src/extensions.ts`, `src/workspace-mounts.ts`, `src/retrieval-config.ts`, `src/agent-name.ts` | Recipe helpers shared by runtime and validation. |
+| `src/extensions.ts`, `src/extension-panels.ts`, `src/workspace-mounts.ts`, `src/retrieval-config.ts`, `src/agent-name.ts` | Recipe helpers shared by runtime and validation. |
 | `src/mcpl-config.ts` | Server registry, agent overlay, child env. |
 | `src/session-manager.ts`, `src/synesthete.ts` | Sessions; auto-naming (after the third user message). |
 | `src/logging-adapter.ts`, `src/logging-bedrock-adapter.ts`, `src/logging-provider-wrapper.ts` | Wire logging per provider. |

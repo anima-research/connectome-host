@@ -15,6 +15,8 @@ import { DryContext, type DryContextData } from './DryContext';
 import { PinsPanel, type PinsState } from './Pins';
 import { FilesPanel, FileViewerModal, type Mount, type FlatEntry, type FileViewer } from './Files';
 import { ContextPanel } from './Context';
+import { ExtensionPanel } from './ExtensionPanel';
+import { panelIdOfTab, panelTabId, readPanelListing, type PanelListing } from './extension-panel-view';
 import { ContextDocument } from './ContextDocument';
 import { ObserverGateScreen } from './ObserverGate';
 import {
@@ -621,7 +623,24 @@ export function App() {
 
   type SidebarTab = 'tree' | 'lessons' | 'mcp' | 'files' | 'context' | 'settings' | 'pins' | 'health';
   const [sidebarTab, setSidebarTab] = createSignal<SidebarTab>('tree');
-  const [mainView, setMainView] = createSignal<'chat' | 'context' | 'dry'>('chat');
+  // Extension panels' main-area tabs: the host lists the ones this client may
+  // read, read again on every welcome (a session switch loads the extensions again).
+  const [extensionPanels, setExtensionPanels] = createSignal<PanelListing[]>([]);
+  const loadExtensionPanels = async (): Promise<void> => {
+    let listed: PanelListing[] = [];
+    try {
+      const res = await fetch('/panels', { credentials: 'same-origin' });
+      if (res.ok) listed = readPanelListing(await res.json().catch(() => null));
+    } catch { }
+    setExtensionPanels(listed);
+    const shown = panelIdOfTab(mainView());
+    if (shown !== null && !listed.some((p) => p.id === shown)) setMainView('chat');
+  };
+  const [mainView, setMainView] = createSignal<'chat' | 'context' | 'dry' | `panel:${string}`>('chat');
+  const shownExtensionPanel = (): PanelListing | null => {
+    const id = panelIdOfTab(mainView());
+    return id === null ? null : extensionPanels().find((p) => p.id === id) ?? null;
+  };
   const [dryContext, setDryContext] = createSignal<DryContextData | null>(null);
 
   const [panelScope, setPanelScope] = createSignal<string>('local');
@@ -888,7 +907,7 @@ export function App() {
 
   const queueScroll = (): void => {
     queueMicrotask(() => {
-      if (scrollPane && atBottom) scrollPane.scrollTop = scrollPane.scrollHeight;
+      if (scrollPane && atBottom && shownExtensionPanel() === null) scrollPane.scrollTop = scrollPane.scrollHeight;
     });
   };
 
@@ -900,6 +919,7 @@ export function App() {
     setProtoMismatch(null);
     welcomes++;
     setWelcome(msg);
+    void loadExtensionPanels();
     if (panelScope() !== 'local' && !msg.childTrees.some((c) => c.name === panelScope())) {
       changePanelScope('local');
     }
@@ -1046,7 +1066,8 @@ export function App() {
   };
 
   const onScrollPane = (): void => {
-    if (!scrollPane) return;
+    // An extension panel scrolls in the same pane; it must not page in chat history.
+    if (!scrollPane || shownExtensionPanel() !== null) return;
     atBottom = scrollPane.scrollHeight - scrollPane.scrollTop - scrollPane.clientHeight < 80;
     if (scrollPane.scrollTop < 400) requestOlder();
   };
@@ -1512,12 +1533,26 @@ export function App() {
             <Show when={dryContext()}>
               <button type="button" class={`px-3 py-1.5 ${mainView() === 'dry' ? 'text-amber-200 bg-neutral-900 border-b border-amber-600' : 'text-amber-500/70 hover:text-amber-300'}`} onClick={() => setMainView('dry')}>Dry run</button>
             </Show>
+            <For each={extensionPanels()}>{(p) => (
+              <button
+                type="button"
+                class={`px-3 py-1.5 ${mainView() === panelTabId(p.id) ? 'text-neutral-100 bg-neutral-900 border-b border-cyan-700' : 'text-neutral-500 hover:text-neutral-300'}`}
+                title={`Extension panel: ${p.label}`}
+                onClick={() => setMainView(panelTabId(p.id))}
+              >{p.label}</button>
+            )}</For>
           </div>
           <div
             ref={scrollPane}
             class="flex-1 overflow-y-auto px-4 py-3 space-y-3"
             onScroll={onScrollPane}
           >
+            <Show when={shownExtensionPanel() ? `${shownExtensionPanel()!.id}|${shownSession() ?? ''}` : null} keyed>
+              {(_shown) => {
+                const panel = shownExtensionPanel()!;
+                return <ExtensionPanel id={panel.id} label={panel.label} scope={panelScope()} />;
+              }}
+            </Show>
             <Show when={mainView() === 'dry'}>
               <DryContext data={dryContext()} onClose={() => { setDryContext(null); setMainView('chat'); }} />
             </Show>
