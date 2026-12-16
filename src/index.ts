@@ -50,6 +50,7 @@ import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-t
 import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
 import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
+import { deleteOldCallLogs } from './call-log-cleanup.js';
 import { SettingsModule } from './modules/settings-module.js';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
 import { resolve, join, basename } from 'node:path';
@@ -1072,6 +1073,7 @@ async function main() {
     },
   });
 
+  deleteOldCallLogs(config.dataDir);
   // One JSONL call log per process lifetime.
   const llmLogPath = join(
     config.dataDir,
