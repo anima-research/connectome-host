@@ -19,6 +19,7 @@ export const everySetting = {
     prefillUserMessage: 'p',
     systemPrompt: 'You are.',
     allowedTools: ['prose_locus', 'drafts'],
+    denyTools: ['observers--grant'],
     maxTokens: 16384,
     maxStreamTokens: 200000,
     contextBudgetTokens: 300000,

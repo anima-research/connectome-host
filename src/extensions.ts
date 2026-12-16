@@ -62,6 +62,9 @@ export interface ModuleFactoryContext {
   storePath: string;
   /** Resolved agent model id. */
   model: string;
+  /** The recipe's `agent.denyTools`. A module that sets `denyToolsAtDispatch`
+   *  on an agent it derives replaces the inherited list, so it should add these. */
+  denyTools: readonly string[];
   /** The declaring extension entry's `config` blob, verbatim. */
   config: Record<string, unknown>;
   /** The name the framework runs the recipe's agent under. */
