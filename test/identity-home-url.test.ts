@@ -189,23 +189,22 @@ describe('identity homeUrls: configuration', () => {
     expect(identityHomeUrls({ home: 'h.test' }, {})).toEqual({});
   });
 
-  test('a near URL from anywhere is refused unless https or local http, with no user, query or fragment, for a known home', () => {
+  test('a near URL from anywhere is refused unless https or local http, with no user, query, fragment or whitespace, for a known home', () => {
     const make = (homeUrls: Record<string, string>) => () => new IdentityModule({ keyPath: keyPath(), home: 'id.test', homes: ['id.two'], homeUrls });
     expect(make({ 'id.test': NEAR, 'id.two': 'https://near.example' })).not.toThrow();
     expect(make({ 'id.test': 'http://id.example.com' })).toThrow(/neither https nor http to a loopback or tailnet host/);
     expect(make({ 'id.test': 'localhost:7360' })).toThrow(/neither https nor http/);
     expect(make({ 'id.test': 'not a url' })).toThrow(/is not a URL/);
     expect(make({ 'id.test': 'http://user:pw@127.0.0.1:7360' })).toThrow(/user or password/);
-    expect(make({ 'id.test': 'http://127.0.0.1:7360/?x=1' })).toThrow(/query or a fragment/);
+    for (const end of ['?x=1', '?', '#']) expect(make({ 'id.test': `${NEAR}/${end}` })).toThrow(/query or a fragment/);
+    expect(make({ 'id.test': `${NEAR} ` })).toThrow(/whitespace/);
     expect(make({ 'id.tset': NEAR })).toThrow(/neither this host's home nor one of its homes/);
   });
 
   test('the recipe takes https, or local http, only', () => {
     const r = (u: string) => () => validateRecipe({ name: 'x', agent: { name: 'a', provider: 'anthropic', model: 'm' },
       modules: { identity: { home: 'id.test', homeUrls: { 'id.test': u } } } });
-    expect(r('http://127.0.0.1:7360')).not.toThrow();
-    expect(r('https://near.example')).not.toThrow();
+    expect(r(NEAR)).not.toThrow();
     expect(r('http://example.com')).toThrow(/homeUrls/);
-    expect(r('http://127.0.0.1:7360/?token=x')).toThrow(/homeUrls/);
   });
 });

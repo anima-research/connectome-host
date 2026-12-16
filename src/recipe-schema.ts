@@ -10,7 +10,7 @@ import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
 import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
-import { homeUrlFault } from './home-url.js';
+import { baseUrlFault } from './base-url.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
@@ -1837,8 +1837,8 @@ const history = z.strictObject({
 const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
-  homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query or fragment',
-    (s) => homeUrlFault(s) === undefined), 'an object of home name to base URL').optional(),
+  homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query, fragment or whitespace',
+    (s) => baseUrlFault(s) === undefined), 'an object of home name to base URL').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));

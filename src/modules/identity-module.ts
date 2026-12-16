@@ -21,7 +21,7 @@ import {
   type WorkspaceModule,
 } from '@animalabs/agent-framework';
 import { settingsRoute, unknownToolResult } from './unknown-tool.js';
-import { homeUrlFault } from '../home-url.js';
+import { baseUrlFault } from '../base-url.js';
 
 /** agent-framework's disk read reports a file disk lacks as not_found with
  *  ENOENT (nothing there, or a link that leads nowhere), ENOTDIR (a parent
@@ -293,7 +293,7 @@ export class IdentityModule implements Module {
       if (!names.includes(name)) {
         throw new Error(`modules.identity.homeUrls names "${name}", which is neither this host's home nor one of its homes`);
       }
-      const fault = homeUrlFault(url);
+      const fault = baseUrlFault(url);
       if (fault !== undefined) {
         throw new Error(`the near URL for the identity home "${name}" (modules.identity.homeUrls or IDENTITY_HOME_URL) ${fault}`);
       }
