@@ -259,6 +259,7 @@ interface LiveSubagentState {
   displayName: string;
   systemPrompt: string;
   contextManager: ContextManager;
+  budget?: ReturnType<typeof launchBudget>;
   currentStream: string;
   pendingToolCalls: Array<{ name: string; input?: unknown }>;
   activeCallIds: Set<string>;
@@ -461,6 +462,12 @@ interface ResumableLaunch {
   proseRouting?: ProseRouting;
   allowedTools: 'all' | string[];
   strategy: SubagentLaunch['strategy'];
+}
+
+/** The budget a subagent's context is compiled at, where its launch set one. Absent: context-manager's default. */
+function launchBudget(launch: Pick<ResumableLaunch, 'strategy' | 'maxTokens'>): { maxTokens: number; reserveForResponse: number } | undefined {
+  const maxTokens = launch.strategy.contextBudgetTokens;
+  return maxTokens === undefined ? undefined : { maxTokens, reserveForResponse: launch.maxTokens };
 }
 
 export interface SubagentLaunch {
@@ -2016,14 +2023,15 @@ export class SubagentModule implements Module {
   private registerLive(
     displayName: string,
     frameworkAgentName: string,
-    systemPrompt: string,
+    launch: Pick<ResumableLaunch, 'systemPrompt' | 'strategy' | 'maxTokens'>,
     contextManager: ContextManager,
   ): void {
     this.liveSubagents.set(displayName, {
       frameworkAgentName,
       displayName,
-      systemPrompt,
+      systemPrompt: launch.systemPrompt,
       contextManager,
+      budget: launchBudget(launch),
       currentStream: '',
       pendingToolCalls: [],
       activeCallIds: new Set(),
@@ -2102,7 +2110,7 @@ export class SubagentModule implements Module {
     try {
       // A dry compile: unlike a real one, it commits none of the stream's fold
       // state and queues no compression.
-      const compiled = await live.contextManager.compile(undefined, undefined, { dryRun: true });
+      const compiled = await live.contextManager.compile(live.budget, undefined, { dryRun: true });
       const said = compiledWithoutStoredInjections(compiled);
       let lastMessageSnippet = '';
       if (said.length > 0) {
@@ -3228,7 +3236,7 @@ export class SubagentModule implements Module {
       const { agent, contextManager, cleanup } = created;
       run.agentName = record.name;
       this.agentDepths.set(record.name, (record.metadata as { depth?: number }).depth ?? 1);
-      this.registerLive(name, record.name, launch.systemPrompt, contextManager);
+      this.registerLive(name, record.name, launch, contextManager);
       this.runOfAttempt.set(record.name, name);
       try {
         run.started = true;
@@ -3370,7 +3378,7 @@ export class SubagentModule implements Module {
 
         this.agentDepths.set(agentName, childDepth);
 
-        this.registerLive(input.name, agentName, launch.systemPrompt, contextManager);
+        this.registerLive(input.name, agentName, launch, contextManager);
 
         try {
           // The orientation, then the task, each its own message: the cap
@@ -3575,7 +3583,7 @@ export class SubagentModule implements Module {
 
         this.agentDepths.set(agentName, childDepth);
 
-        this.registerLive(input.name, agentName, launch.systemPrompt, contextManager);
+        this.registerLive(input.name, agentName, launch, contextManager);
 
         try {
           const orient = (inherited: SubagentStart['inherited']): string =>
@@ -3680,9 +3688,8 @@ export class SubagentModule implements Module {
 
           // A real compile, as a spawn's is, so an over-budget first context is
           // refused here, before the run starts.
-          const forkBudget = launch.strategy.contextBudgetTokens;
           const { messages, renderStats } = await Promise.race([
-            contextManager.compile(forkBudget !== undefined ? { maxTokens: forkBudget, reserveForResponse: agent.maxTokens } : undefined),
+            contextManager.compile(launchBudget(launch)),
             cancel.promise,
           ]);
           cancel.throwIfFired();
