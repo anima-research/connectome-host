@@ -1,33 +1,37 @@
 import { test, expect } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { StartRefusal } from '../src/update/host.js';
 import { isStoreLocked, headlessHolder, storeLockedRefusal } from '../src/store-lock-refusal.js';
 
-/** A child process that opens the store at `path` and holds it until killed; resolves once Chronicle's LOCK is there. */
+/** A child process that opens the store at `path` and holds it until killed; resolves once a second open is
+ *  refused as Locked (the LOCK file appears before the lock itself is taken, so the file alone isn't enough). */
 async function holdStore(path: string) {
-  const child = spawn(process.execPath, ['-e', "const { JsStore } = require('@animalabs/chronicle'); JsStore.openOrCreate({ path: process.argv[1] }); setInterval(() => {}, 1000);", path], { cwd: join(import.meta.dir, '..'), stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [join(import.meta.dir, 'mock-store-holder.ts'), path], { cwd: join(import.meta.dir, '..'), stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = ''; child.stderr!.on('data', (c) => { stderr += c; });
+  let held = false; child.stdout!.on('data', (c) => { if (String(c).includes('held')) held = true; });
   const deadline = performance.now() + 10_000;
-  while (!existsSync(join(path, 'LOCK')) || child.exitCode !== null) {
-    if (child.exitCode !== null) throw new Error(`holder exited: ${stderr}`);
-    if (performance.now() > deadline) throw new Error(`no LOCK after 10 s: ${stderr}`);
-    await new Promise((r) => setTimeout(r, 20));
+  for (;;) {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`holder exited (${child.exitCode}/${child.signalCode}): ${stderr}`);
+    if (held) {
+      let opened: { close(): void } | null = null;
+      try { opened = JsStore.openOrCreate({ path }); } catch (err) { return { child, locked: err as unknown }; }
+      opened.close();
+    }
+    if (performance.now() > deadline) throw new Error(`the store was never refused as locked after 10 s (held=${held}): ${stderr}`);
+    await new Promise((r) => setTimeout(r, 25));
   }
-  await new Promise((r) => setTimeout(r, 100));
-  return child;
 }
 
 test("Chronicle's refusal to open a held store is the Locked error, and the host turns it into a start refusal naming the holder from headless.pid (#822)", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'store-lock-')));
-  const holder = await holdStore(join(dir, 'store'));
+  const { child: holder, locked } = await holdStore(join(dir, 'store'));
   try {
-    let locked: unknown;
-    try { JsStore.openOrCreate({ path: join(dir, 'store') }); } catch (err) { locked = err; }
     expect(isStoreLocked(locked)).toBe(true);
+    expect((locked as Error).message).toBe('Store is locked by another process');
     expect(isStoreLocked(new Error('Store is locked by another process'))).toBe(false);
 
     // No headless.pid: a TUI host, or another machine.
