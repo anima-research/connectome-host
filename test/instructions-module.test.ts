@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
-import { WorkspaceModule, WorkspaceReadError, type ModuleContext } from '@animalabs/agent-framework';
+import { ModuleRegistry, WorkspaceModule, WorkspaceReadError, type ModuleContext } from '@animalabs/agent-framework';
 import {
   DEFAULT_INSTRUCTIONS_HEADER,
   DEFAULT_INSTRUCTIONS_PATH,
@@ -41,7 +41,7 @@ const missing = () => new WorkspaceReadError('not_found', 'File not found: instr
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 class QuickInstructionsModule extends InstructionsModule {
-  override readonly contextTimeoutMs = 400;
+  override contextTimeoutMs = 400;
 }
 
 describe('InstructionsModule', () => {
@@ -104,7 +104,15 @@ describe('InstructionsModule', () => {
 
   test('exposes the shared-contract defaults', () => {
     expect(DEFAULT_INSTRUCTIONS_PATH).toBe('instructions/AGENTS.md');
-    expect(new InstructionsModule({ agentName: 'resident' }).contextTimeoutMs).toBe(2000);
+    expect(new InstructionsModule({ agentName: 'resident' }).contextTimeoutMs).toBe(15_000);
+  });
+
+  test("a session's first turn gets the document though the event loop is held for 1.6 s", async () => {
+    writeFileSync(join(dir, 'AGENTS.md'), 'Always be excellent.\n');
+    const mod = await moduleOver(workspaceOver('instructions'));
+    const injections = mod.gatherContext('resident');
+    Bun.sleepSync(1_600);
+    expect(textOf(await injections)).toContain('Always be excellent.');
   });
 
   test('honors custom path, header, and position', async () => {
@@ -406,6 +414,69 @@ describe('InstructionsModule', () => {
     calls[1]!.resolve(readOf('the next read'));
     expect(textOf(await next)).toContain('the next read');
     expect(alerts.map((a) => a.kind)).toEqual(['instructions-unavailable', 'instructions-unavailable-clear']);
+  });
+
+  test('a turn whose read is late soon gets the last copy read, and none once the file is gone', async () => {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    mod.contextTimeoutMs = 4_000; // a turn with a copy waits 0.4 s, and its read is reported after 3 s
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+    const first = mod.gatherContext('resident');
+    calls[0]!.resolve(readOf('version one'));
+    const injected = await first;
+
+    const late = mod.gatherContext('resident');
+    const waited = new Promise((resolve) => setTimeout(() => resolve('waited as long as a first read'), 1_500));
+    expect(await Promise.race([late, waited])).toEqual(injected);
+    expect(alerts).toEqual([]);
+
+    mod.contextTimeoutMs = 400; // reported after 0.3 s, which this read is past
+    expect(await mod.gatherContext('resident')).toEqual(injected);
+    expect(alerts).toEqual([{
+      kind: 'instructions-unavailable',
+      agent: 'resident',
+      message: 'the last copy read was injected: reading "instructions/AGENTS.md" hasn\'t finished after 0.3 s, and no other ' +
+        'read starts until it finishes, the session is switched or the host restarts',
+    }]);
+
+    calls[1]!.resolve(readOf('an edit, read late'));
+    await settle();
+    expect(textOf(await mod.gatherContext('resident'))).toContain('an edit, read late');
+    expect(alerts).toHaveLength(1);
+
+    calls[2]!.reject(missing());
+    await settle();
+    expect(await mod.gatherContext('resident')).toEqual([]);
+    expect(alerts.at(-1)!.message).toStartWith('no instructions injected: reading "instructions/AGENTS.md" hasn\'t finished after 0.04 s');
+  });
+
+  test("a session's first read that finishes late is the copy its next late turn gets", async () => {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+
+    expect(await mod.gatherContext('resident')).toEqual([]);
+    calls[0]!.resolve(readOf('version one'));
+    await settle();
+    expect(textOf(await mod.gatherContext('resident'))).toContain('version one');
+  });
+
+  test('a host that holds the event loop past the whole wait still gives the turn the last copy read', async () => {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+    const first = mod.gatherContext('resident');
+    calls[0]!.resolve(readOf('version one'));
+    await first;
+
+    // agent-framework's own gatherContext, which skips the module once contextTimeoutMs is over.
+    const registry = { modules: new Map([[mod.name, mod]]), moduleContexts: new Map(), noteBlocksNotShown() {} };
+    const turn = ModuleRegistry.prototype.gatherContext.call(registry as never, 'resident');
+    Bun.sleepSync(mod.contextTimeoutMs + 200);
+    expect(textOf(await turn)).toContain('version one');
   });
 
   test("a step in the wall clock moves no read's budget", async () => {

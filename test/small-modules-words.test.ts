@@ -367,16 +367,16 @@ describe('modules that offer no tools of their own', () => {
     expect(r.error).toContain('"instructions--edit"');
     expect(r.error).toContain(
       'Your instructions are read from the workspace file shared/AGENTS.md each turn and put in your context ' +
-      'under the heading "# Shared operating instructions (live document)", so the text there is the current one.',
+      'under the heading "# Shared operating instructions (live document)", so the text there is the current one, or the last copy read when a read is late.',
     );
     expect(r.error).toContain(
-      "If that heading is missing from your context, the file couldn't be read, and whoever runs this host can see why in its log.",
+      "If that heading is missing from your context, the file couldn't be read, or not in time, and whoever runs this host can see why in its log.",
     );
     expect(r.error).toContain("workspace--read shows the workspace's stored copy, which on a read-only mount can be older than the file; on a mount running direct it reads the file itself.");
     expect(r.error).toContain('workspace--edit');
 
     const bare = await new InstructionsModule({ path: 'shared/AGENTS.md', header: '  ', agentName: 'resident' }).handleToolCall(call('edit'));
-    expect(bare.error).toContain('put in your context, so the text there is the current one. If they are missing from your context,');
+    expect(bare.error).toContain('put in your context, so the text there is the current one, or the last copy read when a read is late. If they are missing from your context,');
     expect(bare.error).not.toContain('heading');
   });
 
