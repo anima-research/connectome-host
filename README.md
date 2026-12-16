@@ -902,6 +902,11 @@ unknown-key warning, like those at the other levels.
   identity, used to obtain access to services without credentials entering
   its context. `home` names its home node (`id.animalabs.ai` unless set) and
   `homes` lists further ones, each with a key and a registration of its own.
+  `services` maps a service name of the default home (`home`, else
+  `IDENTITY_HOME`, else `id.animalabs.ai`) to a base URL, over that home's
+  directory and the built-in `orrery` and `eidoverse`. The URL is `https`, or
+  `http` to a loopback or tailnet host, and is sent a bearer token for that
+  name. A change takes a restart.
   A home is a host name as it stands in `https://<home>/`: no scheme, path
   or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and a
   service's name are of `home` unless they name another home, as

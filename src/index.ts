@@ -74,7 +74,7 @@ import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule, identityHomesOf, identityHomesForStartCheck, accessHomeFault } from './modules/identity-module.js';
+import { IdentityModule, identityConfigOf, identityHomesForStartCheck, accessHomeFault } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -467,16 +467,10 @@ async function createFramework(
   }
 
   if (modules.identity !== undefined && modules.identity !== false) {
-    const idCfg = typeof modules.identity === 'object' ? modules.identity : {};
-    // The homes the start check read: worked out once (identityHomesOf, whose default is identityHome's).
-    const [home, ...homes] = identityHomesOf(modules.identity, process.env.IDENTITY_HOME)!;
     try {
       identityModule = new IdentityModule({
         keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
-        home,
-        ...(homes.length > 0 ? { homes } : {}),
-        ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
-        ...(idCfg.services ? { services: idCfg.services } : {}),
+        ...identityConfigOf(modules.identity, process.env.IDENTITY_HOME),
       });
     } catch (err) {
       // A home from IDENTITY_HOME is refused as a recipe's is: by its message, with no trace.

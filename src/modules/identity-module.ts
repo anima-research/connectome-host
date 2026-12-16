@@ -223,6 +223,22 @@ export function identityHomesOf(identity: unknown, envHome: string | undefined):
   return [...new Set([home, ...(cfg.homes ?? [])])];
 }
 
+/** What the recipe's identity setting and IDENTITY_HOME give the module. */
+export function identityConfigOf(
+  identity: boolean | { home?: string; homes?: string[]; audience?: string; services?: Record<string, string> },
+  envHome: string | undefined,
+): Omit<IdentityModuleConfig, 'keyPath'> {
+  const cfg = typeof identity === 'object' ? identity : {};
+  // The homes the start check read (identityHomesForStartCheck).
+  const [home, ...homes] = identityHomesOf(identity, envHome)!;
+  return {
+    home,
+    ...(homes.length > 0 ? { homes } : {}),
+    ...(cfg.audience ? { defaultAudience: cfg.audience } : {}),
+    ...(cfg.services ? { services: cfg.services } : {}),
+  };
+}
+
 /** The homes the start check compares an access against: identityHomesOf's, or undefined when any of them has a
  *  homeNameFault. Then the check stays out and the module's own refusal of the home speaks, as on main, rather than
  *  an access that names the right home being blamed for a home that is spelt wrong (a URL, whitespace). */
