@@ -138,7 +138,7 @@ import { changesSettings } from './own-settings-table.js';
 import { quarantineAlarm, type QuarantineStatus } from './web/quarantine-alert.js';
 import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
-import { loadExtensions, type ExtensionRegistry } from './extensions.js';
+import { freshStrategies, loadExtensions, type ExtensionRegistry } from './extensions.js';
 import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
 import { failureHint } from './failure-hint.js';
@@ -508,9 +508,11 @@ async function createFramework(
     moduleInstances.push(new TtsRelayModule(modules.ttsRelay));
   }
 
+  const strategyFactory = freshStrategies(() => buildFrameworkStrategy(recipe, model, timeZone, extensionRegistry, agentName));
+  const strategy = strategyFactory();
   const extensionModules: Module[] = [];
   for (const entry of extensionRegistry.modules) {
-    const instance = entry.factory({ timeZone, storePath, model, config: entry.config });
+    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config });
     extensionModules.push(instance);
     moduleInstances.push(instance);
   }
@@ -539,7 +541,6 @@ async function createFramework(
     return withEnv;
   });
 
-  const strategy = buildFrameworkStrategy(recipe, model, timeZone, extensionRegistry, agentName);
   const agentConfig = buildFrameworkAgentConfig(recipe, agentName, model, strategy);
 
   for (const notice of deprecatedConversationsNotices(recipe.conversations)) console.warn(`[deprecated] ${notice}`);
