@@ -403,7 +403,7 @@ by default) for slow tools. For provider failures, see [`agent.retry`](#provider
 }
 ```
 
-- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401.
+- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401, and, while it fails and no `token` is set, on every request.
 - **How it runs.** Without a shell, in the host's working directory, with no input and the environment a stdio server would get (below). Give it secrets through `env`: other users of the machine can read arguments.
 - **What it prints.** The token, as one line of printable ASCII, within 15 s. Once it exits or runs out of time, whatever it started is ended too.
 - **When it fails.** The log says why, without its output, and the connection goes on with `token`, or with no credential. On a ws(s) server, `credentialRequired: true` fails the connection instead, and `reconnect: true` tries again.
