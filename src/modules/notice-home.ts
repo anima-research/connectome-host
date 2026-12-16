@@ -25,7 +25,7 @@ const ATTESTATION = {
 const ALERT_KINDS = [
   'hard-down', 'quota-spent', 'auth-expired', 'auth-rejected', 'auth-login-required',
   'provider-hold', 'context-refusal', 'mcpl-down', 'quota-unreadable', 'auth-expiring',
-  'credential-unsaved', 'refusal-offpath', 'context-maintenance-failed', 'compression-quarantine',
+  'credential-unsaved', 'refusal-offpath', 'context-maintenance-failed', 'context-maintenance-held', 'compression-quarantine',
   'instructions-unavailable', 'refusal', 'context-reinit-failed', 'deferred-import',
   'discord-awareness-unresolved', 'presentation-legacy', 'provider-wait', 'recovery-sync',
   'store-held-long', 'store-held-lost', 'stream-cancel-failed', 'thinking-binding-loss',

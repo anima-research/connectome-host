@@ -230,7 +230,8 @@ under the working directory):
   says so. The same holds for a unit whose start time systemd doesn't give. An
   earlier start's inference failures are in `INSTALL_DIR/logs/failures.log`.
   Recent failures come from that file too: its records in its last 400 KB, of
-  every kind but the subscription GC's `subscription-gc-close`. The script shows
+  every kind but the subscription GC's `subscription-gc-close` and the kinds
+  ending in `-clear`, which say that an alert is over. The script shows
   the last five failures from each place that it reads, and how many older ones
   it leaves out. Chronicle ingest comes from the active session's `records.log`,
   as `sessions.json` names it. The Discord stages come from

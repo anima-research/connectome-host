@@ -1225,6 +1225,19 @@ test('fix1 F3/F4: exact AF refusal streak order never clears; successful endTurn
   expect(j.records.find((r: any) => r.kind === 'refusal' && r.phase === 'recovery-observed').source.type).toBe('inference:turn_ended');
 });
 
+test('a waiting context maintenance has a kind of its own, and its clear closes it, not a turn', async () => {
+  const h = await harness();
+  h.alert('context-maintenance-held', 'memory work waits', 120); await h.settle();
+  const opened = observed(await journal(h.dir), 120);
+  expect(opened).toMatchObject({ kind: 'context-maintenance-held', phase: 'incident' });
+  h.trace('inference:completed'); h.trace('inference:turn_ended'); await h.settle();
+  expect((await journal(h.dir)).active.map((a: any) => [a.kind, a.subject])).toEqual([['context-maintenance-held', 'worker']]);
+  h.alert('context-maintenance-held-clear', 'past the wait', 130); await h.settle();
+  const j = await journal(h.dir);
+  expect(observed(j, 130)).toMatchObject({ kind: 'context-maintenance-held', phase: 'recovery-observed', incidentId: opened.incidentId });
+  expect(j.active).toEqual([]);
+});
+
 test('review6 1: a later successful turn closes the subject\'s maintenance incident, not the host off-path refusal (R6-1)', async () => {
   const h = await harness();
   h.alert('context-maintenance-failed', 'strategy init failed', 120, { data: { scope: 'agent', pending: 'compression' } });

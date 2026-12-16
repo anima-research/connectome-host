@@ -535,13 +535,23 @@ describe.skipIf(ladderUnrunnable)('the ladder\'s recent failures', () => {
   });
 
 
-  test('every logs/failures.log record but a channel\'s auto-close is a failure, whatever its reason says', async () => {
+  test('every logs/failures.log record but a channel\'s auto-close or an alert\'s end is a failure, whatever its reason says', async () => {
     const at = await install({ listens: true, mainPidNow: '0' });
     writeFileSync(join(at.work, 'logs', 'failures.log'), `${JSON.stringify({ reason: '529 overloaded' })}\n${JSON.stringify({
       kind: 'subscription-gc-close', channelId: '101', at: new Date().toISOString(), limitChars: 4000, restore: 'channel_open' })}\n`);
     const { out } = ladder(at);
     expect(out).toMatch(/recent failures in .*failures\.log:\n.*529 overloaded/);
     expect(out).not.toContain('subscription-gc-close');
+  });
+
+  test('a logs/failures.log record that ends an alert is no failure, and the alert\'s own record is one', async () => {
+    const at = await install({ listens: true, mainPidNow: '0' });
+    const kinds = ['mcpl-down', 'mcpl-down-clear', 'context-maintenance-held-clear', 'credential-unsaved-clear'];
+    writeFileSync(join(at.work, 'logs', 'failures.log'), kinds.map((kind) => `${JSON.stringify({
+      at: new Date().toISOString(), agent: 'x', kind, reason: `told by ${kind}` })}\n`).join(''));
+    const { out } = ladder(at);
+    expect(out).toMatch(/recent failures in .*failures\.log:\n.*"told by mcpl-down"/);
+    expect(out).not.toContain('-clear');
   });
 
   test('a newest call log that can\'t be read leaves the inference stage not known, saying so, not never', async () => {

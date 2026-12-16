@@ -180,7 +180,9 @@ policy before a pilot. No live qualification/activation is part of this slice.
   Absence of an incident does not prove health.
   A matching server-reconnected or `mcpl:<serverId>` module-added observation
   closes `mcpl-down`. AF 0.35.1 emits a source clear only for
-  `context-refusal`; the host also emits clears for credential alerts,
+  `context-refusal`. An AF that raises `context-maintenance-held` (an agent's
+  memory work waits for the provider) emits one for it too, and no turn closes
+  that incident. The host also emits clears for credential alerts,
   `instructions-unavailable`, and `compression-quarantine`.
   There is no built-in closer for the `host` `refusal-offpath`,
   `provider-wait`, `recovery-sync`,

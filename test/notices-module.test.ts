@@ -1679,6 +1679,7 @@ describe("an alert's message stays with the operator", () => {
     ['refusal-offpath', "⚠ [host notice] clerk — refusal-offpath: an auxiliary model call, such as for a summary, couldn't be completed; see failures.log for details."],
     ['refusal', "⚠ [host notice] clerk — refusal: a request couldn't be completed."],
     ['context-maintenance-failed', "⚠ [host notice] clerk — context-maintenance-failed: its context maintenance didn't finish; failures.log says why."],
+    ['context-maintenance-held', "⚠ [host notice] clerk — context-maintenance-held: its context maintenance is waiting until the provider takes its calls again; this isn't a failure."],
     ['compression-quarantine', "⚠ [host notice] clerk — compression-quarantine: part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held."],
     ['instructions-unavailable', "⚠ [host notice] clerk — instructions-unavailable: its instructions couldn't be loaded, so none are injected; failures.log says why."],
     ['a-kind-of-its-own', '⚠ [host notice] clerk — a-kind-of-its-own: the host raised an alert of this kind.'],
@@ -1803,8 +1804,23 @@ describe("an alert's message stays with the operator", () => {
     expect(line?.text).toContain(SENTINEL);
   });
 
-  test("an off-path refusal and a failed context maintenance are told to the agent as status, not as a time it couldn't respond", async () => {
-    for (const kind of ['refusal-offpath', 'context-maintenance-failed']) {
+  test("a waiting context maintenance is over with its clear, not with the agent's next turn", async () => {
+    const h = await started({ statusChannels: ['zulip:ops'] });
+    h.alert('context-maintenance-held', SENTINEL);
+    await h.settle();
+    const told = statusNoticeText('clerk', { kind: 'context-maintenance-held' });
+    h.emit({ type: 'inference:completed', agentName: 'clerk' });
+    h.emit({ type: 'inference:turn_ended', agentName: 'clerk' });
+    await h.settle();
+    expect(h.posts.map((p) => p.text)).toEqual([told]);
+    h.alert('context-maintenance-held-clear', SENTINEL);
+    await h.settle();
+    expect(h.posts.map((p) => p.text)).toEqual([told, '✓ [host notice] clerk — context-maintenance-held cleared.']);
+    expect(h.module.episodeState()).toEqual([]);
+  });
+
+  test("an off-path refusal and a failed or waiting context maintenance are told to the agent as status, not as a time it couldn't respond", async () => {
+    for (const kind of ['refusal-offpath', 'context-maintenance-failed', 'context-maintenance-held']) {
       const h = await started({ statusChannels: ['zulip:ops'] });
       h.alert(kind, SENTINEL);
       await h.settle();

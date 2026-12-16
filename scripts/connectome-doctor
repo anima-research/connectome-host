@@ -563,16 +563,23 @@ def file_failures(path, is_failure):
     return path, [ln for ln in text.split("\n") if ln.strip() and is_failure(ln)], None, None
 
 
-def record_of(ln, kind):
+def record_of(ln):
     try:
         record = json.loads(ln)
     except ValueError:
-        return None
-    return record if isinstance(record, dict) and record.get("kind") == kind else None
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 def exhausted(ln):
-    return record_of(ln, "inference-exhausted")
+    record = record_of(ln)
+    return record if record.get("kind") == "inference-exhausted" else None
+
+
+def tells_failure(ln):
+    kind = str(record_of(ln).get("kind"))
+    # A kind ending in -clear ends the alert of the kind before it.
+    return kind != "subscription-gc-close" and not kind.endswith("-clear")
 
 
 sources = []
@@ -591,7 +598,7 @@ except (FileNotFoundError, NotADirectoryError):
 except OSError:
     failures_there = True
 if failures_there:
-    sources.append(file_failures(failures_log, lambda ln: record_of(ln, "subscription-gc-close") is None))
+    sources.append(file_failures(failures_log, tells_failure))
 times = [ts for ts, msg in journal if "inference-failed" in msg] if journal_log else []
 untimed = False
 for index, (_, found, _, _) in enumerate(sources):

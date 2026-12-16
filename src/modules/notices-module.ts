@@ -54,6 +54,7 @@ export const DEFAULT_TIERS: Readonly<Record<string, NoticeTier>> = Object.freeze
   'credential-unsaved': 'status',
   'refusal-offpath': 'status',
   'context-maintenance-failed': 'status',
+  'context-maintenance-held': 'status',
   'compression-quarantine': 'status',
   'instructions-unavailable': 'status',
   'refusal': 'silent',
@@ -168,6 +169,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'refusal-offpath': "an auxiliary model call, such as for a summary, couldn't be completed; see failures.log for details",
   'refusal': "a request couldn't be completed",
   'context-maintenance-failed': "its context maintenance didn't finish; failures.log says why",
+  'context-maintenance-held': "its context maintenance is waiting until the provider takes its calls again; this isn't a failure",
   'compression-quarantine': "part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held",
   'instructions-unavailable': "its instructions couldn't be loaded, so none are injected; failures.log says why",
 });
