@@ -366,7 +366,7 @@ describe('the shapes', () => {
 
   test('from a checkout git refuses to list, or with no git, the host\'s own frames are left out and the scope says why', () => {
     const root = scratch();
-    const had = { path: process.env.PATH, dir: process.env.GIT_DIR };
+    const had = { path: process.env.PATH, dir: process.env.GIT_DIR, index: process.env.GIT_INDEX_FILE };
     try {
       mkdirSync(join(root, 'src'));
       writeFileSync(join(root, 'src/tracked.ts'), '// tracked\n');
@@ -407,6 +407,24 @@ describe('the shapes', () => {
       const listed = frameScope(root);
       expect(listed.unlisted).toBe(false);
       expect(parseErrorLog(log, listed).errors[0]!.frames).toEqual(['connectome-host/src/tracked.ts:2', packageFrame]);
+      // An inherited GIT_INDEX_FILE alone (what `git commit <paths>` gives its hooks) has ls-files answer from the
+      // other repository's index, exit 0: a canary staged there would be named here, and our tracked file dropped,
+      // unless that variable too is left out (R3-2).
+      const staged = scratch();
+      try {
+        mkdirSync(join(staged, 'src'));
+        writeFileSync(join(staged, `src/${CANARY}.ts`), '// staged elsewhere\n');
+        const otherGit = gitIn(staged);
+        otherGit('init', '-q');
+        otherGit('add', `src/${CANARY}.ts`);
+        process.env.GIT_INDEX_FILE = join(staged, '.git', 'index');
+        const ownIndex = frameScope(root);
+        expect(ownIndex.unlisted).toBe(false);
+        expect(parseErrorLog(log, ownIndex).errors[0]!.frames).toEqual(['connectome-host/src/tracked.ts:2', packageFrame]);
+      } finally {
+        if (had.index === undefined) delete process.env.GIT_INDEX_FILE; else process.env.GIT_INDEX_FILE = had.index;
+        rmSync(staged, { recursive: true, force: true });
+      }
     } finally {
       process.env.PATH = had.path ?? '';
       if (had.dir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = had.dir;
@@ -776,6 +794,8 @@ describe('what the report says about itself', () => {
       const refused = withGitRefusing(() => gatherBugReportFacts({ now: NOW, mode: 'tui', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined, callLog: null, root: repo }));
       expect(refused.hostErrors?.framesUnlisted).toBe(true);
       expect(buildBugReport('x', refused).full.report).toContain("(frames in connectome-host's own code left out: git couldn't list the checkout)");
+      // The brief form, which the issue link carries when the full report doesn't fit, says it too (R3-3).
+      expect(formatBugReport('x', refused, 'brief').report).toContain("(frames in connectome-host's own code left out: git couldn't list the checkout)");
       expect(tailLines(join(dir, 'missing.log'), 10)).toBe(null);
     } finally {
       rmSync(dir, { recursive: true, force: true });
