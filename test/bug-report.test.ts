@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, utimesSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,7 +26,8 @@ import {
   setCallLogPath,
   summarizeProviderCalls,
   tailLines,
-  type BugReportFacts,
+  type BugReportFacts,,
+  GIT_REPOSITORY_LOCAL_VARIABLES,
 } from '../src/bug-report.js';
 import { sessionMarker } from '../src/session-marker.js';
 import { FleetModule } from '../src/modules/fleet-module.js';
@@ -47,12 +48,12 @@ function fakeScope(realpath: (file: string) => string | null = (file) => file): 
 }
 const SESSION_FILE_DIR = join(ROOT, `data-bug-probe-${process.pid}`, 'workspace');
 
-/** git in `root`, with the caller's own repository kept out of it: a GIT_DIR,
- *  GIT_WORK_TREE or GIT_INDEX_FILE inherited from a hook would make init, add
- *  and commit act on that repository instead (#747 R2-1). */
+/** git in `root`, with the caller's own repository kept out of it, by the list src scrubs: a GIT_DIR or
+ *  GIT_INDEX_FILE inherited from a hook would make init, add and commit act on that repository instead
+ *  (#747 R2-1), and a pre-receive hook's GIT_OBJECT_DIRECTORY would have them write there (#808 R2-2). */
 function gitIn(root: string): (...args: string[]) => ReturnType<typeof Bun.spawnSync> {
   const env: Record<string, string | undefined> = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+  for (const key of GIT_REPOSITORY_LOCAL_VARIABLES) delete env[key];
   return (...args) => Bun.spawnSync(['git', '-C', root, ...args], { env });
 }
 
@@ -795,7 +796,9 @@ describe('the shapes, at their edges', () => {
       // Git's own environment names another repository, work tree or index (a hook, a tool that runs the host
       // inside its own git call): the report still answers for this checkout (#804).
       const other = scratch();
-      const had = { dir: process.env.GIT_DIR, tree: process.env.GIT_WORK_TREE, index: process.env.GIT_INDEX_FILE };
+      // Every variable this test sets, put back as it was whatever the assertions do (R2-1).
+      const touched = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY'] as const;
+      const had = Object.fromEntries(touched.map((name) => [name, process.env[name]])) as Record<typeof touched[number], string | undefined>;
       try {
         writeFileSync(join(other, 'package.json'), JSON.stringify({ version: '9.9.9' }));
         // The scratch repository's git runs with the caller's own repository kept out of it: a GIT_DIR or
@@ -812,13 +815,20 @@ describe('the shapes, at their edges', () => {
         expect(listedClean).toEqual(new Set(['src/own.ts']));
         const own = facts().host.commit;
         expect(own?.modified).toBe(false);
+        // A stat-dirty tracked file has `git status` refresh the index, under index.lock, unless optional locks
+        // are off: the file touched, the report's status leaves the index as it was (R2-4).
+        const indexPath = join(root, '.git', 'index');
+        const later = new Date(Date.now() + 5_000);
+        utimesSync(join(root, 'src/own.ts'), later, later);
+        const indexBefore = statSync(indexPath).mtimeMs;
+        expect(facts().host.commit?.modified).toBe(false);
+        expect(statSync(indexPath).mtimeMs).toBe(indexBefore);
         process.env.GIT_DIR = join(other, '.git');
         expect(facts().host.commit).toEqual(own);
         // The listing of the checkout's files, which decides the host's own frames, answers for this checkout too (R1-2).
         expect(frameScope(root).tracked).toEqual(listedClean);
         process.env.GIT_OBJECT_DIRECTORY = join(other, '.git', 'objects');
         expect(facts().host.commit).toEqual(own);
-        delete process.env.GIT_OBJECT_DIRECTORY;
         delete process.env.GIT_DIR;
         process.env.GIT_WORK_TREE = other;
         expect(facts().host.commit).toEqual(own);
@@ -826,8 +836,8 @@ describe('the shapes, at their edges', () => {
         process.env.GIT_INDEX_FILE = join(other, 'no-such-index');
         expect(facts().host.commit).toEqual(own);
       } finally {
-        for (const [name, value] of [['GIT_DIR', had.dir], ['GIT_WORK_TREE', had.tree], ['GIT_INDEX_FILE', had.index]] as const) {
-          if (value === undefined) delete process.env[name]; else process.env[name] = value;
+        for (const name of touched) {
+          if (had[name] === undefined) delete process.env[name]; else process.env[name] = had[name];
         }
         rmSync(other, { recursive: true, force: true });
       }

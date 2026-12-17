@@ -493,15 +493,15 @@ function realpathOrNull(file: string): string | null {
   }
 }
 
-/** The variables that name a repository's own files, which git takes over
- *  -C when they are absolute: a hook in a linked worktree exports GIT_DIR and
- *  GIT_INDEX_FILE so, and a tool that runs the host inside its own git call
- *  can export any of them. With one of them inherited, the report carried
- *  another repository's commit as connectome-host's, or called a clean
- *  checkout modified; with GIT_OBJECT_DIRECTORY or GIT_COMMON_DIR, the status
- *  read "unknown". The list is git's own (`git rev-parse --local-env-vars`),
- *  less its configuration variables (#804). */
-const GIT_LOCATION_VARIABLES = [
+/** Git's repository-local variables (`git rev-parse --local-env-vars`, less
+ *  its configuration variables), which git takes over -C when they are
+ *  absolute: a hook in a linked worktree exports GIT_DIR and GIT_INDEX_FILE
+ *  so, and a tool that runs the host inside its own git call can export any
+ *  of them. With one of them inherited, the report carried another
+ *  repository's commit as connectome-host's, or called a clean checkout
+ *  modified; with GIT_OBJECT_DIRECTORY or GIT_COMMON_DIR, the status read
+ *  "unknown" (#804). Exported for the tests' own git runs. */
+export const GIT_REPOSITORY_LOCAL_VARIABLES = [
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_IMPLICIT_WORK_TREE', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
   'GIT_REPLACE_REF_BASE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_PREFIX',
@@ -517,7 +517,7 @@ const GIT_LOCATION_VARIABLES = [
  *  beside whatever else works in the checkout. */
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-  for (const key of GIT_LOCATION_VARIABLES) delete env[key];
+  for (const key of GIT_REPOSITORY_LOCAL_VARIABLES) delete env[key];
   return env;
 }
 

@@ -1,7 +1,7 @@
 - The bug report's version line, and the `versions` utility's, answer for the
-  host's own checkout: the variables that name a repository's files
-  (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`,
-  `GIT_OBJECT_DIRECTORY` and the rest of git's location variables) are left
+  host's own checkout: git's repository-local variables (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`
+  and the rest of `git rev-parse --local-env-vars`) are left
   out of the three git calls the report makes (the commit, the modified flag,
   and the listing of the checkout's files), and `git status` runs with
   `GIT_OPTIONAL_LOCKS=0`, so a start doesn't take `index.lock`. Inherited
