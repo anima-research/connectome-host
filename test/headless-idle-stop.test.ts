@@ -354,7 +354,7 @@ test.concurrent('malformed, oversized, wrong-version, wrong-op and silent peers 
     for (const [line, reply] of cases) {
       expect((await send(host, line, { keepOpen: true })).reply, String(line).slice(0, 60)).toEqual(reply);
     }
-    expect(host.log()).toContain('idle-stop socket: no request line within 0.3 s; closed');
+    await host.until(() => host.log().includes('idle-stop socket: no request line within 0.3 s; closed'), 'the silent peer\'s log line');
     expect(host.stopCalls()).toBe(0);
     expect(host.child.exitCode).toBeNull();
     const two = await send(host, `${request('one')}${request('two')}`, { keepOpen: true });
