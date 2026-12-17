@@ -61,6 +61,7 @@ import {
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
+import { StartRefusal } from './update/host.js';
 
 interface HeadlessOptions {
   socketPath?: string;
@@ -404,6 +405,13 @@ export async function runHeadless(
     };
   }
 
+  const idleStopEnabled = idleStopOptedIn();
+  if (idleStopEnabled && resolve(socketPath) === resolve(idleStopSocketOf(dataDir))) {
+    throw new StartRefusal(
+      `The host doesn't start: --socket-path ${socketPath} is idle-stop.sock's path, which CONNECTOME_IDLE_STOP=1 keeps for connectome stop-if-idle. Nothing at the path was removed. Give --socket-path another path.`,
+    );
+  }
+
   // A previous instance that crashed without unlinking its socket would make
   // listen() fail with EADDRINUSE.
   if (existsSync(socketPath)) {
@@ -452,7 +460,6 @@ export async function runHeadless(
   let turnWorkDoneSince = 0;
   let turnWorkDoneEmitted = true;
   let exitSince = 0;
-  const idleStopEnabled = idleStopOptedIn();
   let idleStopQuietSince = 0;
   let idleStopSampledAt = 0;
   let idleStopClaimed = false;
@@ -1179,9 +1186,7 @@ export async function runHeadless(
         return `${dataDir} couldn't be read: ${String(err)}`;
       }
     })();
-    if (resolve(idleStopPath) === resolve(socketPath)) {
-      log(`idle-stop socket not opened: --socket-path ${socketPath} is its path, and ipc.sock keeps it`);
-    } else if (owner !== null) {
+    if (owner !== null) {
       log(`idle-stop socket not opened: ${owner}`);
     } else {
       idleStopServer = serveIdleStopRequests(idleStopPath, decideIdleStop, log, { readLimitMs: testing.idleStopReadLimitMs });

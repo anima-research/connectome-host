@@ -431,12 +431,36 @@ test.concurrent('a data directory others can write to opens no idle-stop socket'
   }
 }, 20_000);
 
-test.concurrent('a --socket-path naming the idle-stop path leaves it to ipc.sock, and opens no idle-stop socket', async () => {
-  const host = start((dir) => ({ FIXTURE_SOCKET_PATH: join(dir, 'idle-stop.sock') }));
+test.concurrent('a --socket-path naming the idle-stop path refuses the start, leaving the live idle-stop socket and its client', async () => {
+  const host = start();
+  const path = join(host.dir, 'idle-stop.sock');
+  let second: ReturnType<typeof spawn> | null = null;
+  let secondClosed: Promise<number | null> = Promise.resolve(null);
   try {
-    await host.until(() => host.log().includes('idle-stop socket not opened'), 'the refusal to open');
-    expect(host.log()).toContain(`--socket-path ${join(host.dir, 'idle-stop.sock')} is its path, and ipc.sock keeps it`);
+    await host.listening();
+    const ipc = await ipcClient(host);
+    await ipc.next((e) => e.phase === 'ready', 'ready');
+    const inode = lstatSync(path).ino;
+    const { CONNECTOME_IDLE_STOP: _inherited, ...base } = process.env;
+    second = spawn(process.execPath, [FIXTURE], {
+      cwd: host.dir, env: { ...base, CONNECTOME_IDLE_STOP: '1', DATA_DIR: host.dir, FIXTURE_SOCKET_PATH: path }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    second.stdout!.on('data', (c) => { output += c; });
+    second.stderr!.on('data', (c) => { output += c; });
+    secondClosed = new Promise((resolve) => second!.once('close', (code) => resolve(code)));
+    const code = await Promise.race([secondClosed, Bun.sleep(8_000).then(() => 'still running' as const)]);
+    expect(code).toBe(1);
+    expect(output).toContain(`--socket-path ${path} is idle-stop.sock's path`);
+    expect(lstatSync(path).ino).toBe(inode);
+    host.hold('queue');
+    expect((await ask(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'busy', reason: 'queue' });
+    expect(ipc.closed()).toBe(false);
+    expect(host.stopCalls()).toBe(0);
+    ipc.close();
   } finally {
+    second?.kill('SIGKILL');
+    await secondClosed;
     await host.finish();
   }
 }, 20_000);

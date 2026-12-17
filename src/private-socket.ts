@@ -1,13 +1,4 @@
-/**
- * The way the host's operator sockets beside ipc.sock come to listen at
- * their fixed paths: only their owner can connect, and nothing already at
- * the path is replaced. The socket is bound in a private directory beside
- * `socketPath`, made 0600 there, and hard-linked into place. A leftover
- * socket nothing listens on is unlinked; a live one, or anything that isn't
- * a socket, is left as it is, and the host runs without this socket and says
- * why in the log. Closing unlinks the path only while it is still the socket
- * this host made.
- */
+// https://github.com/anima-research/connectome-host/issues/827
 import { connect, type Server } from 'node:net';
 import { chmodSync, linkSync, lstatSync, mkdtempSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
