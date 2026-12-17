@@ -278,6 +278,7 @@ export function subagentModuleConfig(
     defaultMaxTokens: subagentConfig.defaultMaxTokens,
     ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
     ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
+    ...(subagentConfig.resumeAfterRestart ? { resumeAfterRestart: true } : {}),
     timeZone,
   };
 }

@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import { AgentFramework, workerSpec } from '@animalabs/agent-framework';
 import type { Module, ToolCall, AgentRecord } from '@animalabs/agent-framework';
 import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
+import { subagentModuleConfig } from '../src/framework-agent-config.js';
 import { SubagentModule } from '../src/modules/subagent-module.js';
+import { validateRecipe } from '../src/recipe.js';
 
 class HeldAdapter extends MockAdapter {
   private readonly gates = new Map<string, { released: Promise<void>; release: () => void }>();
@@ -1125,6 +1127,64 @@ describe('a sync run moved to the background', () => {
       expect(records.map((r) => r.relationships.resultTo)).toEqual([{ to: 'parent', as: 'message' }, { to: 'parent', as: 'message' }]);
       expect(h.parentMessages().filter((m) => m.content.some((b) => b.text?.includes("[Subagent 'moved-2' returned]")))).toHaveLength(1);
     } finally { await h.cleanup(); }
+  }, 30_000);
+});
+
+describe('modules.subagents.resumeAfterRestart', () => {
+  const reboot = async (h: Awaited<ReturnType<typeof harness>>, subagents: Record<string, unknown>) => {
+    await h.framework.stop();
+    const recipe = validateRecipe({ name: 'r', agent: { systemPrompt: 'parent prompt' }, modules: { subagents } });
+    const subagent = new SubagentModule({ ...subagentModuleConfig(recipe, 'parent', 'mock', 'UTC'), provider: 'mock', maxRetries: 0 });
+    (subagent as unknown as { resumeAfterRestartDelayMs: number }).resumeAfterRestartDelayMs = 0;
+    const next = await AgentFramework.create({
+      storePath: h.storePath,
+      membrane: new Membrane(new MockAdapter({ defaultResponse: 'resumed after the restart' }), { formatter: new NativeFormatter() }),
+      agents: [{ name: 'parent', model: 'mock', systemPrompt: 'parent prompt', maxTokens: 256 }],
+      modules: [subagent as unknown as Module],
+    });
+    subagent.setFramework(next);
+    next.start();
+    return next;
+  };
+  const runsOf = (fw: AgentFramework, name: string) => fw.listAgents({ includeEnded: true })
+    .filter((r) => (r.metadata as { subagent?: unknown } | undefined)?.subagent === name)
+    .sort((a, b) => b.incarnation - a.incarnation);
+  const noteFor = (fw: AgentFramework) => (fw.getAgent('parent')!.getContextManager().getAllMessages() as unknown as Array<{ content: Array<{ text?: string }> }>)
+    .some((m) => m.content.some((b) => b.text?.startsWith("[The host restarted and cut off 'slow-r'")));
+
+  test('resumes a run the restart cut off, and tells its launcher', async () => {
+    const h = await harness();
+    let next: AgentFramework | undefined;
+    try {
+      expect((await h.call('spawn', { name: 'slow-r', systemPrompt: 'p', task: 'take your time', model: 'held' })).success).toBe(true);
+      await h.until(() => h.recordOf('slow-r') !== undefined && !h.recordOf('slow-r')!.ended, 'the run is registered');
+      const before = h.recordOf('slow-r')!.incarnation;
+      next = await reboot(h, { resumeAfterRestart: true });
+      const fw = next;
+      await h.until(() => runsOf(fw, 'slow-r')[0]!.incarnation === before + 1, 'the run is resumed');
+      await h.until(() => noteFor(fw), 'its launcher is told');
+    } finally {
+      await next?.stop().catch(() => {});
+      await h.cleanup();
+    }
+  }, 30_000);
+
+  test('leaves the run for its launcher when off', async () => {
+    const h = await harness();
+    let next: AgentFramework | undefined;
+    try {
+      expect((await h.call('spawn', { name: 'slow-r', systemPrompt: 'p', task: 'take your time', model: 'held' })).success).toBe(true);
+      await h.until(() => h.recordOf('slow-r') !== undefined && !h.recordOf('slow-r')!.ended, 'the run is registered');
+      const before = h.recordOf('slow-r')!.incarnation;
+      next = await reboot(h, {});
+      await Bun.sleep(300);
+      expect(runsOf(next, 'slow-r')[0]!.incarnation).toBe(before);
+      expect(runsOf(next, 'slow-r')[0]!.ended?.reason).toBe('host-restart');
+      expect(noteFor(next)).toBe(false);
+    } finally {
+      await next?.stop().catch(() => {});
+      await h.cleanup();
+    }
   }, 30_000);
 });
 
