@@ -403,9 +403,9 @@ by default) for slow tools. For provider failures, see [`agent.retry`](#provider
 }
 ```
 
-- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401, and, while it fails and no `token` is set, on every request.
+- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401. While it fails and no `token` is set, an http(s) request that the server refuses with a 401 runs it up to three times, so one that hangs can hold a request up for as long as 45 s.
 - **How it runs.** Without a shell, in the host's working directory, with no input and the environment a stdio server would get (below). Give it secrets through `env`: other users of the machine can read arguments.
-- **What it prints.** The token, as one line of printable ASCII, within 15 s. Once it exits or runs out of time, whatever it started is ended too.
+- **What it prints.** The token, as one line of printable ASCII, within 15 s. Once it exits or runs out of time, whatever it started is ended too, except a process that made a process group of its own. A command still running when the host stops is ended with it, but not when a signal ends the host at once, as one can during its start.
 - **When it fails.** The log says why, without its output, and the connection goes on with `token`, or with no credential. On a ws(s) server, `credentialRequired: true` fails the connection instead, and `reconnect: true` tries again.
 
 Servers connect one after another at start, so a slow command delays the start.
