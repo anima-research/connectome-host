@@ -1,3 +1,4 @@
+import { JsStore } from '@animalabs/chronicle';
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,7 +31,7 @@ describe('old request logs at start', () => {
   test('over the limit, the oldest go until the rest fit, and one line says so', () => {
     deleteOldCallLogs(dir, KB(5.5));
     expect(left()).toEqual([3, 4, 5, 6, 7].map(log));
-    expect(said.mock.calls.map(([line]) => line)).toEqual([expect.stringContaining('deleted the 2 oldest request logs')]);
+    expect(said.mock.calls.map(([line]) => line)).toEqual([expect.stringContaining('deleted 2 old request logs (0.0 GB), 0.0 GB left')]);
   });
 
   test('under the limit, or with `all`, none go', () => {
@@ -49,6 +50,21 @@ describe('old request logs at start', () => {
   test('the newest four stay even when they are over the limit', () => {
     deleteOldCallLogs(dir, '0');
     expect(left()).toEqual([4, 5, 6, 7].map(log));
+  });
+
+  test('a restart loop pushes the log from before it out after three days, not before', () => {
+    const changed = (daysAgo: number): void => {
+      const at = Date.now() / 1000 - daysAgo * 24 * 60 * 60;
+      utimesSync(join(dir, log(3)), at, at);
+    };
+    writeFileSync(join(dir, log(3)), 'x'.repeat(3000));
+    changed(2.9);
+    deleteOldCallLogs(dir, KB(2));
+    expect(left()).toEqual([3, 4, 5, 6, 7].map(log));
+    changed(3.1);
+    deleteOldCallLogs(dir, KB(2));
+    expect(left()).toEqual([4, 5, 6, 7].map(log));
+    expect(said).toHaveBeenLastCalledWith(expect.stringContaining('deleted 1 old request log ('));
   });
 
   test('only llm-calls files go: not another file, a renamed or compressed log, a folder or a link', () => {
@@ -70,18 +86,40 @@ describe('old request logs at start', () => {
     expect(said).toHaveBeenCalledTimes(1);
   });
 
-  test('a host deletes them when it starts', async () => {
+  /** Runs a host in `dir` for one message. */
+  async function start(keepGb: string): Promise<{ code: number; errors: string }> {
     const recipe = JSON.parse(readFileSync('recipes/mock-test.json', 'utf-8')) as { modules?: object };
     writeFileSync(join(dir, 'recipe.json'), JSON.stringify({ ...recipe, modules: { ...recipe.modules, webui: false } }));
     const host = Bun.spawn(['bun', resolve('src/index.ts'), 'recipe.json'], {
       cwd: dir,
-      env: { ...process.env, DATA_DIR: dir, LLM_CALLS_KEEP_GB: '0' },
+      env: { ...process.env, DATA_DIR: dir, LLM_CALLS_KEEP_GB: keepGb },
       stdin: new TextEncoder().encode('hello\n'),
       stdout: 'ignore',
-      stderr: 'ignore',
+      stderr: 'pipe',
       timeout: 30_000,
     });
-    expect(await host.exited).toBe(0);
-    expect(left().filter((name) => name.startsWith('llm-calls.2026-01'))).toEqual([4, 5, 6, 7].map(log));
+    return { errors: await new Response(host.stderr).text(), code: await host.exited };
+  }
+  const old = (): string[] => left().filter((name) => name.startsWith('llm-calls.2026-01'));
+
+  test('a host deletes them when it starts', async () => {
+    const { code, errors } = await start('0');
+    expect(code, errors).toBe(0);
+    expect(old()).toEqual([4, 5, 6, 7].map(log));
   }, 60_000);
+
+  test('a start that finds its store in use by another process deletes none', async () => {
+    const first = await start('all');
+    expect(first.code, first.errors).toBe(0);
+    const [session] = readdirSync(join(dir, 'sessions'));
+    const store = JsStore.openOrCreate({ path: join(dir, 'sessions', session!) });
+    try {
+      const second = await start('0');
+      expect(second.code).not.toBe(0);
+      expect(second.errors).toMatch(/locked/i);
+    } finally {
+      store.close();
+    }
+    expect(old()).toHaveLength(7);
+  }, 90_000);
 });

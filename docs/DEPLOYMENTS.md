@@ -164,7 +164,8 @@ under the working directory):
   In readline mode they go to `data/readline-error.log` instead (below).
 - Raw model calls go to `data/llm-calls.<iso>.jsonl`, a new file at each start
   of the process. The file is for forensics, and it is large.
-  A start deletes the oldest of them past 2 GB (`LLM_CALLS_KEEP_GB`).
+  A start deletes the oldest of them past 2 GB (`LLM_CALLS_KEEP_GB`), but never
+  the newest four or one changed in the last three days.
 - `logs/failures.log` holds JSONL records of failures and ops alerts (below).
   Its path is relative to the process's **working directory**, not to
   `DATA_DIR`.

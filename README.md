@@ -821,7 +821,8 @@ depend on what the endpoint reports.
 
 Every provider's calls are logged to `$DATA_DIR/llm-calls.<iso>.jsonl`. At each
 start the host deletes the oldest of these files once they pass 2 GB together
-(`LLM_CALLS_KEEP_GB`).
+(`LLM_CALLS_KEEP_GB`), but never the newest four or one changed in the last
+three days.
 `agent.formatter: "anthropic-xml"` with `agent.prefillUserMessage` reproduces
 classic prefill-style prompting for agents migrated from prefill-era bots.
 
@@ -1229,7 +1230,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
 | `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |
 | `LLM_CALLS_FULL_PAYLOADS` | off | `1`/`true`: keep the full request on every llm-calls log entry (large; a line over 16 MiB drops it) |
-| `LLM_CALLS_KEEP_GB` | `2` | At start, delete the oldest `llm-calls` files until the rest fit in this many GB. The newest four always stay. `all` deletes none. To keep one file, move, rename or compress it |
+| `LLM_CALLS_KEEP_GB` | `2` | At start, delete the oldest `llm-calls` files until the rest fit in this many GB. The newest four, and any changed in the last three days, always stay. `all` deletes none. To keep one file for good, move, rename or compress it |
 | `THINKING_BINDING_PROBE` | on | `off`: skip the start-up check of what the account does with a signed thinking block whose earlier conversation changed (see `docs/DEPLOYMENTS.md`'s "Refusals and signed thinking"); agents on a model whose thinking binds then leave such thinking out, as on an account that refuses it |
 | `GATE_TELEMETRY` | off | `1`: send `x-gate-*` telemetry headers — only when `ANTHROPIC_BASE_URL` is also set |
 

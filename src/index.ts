@@ -1078,7 +1078,6 @@ async function main() {
     },
   });
 
-  deleteOldCallLogs(config.dataDir);
   // One JSONL call log per process lifetime.
   const llmLogPath = join(
     config.dataDir,
@@ -1347,6 +1346,9 @@ async function main() {
     route: `${provider} ${process.env.ANTHROPIC_BASE_URL ?? ''}`.trim(),
   });
   const framework = await createFramework(membrane, storePath, recipe, agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate, extensions);
+  // Once the store is open: its lock refuses a second host on this session,
+  // which must not delete the first one's logs.
+  deleteOldCallLogs(config.dataDir);
 
   const app: AppContext = {
     framework,
