@@ -20,6 +20,15 @@ function mintScript(dir: string): string {
   return script;
 }
 
+/** Waits until the process whose id `file` holds has ended. */
+async function processEnded(file: string): Promise<true> {
+  const pid = Number(readFileSync(file, 'utf8'));
+  while (true) {
+    try { process.kill(pid, 0); } catch { return true; }
+    await Bun.sleep(10);
+  }
+}
+
 describe('tokenCommandProvider', () => {
   test('a started host runs the command for every connection, with the entry\'s env and none of the host\'s secrets', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'token-command-'));
@@ -68,13 +77,7 @@ describe('tokenCommandProvider', () => {
     const dir = mkdtempSync(join(tmpdir(), 'token-command-'));
     const logged = spyOn(console, 'error').mockImplementation(() => {});
     const started = join(dir, 'pid');
-    const ended = async () => {
-      const pid = Number(readFileSync(started, 'utf8'));
-      while (true) {
-        try { process.kill(pid, 0); } catch { return true; }
-        await Bun.sleep(10);
-      }
-    };
+    const ended = () => processEnded(started);
     try {
       expect(await tokenCommandProvider(sh('read x; echo "token$x"'))()).toBe('token');
       expect(await tokenCommandProvider(sh(`sleep 60 & echo $! > "${started}"; echo token`))()).toBe('token');
@@ -87,6 +90,26 @@ describe('tokenCommandProvider', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a command still running when the host exits ends with it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'token-command-'));
+    const started = join(dir, 'pid');
+    writeFileSync(started, '');
+    const host = Bun.spawn([process.execPath, '-e', `
+      import { tokenCommandProvider } from ${JSON.stringify(join(import.meta.dir, '../src/token-command.ts'))};
+      process.once('SIGTERM', () => process.exit(0));
+      await tokenCommandProvider(${JSON.stringify(sh(`echo $$ > "${started}"; exec sleep 60`))})();
+    `], { stdin: 'ignore', stdout: 'ignore', stderr: 'inherit' });
+    try {
+      while (readFileSync(started, 'utf8') === '' && host.exitCode === null) await Bun.sleep(10);
+      host.kill('SIGTERM');
+      expect(await host.exited).toBe(0);
+      expect(await processEnded(started)).toBe(true);
+    } finally {
+      host.kill('SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test('a command that fails or prints no token rejects, and logs why without its output', async () => {
     const logged = spyOn(console, 'error').mockImplementation(() => {});
