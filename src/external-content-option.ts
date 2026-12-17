@@ -1,9 +1,10 @@
 /** The recipe's `externalContent` as agent-framework's FrameworkConfig.externalContent. */
+import type { FrameworkConfig } from '@animalabs/agent-framework';
 import type { RecipeExternalContent } from './recipe-schema.js';
 
 type Message = { authorId?: string; tags?: string[] };
 
-export function externalContentOption(recipe: { externalContent?: RecipeExternalContent }): { externalContent?: object } {
+export function externalContentOption(recipe: { externalContent?: RecipeExternalContent }): Pick<FrameworkConfig, 'externalContent'> {
   const e = recipe.externalContent;
   if (!e) return {};
   const { exemptTags, hostLinePattern, flood, ...rest } = e;

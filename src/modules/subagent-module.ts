@@ -11,7 +11,6 @@ import type {
   ContextManager,
 } from '@animalabs/agent-framework';
 import type { Agent, AgentFramework, AgentRecord } from '@animalabs/agent-framework';
-import type { ContextManager } from '@animalabs/context-manager';
 import { AgentStoppedError, KnowledgeStrategy, formatZonedDateTime, resolveTimeZone, storeOwnRow, storedInjectionMarkOf, taskForkSpec, workerSpec } from '@animalabs/agent-framework';
 import { compiledWithoutStoredInjections } from '../stored-injection.js';
 import { isToolResultContent, isToolUseContent } from '@animalabs/membrane';
@@ -2475,7 +2474,7 @@ export class SubagentModule implements Module {
    * budget and compression is due, that runs here, awaited, and it compiles again. Only this launch waits for it.
    */
   private async compileCompressing(
-    contextManager: ContextManager, agent: Agent, launch: ResumableLaunch, entry: { lastActivityAt: number }, throwIfFired: () => void,
+    contextManager: ContextManager, agent: Agent, launch: Pick<ResumableLaunch, 'strategy' | 'maxTokens'>, entry: { lastActivityAt: number }, throwIfFired: () => void,
   ): ReturnType<ContextManager['compile']> {
     for (let round = 1; ; round++) {
       try {
