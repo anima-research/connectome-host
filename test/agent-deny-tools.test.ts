@@ -1,7 +1,7 @@
 import { describe, test, expect, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { AgentFramework, workerSpec } from '@animalabs/agent-framework';
 import type { Module, ToolCall } from '@animalabs/agent-framework';
 import { Membrane, NativeFormatter } from '@animalabs/membrane';
@@ -115,6 +115,50 @@ describe('agent.denyTools', () => {
       expect(warned).toHaveBeenCalledTimes(4);
     } finally { warned.mockRestore(); await h.cleanup(); }
   }, 60_000);
+
+  describe('a started host', () => {
+    /** What a host prints whose recipe denies `denyTools`, with an extension that has the tool `probe--poke`. */
+    async function printed(denyTools: string[]): Promise<string> {
+      const dir = mkdtempSync(join(tmpdir(), 'agent-deny-tools-'));
+      writeFileSync(join(dir, 'probe.ts'), `
+        export function register(api) {
+          api.registerModule((context) => {
+            console.error('the factory got ' + JSON.stringify(context.denyTools));
+            return {
+              name: 'probe',
+              getTools: () => [{ name: 'poke', description: 'Poke.', inputSchema: { type: 'object', properties: {} } }],
+              start: async () => {}, stop: async () => {}, onProcess: async () => ({}),
+              handleToolCall: async () => ({ success: true }),
+            };
+          });
+        }
+      `);
+      const mock = JSON.parse(readFileSync(resolve(import.meta.dir, '../recipes/mock-test.json'), 'utf8'));
+      writeFileSync(join(dir, 'recipe.json'), JSON.stringify({
+        ...mock, agent: { ...mock.agent, denyTools }, modules: { ...mock.modules, webui: false },
+        extensions: { probe: { kind: 'module', path: join(dir, 'probe.ts') } },
+      }));
+      const started = Bun.spawn([process.execPath, '--no-env-file', resolve(import.meta.dir, '../src/index.ts'), join(dir, 'recipe.json')], {
+        cwd: dir, stdin: new TextEncoder().encode('hello\n'), stdout: 'pipe', stderr: 'pipe', timeout: 50_000,
+        env: { PATH: process.env.PATH, HOME: dir, XDG_CONFIG_HOME: dir, DATA_DIR: join(dir, 'data'), CONNECTOME_UPDATE_CHECK: '0' },
+      });
+      try {
+        const [out, err] = await Promise.all([new Response(started.stdout).text(), new Response(started.stderr).text()]);
+        expect(await started.exited, out + err).toBe(0);
+        return out + err;
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+
+    test('gives the list to a module factory', async () => {
+      expect(await printed(['probe--poke'])).toContain('the factory got ["probe--poke"]');
+    }, 60_000);
+
+    test('warns of a misspelled entry, and of no other', async () => {
+      const output = await printed(['probe--poke', 'probe--pok']);
+      expect(output).toContain('agent.denyTools names "probe--pok", but this host lists no tool of that name now (did you mean "probe--poke"?)');
+      expect(output).not.toContain('agent.denyTools names "probe--poke"');
+    }, 60_000);
+  });
 
   test('is refused at load when it could not deny what it says', () => {
     for (const name of ['observers--*', 'observers--grant,observers--revoke', ' observers--grant', '']) {
