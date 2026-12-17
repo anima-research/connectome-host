@@ -128,7 +128,7 @@ const ERROR_CLASSES = new Set([
  */
 export const HOST_LOG_TAGS = new Set([
   'agent-settings', 'anthropic-credentials', 'autobiographical', 'batch', 'budget-preflight',
-  'cache-keepalive', 'channel', 'cm-cache', 'coalescing', 'compression-quarantine', 'context-maintenance',
+  'cache-keepalive', 'channel', 'cm-cache', 'coalescing', 'compress-until-fits', 'compression-quarantine', 'context-maintenance',
   'credential', 'credential-monitor', 'deprecated', 'diagnostics', 'discord', 'discord-awareness', 'echo',
   'estimator-calibration', 'fit', 'fleet', 'framework', 'gate', 'gate-telemetry', 'heartbeat', 'host', 'host-command',
   'host-mode', 'host-notice', 'identity', 'image', 'inference-dropped', 'inference-failed',
@@ -139,7 +139,7 @@ export const HOST_LOG_TAGS = new Set([
   'membrane:openrouter', 'membrane:usage', 'merge-quarantine', 'merge-topology', 'message-store',
   'mint-preimage', 'model-facts', 'notices', 'notices:home', 'nudge', 'openai-codex', 'operator', 'operator-log', 'ops-alert', 'own-settings',
   'picker-config-drift', 'picker-dead-ids', 'picker-unrealizable', 'pins', 'prose', 'provider-admission',
-  'provider-cooldown', 'puppet', 'push-event-rejected', 'reasoning', 'reasoning-effort', 'refusal-retry',
+  'provider-cooldown', 'provider-wait', 'puppet', 'push-event-rejected', 'reasoning', 'reasoning-effort', 'refusal-retry',
   'refusal-rewind', 'rfc005', 'routespeech', 'routing', 'section', 'self-restart', 'self-wake', 'settings', 'shutdown',
   'sleep', 'spill', 'store-topology', 'subagent', 'subscription-gc', 'thinking', 'thinking-binding', 'tool', 'tool-boundary',
   'tool-result-guard', 'tool_result', 'tools', 'tts-relay', 'turn', 'unstick', 'update', 'voice', 'webui', 'webui-observers',
