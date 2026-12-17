@@ -44,6 +44,10 @@ const registered = async (seen: string[], answer: Answer, check?: Answer) => {
   return m;
 };
 const token = () => json({ token: 'aid1.t.x' });
+/** The service list as the module asks id.test for it. */
+const services = (m: IdentityModule) =>
+  (m as unknown as { homes: Map<string, { resolveServices(o?: { force?: boolean }): Promise<Record<string, string>> }> })
+    .homes.get('id.test')!.resolveServices({ force: true });
 /** A module not registered yet. */
 const enrolling = (answer: Answer, check?: Answer) => {
   const seen: string[] = [];
@@ -64,7 +68,7 @@ const onClock = async (body: (clock: { ms: number; hang: Answer }) => Promise<vo
       return signal.reason as Error;
     },
   };
-  const now = spyOn(Date, 'now').mockImplementation(() => 1_000_000 + clock.ms);
+  const now = spyOn(performance, 'now').mockImplementation(() => 1_000_000 + clock.ms);
   const timeout = spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
     const end = new AbortController();
     timers.push({ at: clock.ms + ms, end });
@@ -143,13 +147,19 @@ describe('identity homeUrls', () => {
   });
 
   test('the service list is asked at the near URL too', async () => {
-    const seen: string[] = [];
-    const m = new IdentityModule({ keyPath: keyPath(), home: 'id.test', homeUrls: { 'id.test': NEAR },
-      fetchImpl: homeFetch(seen, () => json({ services: { svc: 'https://svc.example' } })) });
-    const home = (m as unknown as { homes: Map<string, { resolveServices(o?: { force?: boolean }): Promise<Record<string, string>> }> }).homes.get('id.test')!;
-    expect(await home.resolveServices({ force: true })).toMatchObject({ svc: 'https://svc.example' });
+    const { seen, m } = enrolling(() => json({ services: { svc: 'https://svc.example' } }));
+    expect(await services(m)).toMatchObject({ svc: 'https://svc.example' });
     expect(seen).toEqual([CHECK, `${NEAR}/services`]);
   });
+
+  test('after a slow check, the near URL gets half of what is left of the 5 s, and https://<home> the rest', () => onClock(async (clock) => {
+    const asked: number[] = [];
+    const { m } = enrolling(
+      (u, init) => (u.origin === NEAR ? clock.hang(u, init) : (asked.push(clock.ms), json({ services: { svc: 'https://svc.example' } }))),
+      (u, init) => { clock.ms += 3_000; return isHome(u, init); });
+    expect(await services(m)).toMatchObject({ svc: 'https://svc.example' });
+    expect(asked).toEqual([4_000]);
+  }));
 });
 
 describe('identity homeUrls: registration', () => {
@@ -159,13 +169,20 @@ describe('identity homeUrls: registration', () => {
     expect(seen.filter((u) => u.endsWith('/enroll'))).toEqual([`${NEAR}/enroll`, 'https://id.test/enroll']);
   });
 
-  test('is sent once when the near URL took it and then failed: the outcome is unknown, as without a near URL', async () => {
-    for (const lost of [() => Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }), () => json({ error: 'gateway' }, 504)]) {
+  test('is sent once when the near URL took it and then failed: the outcome is unknown, as without a near URL, and the next call goes to https://<home>', async () => {
+    const failures = [
+      () => Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }),
+      () => Object.assign(new Error('The socket connection was closed unexpectedly.'), { code: 'ECONNRESET' }),
+      () => json({ error: 'gateway' }, 504),
+    ];
+    for (const lost of failures) {
       const { seen, m } = enrolling((u) => (u.origin === NEAR ? lost() : json({ error: 'invite exhausted' }, 403)));
       const result = await accept(m);
       expect(result.success).toBe(false);
       expect(String((result as { error?: unknown }).error)).toContain('whether it registered this host is unknown');
       expect(seen.filter((u) => u.endsWith('/enroll'))).toEqual([`${NEAR}/enroll`]);
+      expect(String(((await accept(m)) as { error?: unknown }).error)).toContain('403: invite exhausted');
+      expect(seen.filter((u) => u.endsWith('/enroll'))).toEqual([`${NEAR}/enroll`, 'https://id.test/enroll']);
     }
   });
 

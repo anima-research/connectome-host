@@ -1072,7 +1072,7 @@ class Home {
   /** The near base, once it has answered as this home at /.well-known/mcpl-identity. */
   private nearBase(): Promise<string | undefined> {
     const near = this.homeUrl?.replace(/\/+$/, '');
-    if (!near || near === `https://${this.home}` || Date.now() < this.nearDownUntil) return Promise.resolve(undefined);
+    if (!near || near === `https://${this.home}` || performance.now() < this.nearDownUntil) return Promise.resolve(undefined);
     this.nearChecked ??= (async () => {
       try {
         const res = await (this.fetchImpl ?? fetch)(`${near}/.well-known/mcpl-identity`, {
@@ -1091,15 +1091,16 @@ class Home {
 
   private nearDown(what: string, err: unknown): void {
     this.nearChecked = null;
-    this.nearDownUntil = Date.now() + NEAR_RETRY_MS;
+    this.nearDownUntil = performance.now() + NEAR_RETRY_MS;
     console.error(`[identity] ${what} (${errorText(err)}); using https://${this.home} for ${NEAR_RETRY_MS / 1000} s`);
   }
 
   /** One request within `timeoutMs` in all, the near base's check included:
    *  at the near base first, then at https://<home>. A registration uses up
    *  its invite, so it retries ('unconnected') only when no connection was
-   *  made; any later failure is an unknown outcome. The near base is held to
-   *  its own URL: a redirect could take a proof or an invite anywhere. */
+   *  made; any later failure is an unknown outcome, and the agent's next call
+   *  goes to https://<home>. The near base is held to its own URL: a redirect
+   *  could take a proof or an invite anywhere. */
   private async homeFetch<T>(
     path: string,
     init: RequestInit,
@@ -1109,19 +1110,20 @@ class Home {
   ): Promise<T> {
     const f = this.fetchImpl ?? fetch;
     const whole = AbortSignal.timeout(timeoutMs);
+    const end = performance.now() + timeoutMs;
     const near = await this.nearBase();
     if (near) {
       try {
-        const signal = retry === 'any' ? AbortSignal.any([whole, AbortSignal.timeout(timeoutMs / 2)]) : whole;
+        const half = Math.max(1, Math.round((end - performance.now()) / 2));
+        const signal = retry === 'any' ? AbortSignal.any([whole, AbortSignal.timeout(half)]) : whole;
         const res = await f(`${near}${path}`, { ...init, redirect: 'error', signal });
-        if (retry === 'any' && GATEWAY_STATUSES.has(res.status)) {
-          void res.body?.cancel().catch(() => {});
-          throw new Error(`status ${res.status}`);
-        }
-        return await read(res);
+        const down = GATEWAY_STATUSES.has(res.status);
+        if (down) this.nearDown(`${near}${path} failed`, `status ${res.status}`);
+        if (!down || retry === 'unconnected') return await read(res);
+        void res.body?.cancel().catch(() => {});
       } catch (err) {
-        if (retry === 'unconnected' && !neverConnected(err)) throw err;
         this.nearDown(`${near}${path} failed`, err);
+        if (retry === 'unconnected' && !neverConnected(err)) throw err;
       }
     }
     return read(await f(`https://${this.home}${path}`, { ...init, signal: whole }));
