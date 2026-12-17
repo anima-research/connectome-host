@@ -1,6 +1,6 @@
 import { describe, test, expect, afterAll } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -192,6 +192,20 @@ describe('the host builds its mock from agent.mock', () => {
     'a servers file holding null': {
       prepare: (dir) => writeFileSync(join(dir, 'mcpl-servers.json'), 'null'),
       words: (dir) => `the servers file ${join(dir, 'mcpl-servers.json')} holds null, not an object with mcplServers: fix it, or move it aside to start with the recipe's servers alone`,
+    },
+    // A file of whitespace alone is "empty" to both files, by one rule (R2 N1).
+    'a servers file of whitespace alone': {
+      prepare: (dir) => writeFileSync(join(dir, 'mcpl-servers.json'), ' \n\t\n'),
+      words: (dir) => `the servers file ${join(dir, 'mcpl-servers.json')} is empty: write its servers as {"mcplServers": {…}}, or remove it to start with the recipe's servers alone`,
+    },
+    // A link whose target is gone once read as "no file", and the start went on without the file (R2-3).
+    'an agent overlay that is a link to nothing': {
+      prepare: (dir, overlayPath) => symlinkSync(join(dir, 'gone', 'overlay.json'), overlayPath),
+      words: (dir, overlayPath) => `the agent overlay ${overlayPath} can't be read (a link to ${join(dir, 'gone', 'overlay.json')}, which doesn't exist): fix that, then start again`,
+    },
+    'a servers file that is a link to nothing': {
+      prepare: (dir) => symlinkSync(join(dir, 'gone', 'servers.json'), join(dir, 'mcpl-servers.json')),
+      words: (dir) => `the servers file ${join(dir, 'mcpl-servers.json')} can't be read (a link to ${join(dir, 'gone', 'servers.json')}, which doesn't exist): fix that, then start again`,
     },
   };
   for (const [shape, { prepare, words }] of Object.entries(UNREADABLE)) {

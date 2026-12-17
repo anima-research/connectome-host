@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -134,3 +134,45 @@ for (const [label, stop, shutdown, boot = false] of [
     }
   }, 30_000);
 }
+
+test("R2-1 (#784): a switch that meets an unreadable overlay is refused by its sentence while the current session still runs; once the file is fixed the switch goes through", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'switch-overlay-'));
+  const recipe = join(dir, 'recipe.json');
+  const overlay = join(dir, 'mcpl-servers.agent.json');
+  const socketPath = join(dir, 'ipc.sock');
+  writeFileSync(recipe, JSON.stringify({
+    name: 'Switch on a torn overlay',
+    agent: { name: 'agent', provider: 'mock', systemPrompt: 'This test does not infer.' },
+    modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false },
+  }));
+  const host = Bun.spawn([process.execPath, INDEX, recipe, '--headless'], {
+    cwd: dir, env: { ...process.env, DATA_DIR: dir, MCPL_AGENT_OVERLAY_FILE: overlay }, stdout: 'ignore', stderr: 'pipe',
+  });
+  const stderr = host.stderr.text();
+  try {
+    // Once the host is up (its socket listens after the start read the files), the overlay a hand edit cut short.
+    for (const deadline = performance.now() + 15_000; !existsSync(socketPath);) {
+      if (performance.now() > deadline || host.exitCode !== null) throw new Error(`host not up: ${await stderr}`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    writeFileSync(overlay, '{"mcplServers":');
+    const refused = await sessionCommand(socketPath, '/session new second');
+    expect(refused.done.error).toBeUndefined();
+    expect(refused.output.join('\n')).toBe(`No session made: the agent overlay ${overlay} isn't valid JSON: fix it: moving it aside would load every server the agent unloaded and drop its deployments`);
+    // Nothing stopped, nothing was made: the first session is still the active one and still answers.
+    const listed = await sessionCommand(socketPath, '/session list');
+    expect(listed.done.error).toBeUndefined();
+    expect(listed.output.join('\n')).toMatch(/Session 1 .*\*/);
+    expect(listed.output.join('\n')).not.toContain('second');
+    rmSync(overlay);
+    const switched = await sessionCommand(socketPath, '/session new second');
+    expect(switched.done.error).toBeUndefined();
+    expect(switched.output.join('\n')).toContain('Session switched.');
+    expect(host.exitCode).toBeNull();
+  } finally {
+    if (host.exitCode === null && host.signalCode === null) host.kill('SIGKILL');
+    await host.exited;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  expect(await stderr).not.toMatch(/^\s+at /m);
+}, 30_000);

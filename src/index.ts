@@ -195,6 +195,7 @@ interface AppContext {
   onFrameworkReplaced?: () => void;
 
   switchSession(id: string): Promise<boolean>;
+  switchCheck(): void;
 }
 
 async function resolveRecipe(): Promise<OperatorRecipe> {
@@ -930,9 +931,11 @@ async function runPiped(app: AppContext) {
       try {
         end = await processLine(line);
       } catch (err) {
-        // A switch that fails after the command answered (a file the new framework can't read) is said by its
-        // sentence, and the prompt comes back; thrown here it would end the host with a trace (#784 R1-3).
-        console.error(err instanceof Error ? err.message : String(err));
+        // A line whose work fails after the command answered (a session switch the new framework's files refuse,
+        // say) is said on the screen, as the asyncWork branch says its failures, and the prompt comes back; thrown
+        // here it would end the host with a trace (#784 R1-3), and console.error goes to readline-error.log, not
+        // the screen (R2-1).
+        say(`${line.trim().split(/\s/)[0]} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (end) { rl.close(); return; }
       promptOrEnd();
@@ -1005,15 +1008,11 @@ async function main() {
   const own = startOwnSettings(operator, config.dataDir);
   for (const line of own.log) console.log(line);
   const recipe = own.check.recipe;
-  // An access whose home this host has none of is refused here, as soon as
-  // the recipe is known: before the model-facts read, the session migration,
-  // extensions and the binding probe. A supervised restart then costs nothing
-  // but this line. A home spelt wrong (a URL, whitespace) leaves this check out, so that
-  // the module's own refusal of the home speaks, not a right access blamed for it.
   // The two hand-edited files are read before anything else reads them, a session is chosen, a probe is paid for
-  // or a framework is built: one that can't be read is refused here, with nothing sent and nothing written
-  // (#784 R1-1). The access check below reads the servers file too; createFramework reads both again for the
-  // servers, and refuses the same way at a switch.
+  // or a framework is built: one that can't be read is refused here, with nothing sent to a provider and no
+  // session made (.recipe.json is already saved by resolveRecipe, as it is for the refusals below) (#784 R1-1).
+  // The access check below reads the servers file too; a session switch reads both again before it stops
+  // anything, and refuses the same way.
   try {
     operatorServersOrRefuse(recipe);
     readAgentOverlayFile(DEFAULT_AGENT_OVERLAY_PATH);
@@ -1021,6 +1020,11 @@ async function main() {
     if (err instanceof McplFileUnreadableError) throw new StartRefusal(`[mcpl] ${err.message}`);
     throw err;
   }
+  // An access whose home this host has none of is refused here, as soon as
+  // the recipe is known: before the model-facts read, the session migration,
+  // extensions and the binding probe. A supervised restart then costs nothing
+  // but this line. A home spelt wrong (a URL, whitespace) leaves this check out, so that
+  // the module's own refusal of the home speaks, not a right access blamed for it.
 
   const identityHomes = identityHomesForStartCheck(recipe.modules?.identity, process.env.IDENTITY_HOME);
   if (identityHomes !== undefined) {
@@ -1393,9 +1397,17 @@ async function main() {
     credentials,
     subscriptionUnmetered: !!codexGate,
 
+    // The two hand-edited files the switched-to framework reads: one that can't be read refuses the switch by its
+    // sentence while this session still runs — before /session new makes a session, and before a switch stops
+    // anything; stopped first, the operator was left with no session and a prompt that looked healthy (#784 R2-1).
+    switchCheck() {
+      operatorServersOrRefuse(recipe);
+      readAgentOverlayFile(DEFAULT_AGENT_OVERLAY_PATH);
+    },
     async switchSession(id: string) {
       const newStorePath = sessionManager.getStorePath(id);
       return switchSessionSteps(this, {
+        check: () => this.switchCheck(),
         stopOld: async () => {
           handleExport(this);
           await stopForSessionSwitch(this.framework, id);

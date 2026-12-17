@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, lstatSync, readlinkSync } from 'node:fs';
 import { serviceNameFault } from './modules/identity-module.js';
 import { resolve, dirname } from 'node:path';
 import { agentOverlayPath } from './update/agent-overlay-path.js';
@@ -34,11 +34,13 @@ function parseServersFile(path: string): unknown {
 export function serversFileRefusal(path: string, error: unknown): ServersFileUnreadableError | null {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (code === 'EISDIR') return new ServersFileUnreadableError(path, 'directory', error instanceof Error ? error.message : String(error), error);
-  if (typeof code === 'string' && code !== 'ENOENT') return new ServersFileUnreadableError(path, 'unreadable', error instanceof Error ? error.message : String(error), error);
-  if (error instanceof SyntaxError) {
-    const size = statSync(path, { throwIfNoEntry: false })?.size ?? 1;
-    return new ServersFileUnreadableError(path, size === 0 ? 'empty' : 'not-json');
+  if (code === 'ENOENT') {
+    // Only a link whose target is gone reads this far: a path with nothing at it is "no file" to the readers.
+    const dangling = danglingLinkDetail(path);
+    return dangling ? new ServersFileUnreadableError(path, 'unreadable', dangling, error) : null;
   }
+  if (typeof code === 'string') return new ServersFileUnreadableError(path, 'unreadable', error instanceof Error ? error.message : String(error), error);
+  if (error instanceof SyntaxError) return new ServersFileUnreadableError(path, isBlank(path) ? 'empty' : 'not-json');
   if (error instanceof TypeError && error.message.endsWith('holds null, not an object with mcplServers')) return new ServersFileUnreadableError(path, 'null-root');
   return null;
 }
@@ -53,11 +55,34 @@ function readMcplFile(path: string, make: (problem: McplFileProblem, detail?: st
   try {
     raw = readFileSync(path, 'utf-8');
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw make((error as NodeJS.ErrnoException | null)?.code === 'EISDIR' ? 'directory' : 'unreadable', detail, error);
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const detail = (code === 'ENOENT' ? danglingLinkDetail(path) : undefined) ?? (error instanceof Error ? error.message : String(error));
+    throw make(code === 'EISDIR' ? 'directory' : 'unreadable', detail, error);
   }
   if (raw.trim() === '') throw make('empty');
   return raw;
+}
+
+/** Whether something stands at `path`: a file, a directory, or a link, even one whose target is gone. existsSync
+ *  follows links, so a dangling link read as "no file" and the start went on without the file (#784 R2-3). */
+function present(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** For a link whose target is gone, what to say in place of the read's ENOENT; undefined for anything else. */
+function danglingLinkDetail(path: string): string | undefined {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return undefined;
+    return `a link to ${readlinkSync(path)}, which doesn't exist`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the file's text is empty once trimmed: the one rule for "empty" in both files (#784 N1), so a file of
+ *  whitespace or a BOM alone is "empty" to the servers file as it is to the overlay. */
+function isBlank(path: string): boolean {
+  try { return readFileSync(path, 'utf-8').trim() === ''; } catch { return false; }
 }
 
 /**
@@ -102,7 +127,7 @@ export interface McplServersFile {
 export type LoadedServerConfig = ServerFileEntry & { id: string };
 
 export function loadMcplServers(configPath: string): LoadedServerConfig[] {
-  if (!existsSync(configPath)) return [];
+  if (!present(configPath)) return [];
 
   const parsed = parseServersFile(configPath) as McplServersFile;
   if (!parsed.mcplServers || typeof parsed.mcplServers !== 'object') return [];
@@ -305,7 +330,7 @@ export function readAgentOverlayFile(overlayPath: string): {
   otherKeys: string[];
   notes: string[];
 } {
-  if (!existsSync(overlayPath)) return { servers: {}, otherKeys: [], notes: [] };
+  if (!present(overlayPath)) return { servers: {}, otherKeys: [], notes: [] };
   const raw = readMcplFile(overlayPath, (problem, detail, underlying) => new OverlayUnreadableError(overlayPath, problem, detail, underlying));
   let parsed: unknown;
   try {

@@ -861,9 +861,18 @@ export class McplAdminModule implements Module {
   private unusableOverlay(error: unknown, so?: string, again?: string): string {
     // A file whose content is wrong (not JSON, null, empty) is the agent's to fix; one that can't be read at all
     // (a directory, no permission) is said with the read's own error, and is the operator's.
+    // An empty file has nothing in it to fix: what it recorded is lost, and the operator's copy, or starting
+    // without it, is the way on, as the start's own sentence says (#784 R2-2).
+    if (error instanceof OverlayUnreadableError && error.problem === 'empty') {
+      return `${reasonText(error)}, so what it recorded is lost${so ? ` and ${so}` : ''}. The next host start will stop ` +
+        'on the file until it\'s restored. Ask your operator to restore it from a copy; removing it starts the host ' +
+        'without your deployments and unloads.';
+    }
     const content = error instanceof OverlayUnreadableError && error.problem !== 'directory' && error.problem !== 'unreadable';
     const raw = error instanceof OverlayUnreadableError ? (error.underlying ?? error) : error;
-    return `${content ? reasonText(error) : `your overlay file, ${this.overlayPath}, couldn't be read (${reasonText(raw)})`}` +
+    // The error's own phrase carries what the read found (a link to nothing, say); the read's raw error is kept
+    // for readRepair, which reads its code.
+    return `${error instanceof OverlayUnreadableError ? reasonText(error) : `your overlay file, ${this.overlayPath}, couldn't be read (${reasonText(raw)})`}` +
       `${so ? `, so ${so}` : ''}. The next host start will stop on the file ` +
       `${content ? 'until it\'s fixed' : 'while it can\'t be read'}. ` +
       (content ? overlayRepair(again) : readRepair(raw, again));
