@@ -26,7 +26,7 @@ import {
   setCallLogPath,
   summarizeProviderCalls,
   tailLines,
-  type BugReportFacts,,
+  type BugReportFacts,
   GIT_REPOSITORY_LOCAL_VARIABLES,
 } from '../src/bug-report.js';
 import { sessionMarker } from '../src/session-marker.js';
