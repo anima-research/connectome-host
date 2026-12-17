@@ -1136,38 +1136,48 @@ describe('modules.subagents.resumeAfterRestart', () => {
   const runOf = (fw: AgentFramework) => fw.listAgents({ includeEnded: true })
     .filter((r) => (r.metadata as { subagent?: unknown } | undefined)?.subagent === 'slow-r')
     .sort((a, b) => b.incarnation - a.incarnation)[0]!;
-  /** A host with a run under way ends, by a normal stop or a crash, and the next one starts on what is left. */
-  const restart = async (how: 'stop' | 'crash', subagents: Record<string, unknown>, check: (next: AgentFramework, before: number, until: Awaited<ReturnType<typeof harness>>['until']) => Promise<void>) => {
+  /** Ends a host by a normal stop or a crash; the store the next one starts on. */
+  const end = async (how: 'stop' | 'crash', framework: AgentFramework, storePath: string) => {
+    if (how === 'stop') { await framework.stop(); return storePath; }
+    cpSync(storePath, `${storePath}-left`, { recursive: true });
+    return `${storePath}-left`;
+  };
+  /** A host with a run under way ends, and one more starts for each entry of `starts`; the check is on the last. */
+  const restart = async (how: 'stop' | 'crash', starts: Array<{ on: boolean; delayMs: number }>, check: (next: AgentFramework, before: number, until: Awaited<ReturnType<typeof harness>>['until']) => Promise<void>) => {
     const h = await harness();
-    let next: AgentFramework | undefined;
+    const hosts: AgentFramework[] = [];
     try {
       expect((await h.call('spawn', { name: 'slow-r', systemPrompt: 'p', task: 'take your time', model: 'held' })).success).toBe(true);
       await h.until(() => h.recordOf('slow-r') !== undefined && !h.recordOf('slow-r')!.ended, 'the run is registered');
       const before = h.recordOf('slow-r')!.incarnation;
-      const left = how === 'stop' ? h.storePath : `${h.storePath}-left`;
-      if (how === 'stop') await h.framework.stop();
-      else cpSync(h.storePath, left, { recursive: true });
-      const recipe = validateRecipe({ name: 'r', agent: { systemPrompt: 'parent prompt' }, modules: { subagents } });
-      const subagent = new SubagentModule({ ...subagentModuleConfig(recipe, 'parent', 'mock', 'UTC'), provider: 'mock', maxRetries: 0 });
-      (subagent as unknown as { resumeAfterRestartDelayMs: number }).resumeAfterRestartDelayMs = 0;
-      next = await AgentFramework.create({
-        storePath: left,
-        membrane: new Membrane(new MockAdapter({ defaultResponse: 'resumed after the restart' }), { formatter: new NativeFormatter() }),
-        agents: [{ name: 'parent', model: 'mock', systemPrompt: 'parent prompt', maxTokens: 256 }],
-        modules: [subagent as unknown as Module],
-        resumesInterrupted: subagent.resumesInterrupted,
-      });
-      subagent.setFramework(next);
-      next.start();
-      await check(next, before, h.until);
+      let at = await end(how, h.framework, h.storePath);
+      for (const [i, { on, delayMs }] of starts.entries()) {
+        const recipe = validateRecipe({ name: 'r', agent: { systemPrompt: 'parent prompt' }, modules: { subagents: on ? { resumeAfterRestart: true } : {} } });
+        const subagent = new SubagentModule({ ...subagentModuleConfig(recipe, 'parent', 'mock', 'UTC'), provider: 'mock', maxRetries: 0 });
+        (subagent as unknown as { resumeAfterRestartDelayMs: number }).resumeAfterRestartDelayMs = delayMs;
+        const next = await AgentFramework.create({
+          storePath: at,
+          membrane: new Membrane(new MockAdapter({ defaultResponse: 'resumed after the restart' }), { formatter: new NativeFormatter() }),
+          agents: [{ name: 'parent', model: 'mock', systemPrompt: 'parent prompt', maxTokens: 256 }],
+          modules: [subagent as unknown as Module],
+          resumesInterrupted: subagent.resumesInterrupted,
+        });
+        hosts.push(next);
+        subagent.setFramework(next);
+        next.start();
+        if (i === starts.length - 1) { await check(next, before, h.until); break; }
+        await Bun.sleep(200);
+        expect(runOf(next).incarnation).toBe(before);
+        at = await end(how, next, at);
+      }
     } finally {
-      await next?.stop().catch(() => {});
+      for (const host of hosts) await host.stop().catch(() => {});
       await h.cleanup();
     }
   };
 
   test.each(['stop', 'crash'] as const)('resumes a run a %s cut off, and tells its launcher once that it does', async (how) => {
-    await restart(how, { resumeAfterRestart: true }, async (next, before, until) => {
+    await restart(how, [{ on: true, delayMs: 0 }], async (next, before, until) => {
       await until(() => runOf(next).incarnation === before + 1 && runOf(next).ended !== undefined, 'the run is resumed and ends');
       await until(() => textsOf(next).some((text) => text.includes('resumed after the restart')), 'its result comes');
       const texts = textsOf(next);
@@ -1176,13 +1186,27 @@ describe('modules.subagents.resumeAfterRestart', () => {
   }, 30_000);
 
   test.each(['stop', 'crash'] as const)('leaves a run a %s cut off to its launcher when off, and tells it once that the run ended', async (how) => {
-    await restart(how, {}, async (next, before) => {
+    await restart(how, [{ on: false, delayMs: 0 }], async (next, before) => {
       await Bun.sleep(300);
       expect(runOf(next).incarnation).toBe(before);
       expect(runOf(next).ended?.reason).toBe('host-restart');
       const texts = textsOf(next);
       expect(texts.filter((text) => /ended without a result|\[Subagent 'slow-r' (failed|returned)/.test(text)), texts.join('\n---\n')).toHaveLength(1);
       expect(texts.some((text) => /The host resumes|resumed from the context/.test(text))).toBe(false);
+    });
+  }, 30_000);
+
+  test.each(['stop', 'crash'] as const)('a second %s before the resume is due does not lose it', async (how) => {
+    await restart(how, [{ on: true, delayMs: 3_600_000 }, { on: true, delayMs: 0 }], async (next, before, until) => {
+      await until(() => runOf(next).incarnation === before + 1 && runOf(next).ended !== undefined, 'the run is resumed and ends');
+      await until(() => textsOf(next).some((text) => text.includes('resumed after the restart')), 'its result comes');
+    });
+  }, 30_000);
+
+  test('turning it on resumes no run cut off before that', async () => {
+    await restart('crash', [{ on: false, delayMs: 0 }, { on: true, delayMs: 0 }], async (next, before) => {
+      await Bun.sleep(500);
+      expect(runOf(next).incarnation).toBe(before);
     });
   }, 30_000);
 });

@@ -1256,10 +1256,17 @@ export class SubagentModule implements Module {
   async start(ctx: ModuleContext): Promise<void> {
     this.ctx = ctx;
     this.restoreFromStore();
+    // Kept in the store until the runs cut off since then are resumed or reported, so another restart before that
+    // loses none. Dropped while the setting is off: turning it on resumes nothing from before.
+    const { resumeCutSince, ...rest } = ctx.getState<{ resumeCutSince?: number }>() ?? {};
+    const since = resumeCutSince ?? this.constructedAt;
+    if (this.config.resumeAfterRestart ? resumeCutSince === undefined : resumeCutSince !== undefined) {
+      ctx.setState(this.config.resumeAfterRestart ? { ...rest, resumeCutSince: since } : rest);
+    }
     if (this.config.resumeAfterRestart) {
       this.resumeTimer = setTimeout(() => {
         this.resumeTimer = null;
-        void this.resumeCutByRestart();
+        void this.resumeCutByRestart(since);
       }, this.resumeAfterRestartDelayMs);
       this.resumeTimer.unref?.();
     }
@@ -3233,15 +3240,16 @@ export class SubagentModule implements Module {
   }
 
   /**
-   * Resume each run this start marked 'host-restart', parents first. A run
+   * Resume each run a start since `since` marked 'host-restart', parents first. A run
    * at RESUME_AFTER_RESTART_MAX_INCARNATION (a launch is 1) is left for its
    * launcher, so one that keeps ending in restarts doesn't loop.
    */
-  private async resumeCutByRestart(): Promise<void> {
+  private async resumeCutByRestart(since: number): Promise<void> {
     const fw = this.framework;
     if (!fw || !this.ctx) return;
     const cut = fw.listAgents({ includeEnded: true }).filter((record) =>
-      record.ended?.reason === 'host-restart' && record.ended.at >= this.constructedAt && resumesAfterRestart(record),
+      record.ended?.reason === 'host-restart' && record.ended.at >= since && resumesAfterRestart(record)
+      && fw.getAgentRecord(record.name)?.incarnation === record.incarnation,
     ).sort((a, b) => ((a.metadata as { depth?: number }).depth ?? 0) - ((b.metadata as { depth?: number }).depth ?? 0));
     const resumed = new Map<string, string[]>();
     for (const record of cut) {
@@ -3277,6 +3285,7 @@ export class SubagentModule implements Module {
         console.error(`[subagent] couldn't tell ${launcher} about the runs resumed after the restart: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    this.ctx?.setState({ ...(this.ctx.getState<Record<string, unknown>>() ?? {}), resumeCutSince: Date.now() });
   }
 
   private async handleResume(input: { name: string }, caller?: string): Promise<ToolResult> {
