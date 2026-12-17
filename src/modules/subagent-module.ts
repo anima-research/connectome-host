@@ -261,6 +261,7 @@ interface LiveSubagentState {
   displayName: string;
   systemPrompt: string;
   contextManager: ContextManager;
+  budget?: ReturnType<typeof launchBudget>;
   currentStream: string;
   pendingToolCalls: Array<{ name: string; input?: unknown }>;
   activeCallIds: Set<string>;
@@ -467,6 +468,12 @@ interface ResumableLaunch {
   strategy: SubagentLaunch['strategy'];
 }
 
+/** The budget a subagent's context is compiled at, where its launch set one. Absent: context-manager's default. */
+function launchBudget(launch: Pick<ResumableLaunch, 'strategy' | 'maxTokens'>): { maxTokens: number; reserveForResponse: number } | undefined {
+  const maxTokens = launch.strategy.contextBudgetTokens;
+  return maxTokens === undefined ? undefined : { maxTokens, reserveForResponse: launch.maxTokens };
+}
+
 export interface SubagentLaunch {
   kind: 'fork' | 'spawn';
   name: string;
@@ -485,7 +492,7 @@ export interface SubagentLaunch {
     recentWindowTokens: number;
     maxMessageTokens: number;
     compressionModel: string;
-    /** Set for a fork given more than the default (forkContext). Absent: agent-framework's default. */
+    /** Set for a subagent given more than the default (launchContext). Absent: agent-framework's default. */
     contextBudgetTokens?: number;
   };
   proseRouting?: LaunchProseRouting;
@@ -2021,14 +2028,15 @@ export class SubagentModule implements Module {
   private registerLive(
     displayName: string,
     frameworkAgentName: string,
-    systemPrompt: string,
+    launch: Pick<ResumableLaunch, 'systemPrompt' | 'strategy' | 'maxTokens'>,
     contextManager: ContextManager,
   ): void {
     this.liveSubagents.set(displayName, {
       frameworkAgentName,
       displayName,
-      systemPrompt,
+      systemPrompt: launch.systemPrompt,
       contextManager,
+      budget: launchBudget(launch),
       currentStream: '',
       pendingToolCalls: [],
       activeCallIds: new Set(),
@@ -2107,7 +2115,7 @@ export class SubagentModule implements Module {
     try {
       // A dry compile: unlike a real one, it commits none of the stream's fold
       // state and queues no compression.
-      const compiled = await live.contextManager.compile(undefined, undefined, { dryRun: true });
+      const compiled = await live.contextManager.compile(live.budget, undefined, { dryRun: true });
       const said = compiledWithoutStoredInjections(compiled);
       let lastMessageSnippet = '';
       if (said.length > 0) {
@@ -2221,18 +2229,23 @@ export class SubagentModule implements Module {
   }
 
   /**
-   * A fork's context budget and recent window where its parent has more than the default room for messages:
-   * the parent's room, as far as the launch cap and the fork's model's window allow.
+   * A subagent's context budget where its parent has more than the default room for messages: the parent's room,
+   * as far as the subagent's model's window allows. The launch cap, which is for a first prompt, bounds a fork, whose
+   * first prompt holds its parent's context, and stands in for a spawn's window where that isn't known: the table is for
+   * Anthropic's own API, and another provider can give the same model a smaller one. A fork's recent window grows with
+   * its room, to hold its copy. A spawn's doesn't: what it adds is for messages past the window that no summary covers
+   * yet.
    */
-  private forkContext(parent: Agent, model: string, systemPrompt: string, maxTokens: number): { contextBudgetTokens?: number; recentWindowTokens?: number } {
+  private launchContext(kind: 'fork' | 'spawn', parent: Agent, model: string, systemPrompt: string, maxTokens: number): { contextBudgetTokens?: number; recentWindowTokens?: number } {
     const parentRoom = parent.getRuntimeSettings().effectiveContextBudgetTokens - Math.max(4_000, parent.maxTokens);
-    const window = getDefaultModelLimits(model)?.maxContextTokens ?? Infinity;
+    const window = getDefaultModelLimits(model)?.maxContextTokens;
+    const cap = kind === 'spawn' && window !== undefined && this.config.provider === 'anthropic' ? Infinity : this.maxPromptTokens;
     const beside = this.estimatePromptTokens(systemPrompt, [], this.requestTools(parent));
-    const room = Math.min(parentRoom, Math.min(this.maxPromptTokens, window - maxTokens) - beside);
+    const room = Math.min(parentRoom, Math.min(cap, (window ?? Infinity) - maxTokens) - beside);
     if (room <= DEFAULT_MESSAGE_ROOM) return {};
     return {
       contextBudgetTokens: room + maxTokens,
-      recentWindowTokens: SUBAGENT_STRATEGY.recentWindowTokens + room - DEFAULT_MESSAGE_ROOM,
+      ...(kind === 'fork' ? { recentWindowTokens: SUBAGENT_STRATEGY.recentWindowTokens + room - DEFAULT_MESSAGE_ROOM } : {}),
     };
   }
 
@@ -2306,7 +2319,7 @@ export class SubagentModule implements Module {
       strategy: {
         ...SUBAGENT_STRATEGY,
         compressionModel: model,
-        ...(kind === 'fork' && parentAgent ? this.forkContext(parentAgent, model, given, maxTokens) : {}),
+        ...(parentAgent ? this.launchContext(kind, parentAgent, model, given, maxTokens) : {}),
       },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
       tools: {
@@ -3238,7 +3251,7 @@ export class SubagentModule implements Module {
       const { agent, contextManager, cleanup } = created;
       run.agentName = record.name;
       this.agentDepths.set(record.name, (record.metadata as { depth?: number }).depth ?? 1);
-      this.registerLive(name, record.name, launch.systemPrompt, contextManager);
+      this.registerLive(name, record.name, launch, contextManager);
       this.runOfAttempt.set(record.name, name);
       try {
         run.started = true;
@@ -3380,7 +3393,7 @@ export class SubagentModule implements Module {
 
         this.agentDepths.set(agentName, childDepth);
 
-        this.registerLive(input.name, agentName, launch.systemPrompt, contextManager);
+        this.registerLive(input.name, agentName, launch, contextManager);
 
         try {
           // The orientation, then the task, each its own message: the cap
@@ -3585,7 +3598,7 @@ export class SubagentModule implements Module {
 
         this.agentDepths.set(agentName, childDepth);
 
-        this.registerLive(input.name, agentName, launch.systemPrompt, contextManager);
+        this.registerLive(input.name, agentName, launch, contextManager);
 
         try {
           const orient = (inherited: SubagentStart['inherited']): string =>
@@ -3690,9 +3703,8 @@ export class SubagentModule implements Module {
 
           // A real compile, as a spawn's is, so an over-budget first context is
           // refused here, before the run starts.
-          const forkBudget = launch.strategy.contextBudgetTokens;
           const { messages, renderStats } = await Promise.race([
-            contextManager.compile(forkBudget !== undefined ? { maxTokens: forkBudget, reserveForResponse: agent.maxTokens } : undefined),
+            contextManager.compile(launchBudget(launch)),
             cancel.promise,
           ]);
           cancel.throwIfFired();

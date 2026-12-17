@@ -32,10 +32,11 @@ const resident = () => ({
 });
 const knowledge = (recentWindowTokens: number) => new KnowledgeStrategy({ headWindowTokens: 1_000, recentWindowTokens, compressionModel: 'mock' });
 
-/** Forks `parent`, and gives the error if it was refused, the rows its request holds word for word, and its context budget and recent window. */
+/** Forks `parent`, and gives the error if it was refused, the rows its request holds word for word, its context budget and recent window, and what a peek at it reads while it runs. */
 async function fork(parent: Parent) {
   const dir = mkdtempSync(join(tmpdir(), 'sub-fork-budget-'));
   const adapter = new MockAdapter({ defaultResponse: 'all done' });
+  const model = parent.fork?.model ?? 'mock-child';
   const subagent = new SubagentModule({ provider: 'mock', parentAgentName: 'parent', defaultModel: 'mock', maxRetries: 0 });
   const framework = await AgentFramework.create({
     storePath: join(dir, 'store'),
@@ -56,6 +57,12 @@ async function fork(parent: Parent) {
     recentWindow = (config.strategy as unknown as { config: { recentWindowTokens: number } }).config.recentWindowTokens;
     return create(config, spec);
   };
+  let peek = 'none';
+  const stream = adapter.stream.bind(adapter);
+  adapter.stream = async (request, ...rest) => {
+    if (request.model === model) peek = (await subagent.peek('probe'))[0]!.contextError ?? 'read';
+    return stream(request, ...rest);
+  };
   try {
     const cm = framework.getAgent('parent')!.getContextManager();
     for (let i = 0; i < parent.rows; i++) {
@@ -71,12 +78,11 @@ async function fork(parent: Parent) {
       (parent.strategy as AutobiographicalStrategy).reportRealInputTokens(Math.round(renderStats!.total.tokens * parent.multiplier));
       expect((await live()).renderStats!.calibration!.multiplier).toBeCloseTo(parent.multiplier, 2);
     }
-    const model = parent.fork?.model ?? 'mock-child';
     const input = { name: 'probe', task: 'say done', model, sync: true, ...(parent.fork?.maxTokens ? { maxTokens: parent.fork.maxTokens } : {}) };
     const res = await subagent.handleToolCall({ id: 'toolu_probe', name: 'fork', input, callerAgentName: 'parent' } as unknown as ToolCall);
     const requests = adapter.getRequestLog().map((r) => r.request).filter((r) => r.model === model);
     const verbatim = Math.max(0, ...requests.map((r) => new Set(JSON.stringify(r.messages).match(/row \d+: lorem/g)).size));
-    return { error: res.error, verbatim, budget, recentWindow };
+    return { error: res.error, verbatim, budget, recentWindow, peek };
   } finally {
     await framework.stop().catch(() => {});
     rmSync(dir, { recursive: true, force: true });
@@ -86,9 +92,9 @@ async function fork(parent: Parent) {
 describe("a fork's room for its parent's context", () => {
   test('a parent holding more than the default budget, none of it summarized, forks with all of it', async () => {
     // A resident's recent window alone, and more than the fork's own recent window.
-    expect(await fork({ ...resident(), rows: 17, rowTokens: 7_000 })).toMatchObject({ error: undefined, verbatim: 17 });
+    expect(await fork({ ...resident(), rows: 17, rowTokens: 7_000 })).toMatchObject({ error: undefined, verbatim: 17, peek: 'read' });
     expect(await fork({ budget: 300_000, maxTokens: 256, strategy: knowledge(200_000), rows: 24, rowTokens: 7_400 }))
-      .toMatchObject({ error: undefined, verbatim: 24 });
+      .toMatchObject({ error: undefined, verbatim: 24, peek: 'read' });
   }, 60_000);
 
   test("a resident over the launch cap folds to what the fork can hold, inside the fork's own model's window", async () => {
