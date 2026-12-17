@@ -31,6 +31,7 @@ import { join, resolve, normalize, dirname, sep as pathSep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Recipe } from '../recipe.js';
+import type { WebRouteHandler } from '../extensions.js';
 import type { SessionManager } from '../session-manager.js';
 import type { BranchState, CommandResult } from '../commands.js';
 import type { CallLedger } from '../call-ledger.js';
@@ -155,6 +156,8 @@ export interface WebUiModuleConfig {
   quotaMeter?: QuotaMeter;
   credentials?: CredentialMonitor;
   subscriptionUnmetered?: boolean;
+  extensionRoutes?: ReadonlyMap<string, WebRouteHandler>;
+  extensionScripts?: readonly string[];
 }
 
 interface WsData {
@@ -554,6 +557,7 @@ export class WebUiModule implements Module {
     state.server = Bun.serve({
       port,
       hostname: host,
+      maxRequestBodySize: 2 ** 42,  // local patch: files dropped in the console; its route checks the disk's room
       fetch: (req, server) => this.handleHttp(req, server),
       websocket: {
         open: (ws) => this.onWsOpen(ws as ServerWebSocket<WsData>),
@@ -1007,6 +1011,8 @@ export class WebUiModule implements Module {
     }
     const url = new URL(req.url);
 
+    if (url.pathname.startsWith('/ext/')) return this.serveExtension(req, url, server);
+
     // Every route answers GET and HEAD only; anything else is a 405.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
@@ -1447,6 +1453,48 @@ export class WebUiModule implements Module {
     }
   }
 
+  /** `/ext/<path>`: an extension's web route, or `/ext/scripts/<n>.js`. Operator only. */
+  private async serveExtension(req: Request, url: URL, server: ReturnType<typeof Bun.serve>): Promise<Response> {
+    const session = sharedServer!.observerSessions.lookup(sessionTokenFromRequest(req));
+    if (!this.checkAuth(req) && !(session?.full ?? false)) return this.unauthorized();
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    // A browser sends Origin on every cross-origin write; requiring a matching
+    // one keeps another page from posting here with the operator's cookie.
+    if (!read && (!req.headers.get('origin') || !this.checkOrigin(req))) return new Response('Forbidden', { status: 403 });
+    if (!read) server.timeout(req, 0);  // local patch: Bun's 10 s idle limit would cut off an upload that pauses
+    const path = url.pathname.slice('/ext/'.length);
+    const script = /^scripts\/(\d+)\.js$/.exec(path);
+    if (script) {
+      const file = this.config.extensionScripts?.[Number(script[1])];
+      if (file === undefined) return new Response('Not Found', { status: 404 });
+      if (!read) return new Response('Method Not Allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+      try {
+        return new Response(await readFile(file), { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' } });
+      } catch (err) {
+        console.error(`[webui] extension script ${file} couldn't be read: ${err instanceof Error ? err.message : String(err)}`);
+        return new Response('Not Found', { status: 404 });
+      }
+    }
+    const handler = this.config.extensionRoutes?.get(path);
+    if (!handler) return Response.json({ error: `Unknown extension route: ${url.pathname}` }, { status: 404 });
+    try {
+      return await handler(req);
+    } catch (err) {
+      console.error(`[webui] extension route ${url.pathname} failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      return Response.json({ error: 'the extension route failed' }, { status: 500 });
+    }
+  }
+
+  /** index.html with a module script tag for each extension script, before `</body>`. */
+  private withExtensionScripts<T extends Buffer>(data: T): T | string {
+    const count = this.config.extensionScripts?.length ?? 0;
+    if (count === 0) return data;
+    const tags = Array.from({ length: count }, (_, i) => `<script type="module" src="/ext/scripts/${i}.js"></script>`).join('');
+    const html = data.toString('utf8');
+    const at = html.lastIndexOf('</body>');
+    return at < 0 ? html + tags : html.slice(0, at) + tags + html.slice(at);
+  }
+
   private async serveStatic(
     requestedPath: string,
     opts: { spaFallback?: boolean } = {},
@@ -1464,7 +1512,8 @@ export class WebUiModule implements Module {
         return this.serveStatic(join(requestedPath, 'index.html'), opts);
       }
       const data = await readFile(safePath);
-      return new Response(data, { headers: { 'content-type': mimeFor(safePath), 'cache-control': cacheControlFor(safePath) } });
+      const body = safePath === join(root, 'index.html') ? this.withExtensionScripts(data) : data;
+      return new Response(body, { headers: { 'content-type': mimeFor(safePath), 'cache-control': cacheControlFor(safePath) } });
     } catch {
       if (!spaFallback) {
         return new Response('Not Found', { status: 404 });
@@ -1472,7 +1521,7 @@ export class WebUiModule implements Module {
       try {
         const indexPath = join(sharedServer!.staticRoot, 'index.html');
         const data = await readFile(indexPath);
-        return new Response(data, { headers: { 'content-type': 'text/html', 'cache-control': cacheControlFor(indexPath) } });
+        return new Response(this.withExtensionScripts(data), { headers: { 'content-type': 'text/html', 'cache-control': cacheControlFor(indexPath) } });
       } catch {
         return new Response(
           `WebUI bundle not found at ${sharedServer!.staticRoot}. ${BUNDLE_REMEDY}`,
@@ -1854,7 +1903,8 @@ export class WebUiModule implements Module {
         sharedServer?.app.framework.pushEvent({
           type: 'external-message',
           source: 'tui',
-          content: parsed.content,
+          // with pasted or dropped images (local patch): {text, images}, which the TUI module makes image blocks
+          content: parsed.images?.length ? { text: parsed.content, images: parsed.images } : parsed.content,
           metadata: {},
           triggerInference: true,
         });
@@ -3315,6 +3365,19 @@ function capText(s: string, cap: number): { text: string; truncated?: boolean } 
   return sliced === s ? { text: s } : { text: sliced, truncated: true };
 }
 
+/**
+ * Local patch: a tell_operator call (any server's) is the agent's message to the operator, so the console shows its
+ * text as one, headed with the agent's name (CONNECTOME_AGENT_LABEL, else "assistant"), above the call's own line.
+ * Undefined for any other call, or one with no text.
+ */
+function toldOperator(name: string, input: unknown): string | undefined {
+  if (!/(^|--)tell_operator$/.test(name)) return undefined;
+  const text = (input as { text?: unknown } | null | undefined)?.text;
+  if (typeof text !== 'string' || !text.trim()) return undefined;
+  const who = process.env.CONNECTOME_AGENT_LABEL?.trim() || 'assistant';
+  return `**${who} → you**\n\n${text.trim().split('\n').map((line) => `> ${line}`).join('\n')}`;
+}
+
 export function toWireEntry(
   msg: MessageLike,
   index: number,
@@ -3361,6 +3424,12 @@ export function toWireEntry(
         break;
       case 'tool_use':
         if (typeof b.id === 'string' && typeof b.name === 'string') {
+          const told = toldOperator(b.name, b.input);
+          if (told) {
+            blocks.push({ kind: 'text', ...capText(told, TEXT_CAP) });
+            textParts.push(told);
+            conversational++;
+          }
           let inputJson: string;
           try {
             inputJson = JSON.stringify(b.input, null, 2) ?? 'null';
@@ -3663,14 +3732,14 @@ function aggregateFleetUsage(ss: SharedServerState): TokenUsage {
 
 /**
  * Vite names the files under `assets/` by their content, so they're
- * cached for good, while `index.html` is revalidated every time: with no
- * header a browser caches it heuristically.
+ * cached for good, while `index.html` is never stored: Chrome's session
+ * restore shows a `no-cache` page without revalidating it.
  */
 function cacheControlFor(path: string): string {
   if (/[\\/]assets[\\/][^\\/]+-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/.test(path)) {
     return 'public, max-age=31536000, immutable';
   }
-  return 'no-cache';
+  return 'no-store';
 }
 
 function mimeFor(path: string): string {

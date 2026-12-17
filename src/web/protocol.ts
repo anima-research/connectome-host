@@ -886,6 +886,21 @@ export interface ObserverAckMessage {
 export interface UserMessageMessage {
   type: 'user-message';
   content: string;
+  /** Images pasted or dropped into the message box (local patch, the console extension's paste.js): base64, at most
+   *  USER_IMAGE_MAX of them, each a PNG, JPEG, GIF or WebP of at most USER_IMAGE_MAX_B64 characters. */
+  images?: UserImage[];
+}
+
+export interface UserImage { mediaType: string; base64: string }
+export const USER_IMAGE_MAX = 8;
+export const USER_IMAGE_MAX_B64 = 7_000_000;
+const USER_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+function isUserImages(v: unknown): v is UserImage[] {
+  return Array.isArray(v) && v.length <= USER_IMAGE_MAX && v.every((im) => {
+    const i = im as Record<string, unknown> | null;
+    return !!i && typeof i.mediaType === 'string' && USER_IMAGE_TYPES.has(i.mediaType) && typeof i.base64 === 'string'
+      && i.base64.length > 0 && i.base64.length <= USER_IMAGE_MAX_B64 && /^[A-Za-z0-9+/]+={0,2}$/.test(i.base64);
+  });
 }
 
 /** Slash command. The server replies with a `command-result`
@@ -1362,7 +1377,7 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
     case 'request-mcpl':
       return isOptionalScope(v.scope);
     case 'user-message':
-      return typeof v.content === 'string';
+      return typeof v.content === 'string' && (v.images === undefined || isUserImages(v.images));
     case 'observer-hello': {
       const id = v.identity as Record<string, unknown> | undefined;
       return !!id && id.scheme === 'ed25519'

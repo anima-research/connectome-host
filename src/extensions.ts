@@ -62,7 +62,17 @@ export interface ModuleFactoryContext {
   model: string;
   /** The declaring extension entry's `config` blob, verbatim. */
   config: Record<string, unknown>;
+  /** The name the framework runs the recipe's agent under. */
+  agentName: string;
+  /** A new instance of the agent's context strategy for each call: a
+   *  strategy holds state and is never shared. */
+  strategyFactory: () => ContextStrategy;
+  /** The recipe's `agent.denyTools`. A module that sets `denyToolsAtDispatch`
+   *  on an agent it derives replaces the inherited list, so it should add these. */
+  denyTools: readonly string[];
 }
+
+export type ExtensionModuleHost = Omit<ModuleFactoryContext, 'config'>;
 
 export type ModuleFactory = (ctx: ModuleFactoryContext) => Module;
 
@@ -75,7 +85,14 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
+  /** Serve `handler` at `/ext/<path>` on the Web UI, to the operator only;
+   *  a write must also come from an allowed origin. */
+  registerWebRoute(path: string, handler: WebRouteHandler): void;
+  /** Load a JavaScript module file, by absolute path, in the operator's Web UI page. */
+  registerWebScript(file: string): void;
 }
+
+export type WebRouteHandler = (req: Request) => Response | Promise<Response>;
 
 export interface RegisteredModule {
   /** Name of the extension entry that registered this factory. */
@@ -88,7 +105,11 @@ export interface RegisteredModule {
 export interface ExtensionRegistry {
   strategies: Map<string, StrategyFactory>;
   modules: RegisteredModule[];
+  webRoutes: Map<string, WebRouteHandler>;
+  webScripts: string[];
 }
+
+const WEB_ROUTE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 
 export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'frontdesk'] as const;
 
@@ -96,8 +117,12 @@ export function isBuiltinStrategyType(type: string): boolean {
   return (BUILTIN_STRATEGY_TYPES as readonly string[]).includes(type);
 }
 
+export function instantiateExtensionModules(registry: ExtensionRegistry, host: ExtensionModuleHost): Module[] {
+  return registry.modules.map((entry) => entry.factory({ ...host, config: entry.config }));
+}
+
 export function emptyExtensionRegistry(): ExtensionRegistry {
-  return { strategies: new Map(), modules: [] };
+  return { strategies: new Map(), modules: [], webRoutes: new Map(), webScripts: [] };
 }
 
 export async function loadExtensions(recipe: Recipe): Promise<ExtensionRegistry> {
@@ -166,6 +191,24 @@ async function loadOneExtension(
         throw new Error(`extension "${name}": registerModule requires a factory function`);
       }
       registry.modules.push({ extensionName: name, factory, config });
+    },
+    registerWebRoute(path, handler) {
+      if (typeof path !== 'string' || !WEB_ROUTE_PATH.test(path) || path.split('/').some((s) => s === '.' || s === '..') || path.startsWith('scripts/') || path === 'scripts') {
+        throw new Error(`extension "${name}": registerWebRoute path ${JSON.stringify(path)} must be segments of letters, digits, ".", "_" and "-", not under "scripts"`);
+      }
+      if (registry.webRoutes.has(path)) {
+        throw new Error(`extension "${name}": web route "${path}" is already registered by another extension`);
+      }
+      if (typeof handler !== 'function') {
+        throw new Error(`extension "${name}": registerWebRoute("${path}") requires a handler function`);
+      }
+      registry.webRoutes.set(path, handler);
+    },
+    registerWebScript(file) {
+      if (typeof file !== 'string' || !isAbsolute(file) || !file.endsWith('.js')) {
+        throw new Error(`extension "${name}": registerWebScript requires an absolute path to a .js file`);
+      }
+      registry.webScripts.push(file);
     },
   };
 

@@ -20,7 +20,7 @@ import { traceError } from '../state/turn-trace.js';
 import { shown } from './shown.js';
 import { unknownToolResult } from './unknown-tool.js';
 import { hostNoteMetadata } from '../speaker.js';
-import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings } from '../framework-agent-config.js';
+import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings, type SubagentCompressionPolicy } from '../framework-agent-config.js';
 
 export interface SubagentModuleConfig {
   provider?: string;
@@ -60,6 +60,25 @@ export interface SubagentModuleConfig {
    */
   lifecycleReach?: 'subtree' | 'all';
   timeZone?: string;
+  /** The resident's compression refusal recovery settings (`subagentCompressionPolicy`). */
+  compressionPolicy?: SubagentCompressionPolicy;
+  /** The recipe's `agent.denyTools`, refused at dispatch for every subagent and fork too. */
+  denyTools?: string[];
+  /** The recipe's `agent.compressionSystemPrompt`, for every subagent and fork too. */
+  compressionSystemPrompt?: boolean;
+  /** Resume each subagent the host's restart cut off, once the host is up. */
+  resumeAfterRestart?: boolean;
+}
+
+/** A fork's new store has no calibration, so it would price its copy of the
+ *  parent's context at the base estimate until its first provider sample. */
+function inheritParentCalibration(
+  child: { getStrategy(): unknown },
+  parent: { getRenderStats(): { calibration?: { multiplier?: number } } | null },
+): void {
+  const multiplier = parent.getRenderStats()?.calibration?.multiplier;
+  if (multiplier === undefined || !Number.isFinite(multiplier) || multiplier <= 0 || multiplier === 1) return;
+  (child.getStrategy() as { inheritCalibration?: (multiplier: number) => void }).inheritCalibration?.(multiplier);
 }
 
 export interface SubagentResult {
@@ -340,6 +359,9 @@ const SUBAGENT_STREAM_TOKENS = 500_000;
 const FRAMEWORK_DEFAULT_MAX_TOKENS = 4096;
 
 const UNNAMED_LAUNCHER = 'agent';
+/** Lets the host's servers connect and its resident's first turn start first. */
+const RESUME_AFTER_RESTART_DELAY_MS = 30_000;
+const RESUME_AFTER_RESTART_MAX_INCARNATION = 6;
 
 interface CancellationHandle {
   reject: (err: Error) => void;
@@ -476,6 +498,8 @@ export interface SubagentLaunch {
     recentWindowTokens: number;
     maxMessageTokens: number;
     compressionModel: string;
+    /** A fork's context budget: its parent's at the call. Absent: agent-framework's default. */
+    contextBudgetTokens?: number;
   };
   proseRouting?: LaunchProseRouting;
   tools: {
@@ -1056,6 +1080,11 @@ export class SubagentModule implements Module {
   private cancellationHandles = new Map<string, CancellationHandle>();
   private agentDepths = new Map<string, number>();
 
+  /** Runs this host's start marked cut off ended at or after this. */
+  private readonly constructedAt = Date.now();
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private resumeAfterRestartDelayMs = RESUME_AFTER_RESTART_DELAY_MS;
+
   constructor(config: SubagentModuleConfig = {}) {
     this.config = config;
     this.maxDepth = config.maxDepth ?? 3;
@@ -1072,7 +1101,9 @@ export class SubagentModule implements Module {
     this.framework = framework;
 
     framework.onTrace((event: TraceEvent) => {
-      const agentName = 'agentName' in event ? (event as { agentName: string }).agentName : null;
+      // A tool event may name the calling agent too, but its call id says whose stream it is.
+      const toolEvent = event.type === 'tool:started' || event.type === 'tool:completed' || event.type === 'tool:failed';
+      const agentName = 'agentName' in event && !toolEvent ? (event as { agentName: string }).agentName : null;
 
       if (agentName) {
         const displayName = this.frameworkNameIndex.get(agentName);
@@ -1187,6 +1218,13 @@ export class SubagentModule implements Module {
   async start(ctx: ModuleContext): Promise<void> {
     this.ctx = ctx;
     this.restoreFromStore();
+    if (this.config.resumeAfterRestart) {
+      this.resumeTimer = setTimeout(() => {
+        this.resumeTimer = null;
+        void this.resumeCutByRestart();
+      }, this.resumeAfterRestartDelayMs);
+      this.resumeTimer.unref?.();
+    }
 
     this.reaperTimer = setInterval(() => {
       try {
@@ -1204,6 +1242,10 @@ export class SubagentModule implements Module {
   }
 
   async stop(): Promise<void> {
+    if (this.resumeTimer) {
+      clearTimeout(this.resumeTimer);
+      this.resumeTimer = null;
+    }
     if (this.reaperTimer) {
       clearInterval(this.reaperTimer);
       this.reaperTimer = null;
@@ -2272,7 +2314,15 @@ export class SubagentModule implements Module {
       systemPromptSource,
       maxTokens: this.resolveMaxTokens(input.maxTokens, callerAgentName),
       maxStreamTokens: SUBAGENT_STREAM_TOKENS,
-      strategy: { ...SUBAGENT_STRATEGY, compressionModel: model },
+      // A fork carries its parent's context: at the defaults, a parent's tail over 100k can't be compiled for it.
+      strategy: {
+        ...SUBAGENT_STRATEGY,
+        compressionModel: model,
+        ...(kind === 'fork' && parentRuntime ? { contextBudgetTokens: parentRuntime.effectiveContextBudgetTokens } : {}),
+        ...(kind === 'fork' && parentRuntime?.tailTokens !== undefined
+          ? { recentWindowTokens: Math.max(SUBAGENT_STRATEGY.recentWindowTokens, parentRuntime.tailTokens) }
+          : {}),
+      },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
       tools: {
         allowed: allowed === 'all' ? 'all' : [...allowed],
@@ -3073,6 +3123,51 @@ export class SubagentModule implements Module {
     }
   }
 
+  /**
+   * Resume each run this start marked 'host-restart', parents first. A run
+   * already resumed RESUME_AFTER_RESTART_MAX_INCARNATION times is left for
+   * its launcher, so one that keeps ending in restarts doesn't loop.
+   */
+  private async resumeCutByRestart(): Promise<void> {
+    const fw = this.framework;
+    if (!fw || !this.ctx) return;
+    const cut = fw.listAgents({ includeEnded: true }).filter((record) => {
+      const meta = record.metadata as { subagent?: unknown; launch?: unknown } | undefined;
+      return record.ended?.reason === 'host-restart' && record.ended.at >= this.constructedAt
+        && typeof meta?.subagent === 'string' && meta.launch !== undefined
+        && record.incarnation < RESUME_AFTER_RESTART_MAX_INCARNATION;
+    }).sort((a, b) => ((a.metadata as { depth?: number }).depth ?? 0) - ((b.metadata as { depth?: number }).depth ?? 0));
+    const resumed = new Map<string, string[]>();
+    for (const record of cut) {
+      const name = (record.metadata as { subagent: string }).subagent;
+      const launcher = startedBy(record) ?? this.config.parentAgentName;
+      try {
+        // By record name: a display name finds the oldest run under it.
+        const result = await this.handleResume({ name: record.name }, launcher);
+        if (!result.success) {
+          console.error(`[subagent] '${name}', cut off by the restart, was not resumed: ${result.error}`);
+          continue;
+        }
+        console.error(`[subagent] resumed '${name}', cut off by the restart, for ${launcher ?? UNNAMED_LAUNCHER}`);
+        if (launcher) resumed.set(launcher, [...(resumed.get(launcher) ?? []), name]);
+      } catch (err) {
+        console.error(`[subagent] resuming '${name}' after the restart failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    for (const [launcher, names] of resumed) {
+      const listed = names.map((n) => `'${n}'`).join(', ');
+      const one = names.length === 1;
+      const text = `[The host restarted and cut off ${listed}. ${one ? 'It was' : 'They were'} resumed from the context ` +
+        `${one ? 'it' : 'they'} left, and ${one ? 'its result comes' : 'their results come'} as usual. Tools run before ` +
+        'the restart have had their effect. subagent--stop ends one you no longer want.]';
+      try {
+        this.ctx?.addMessage('user', [{ type: 'text', text }], hostNoteMetadata('subagent-resumed-after-restart'), { forAgent: launcher });
+      } catch (err) {
+        console.error(`[subagent] couldn't tell ${launcher} about the runs resumed after the restart: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
   private async handleResume(input: { name: string }, caller?: string): Promise<ToolResult> {
     const fw = this.framework;
     if (!fw) return { success: false, isError: true, error: 'Nothing was resumed: the subagent module has no framework yet.' };
@@ -3137,6 +3232,7 @@ export class SubagentModule implements Module {
       systemPrompt: systemPromptFor(launch.systemPrompt),
       maxTokens: launch.maxTokens,
       maxStreamTokens: launch.maxStreamTokens,
+      ...(launch.strategy.contextBudgetTokens !== undefined ? { contextBudgetTokens: launch.strategy.contextBudgetTokens } : {}),
       // A stored launch never runs locked: a subagent has no lock of its own.
       ...(launch.proseRouting !== undefined ? { proseRouting: subagentProseRouting(launch.proseRouting) } : {}),
       ...thinkingBindingSettings(launch.model, this.config.provider),
@@ -3147,7 +3243,10 @@ export class SubagentModule implements Module {
       // model in index.ts (#630).
       ...cacheSettingsFor(this.config, launch.model),
       allowedTools: launch.allowedTools === 'all' ? 'all' as const : [...launch.allowedTools],
+      ...(this.config.denyTools ? { denyToolsAtDispatch: [...this.config.denyTools] } : {}),
+      ...(this.config.compressionSystemPrompt !== undefined ? { compressionSystemPrompt: this.config.compressionSystemPrompt } : {}),
       strategy: new KnowledgeStrategy({
+        ...this.config.compressionPolicy,
         headWindowTokens: launch.strategy.headWindowTokens,
         recentWindowTokens: launch.strategy.recentWindowTokens,
         compressionModel: launch.strategy.compressionModel,
@@ -3557,10 +3656,15 @@ export class SubagentModule implements Module {
             // parent's fold state and queues no compression on its behalf.
             // Under adaptive resolution it refuses a plan over the budget, as
             // a real one does.
+            const parentBudget = {
+              maxTokens: parentAgent.getRuntimeSettings().effectiveContextBudgetTokens,
+              reserveForResponse: parentAgent.maxTokens,
+            };
             const compiled = compiledWithoutStoredInjections(await Promise.race([
-              parentCM.compile(undefined, undefined, { dryRun: true }),
+              parentCM.compile(parentBudget, undefined, { dryRun: true }),
               cancel.promise,
             ]));
+            inheritParentCalibration(contextManager, parentCM);
             const cutAtCall = orient({ kind: 'cut-at-call' });
             const transformed = callToolUseId
               ? materialiseStructuralFork(
@@ -3640,7 +3744,11 @@ export class SubagentModule implements Module {
 
           // A real compile, as a spawn's is, so an over-budget first context is
           // refused here, before the run starts.
-          const { messages } = await Promise.race([contextManager.compile(), cancel.promise]);
+          const forkBudget = launch.strategy.contextBudgetTokens;
+          const { messages } = await Promise.race([
+            contextManager.compile(forkBudget !== undefined ? { maxTokens: forkBudget, reserveForResponse: agent.maxTokens } : undefined),
+            cancel.promise,
+          ]);
           cancel.throwIfFired();
           const cut = undeliveredLaunchParts(messages, delivery);
           if (cut.length > 0) throw this.launchRefusal('fork', cut, delivery, canSpawn);

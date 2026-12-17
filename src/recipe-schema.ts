@@ -10,6 +10,7 @@ import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
 import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
+import { homeUrlFault } from './home-url.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
@@ -441,6 +442,9 @@ const strategyShape = {
    * value is held to it. Count and depth limits still apply. */
   maxLiveImageBytes: nonNegativeSafeInteger().optional(),
   overBudgetGraceRatio: number().optional(),
+  /** Leave out the oldest middle messages when the plan is still over the
+   *  hard budget, instead of refusing the turn (default off). */
+  overBudgetElideOldest: trueOrFalse().optional(),
   enforceBudget: trueOrFalse().optional(),
   maxSpeculativeL1s: number().optional(),
   /** Number of coverage-equivalent recall curves to try after the canonical
@@ -473,6 +477,8 @@ const strategyShape = {
   compressionSplitFallback: trueOrFalse().optional(),
   /** Allow a single-message placeholder inside a split-stitched L1 (default off). */
   compressionSplitPlaceholder: trueOrFalse().optional(),
+  /** Allow a placeholder for a refused tool round inside a split-stitched L1 (default off). */
+  compressionSplitToolRoundPlaceholder: trueOrFalse().optional(),
   /**
    * Context Manager: carry a summary no merge can take up a level, unchanged
    * and with no model call, until it stands beside summaries of its level and
@@ -837,6 +843,10 @@ const agentShape = {
    * This configures tool visibility; dispatch enforcement belongs to the framework. */
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
+  /** Tools this agent and its subagents and forks are refused at dispatch
+   *  (agent-framework `denyToolsAtDispatch`). They stay listed, so the
+   *  request's tool block, and the prefix forks share, doesn't change. */
+  denyTools: textList().optional(),
   /** The reply's max_tokens. When unset, 32,000 on a model that binds its
    *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
    *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
@@ -895,6 +905,9 @@ const agentShape = {
    * did not allow prompt caching" can also be account/region-dependent.
    */
   promptCaching: trueOrFalse().optional(),
+  /** Serve the agent's compressor, and each subagent's, the agent's current
+   *  system prompt (agent-framework `compressionSystemPrompt`). Default off. */
+  compressionSystemPrompt: trueOrFalse().optional(),
   /**
    * Same-round routing policy for ordinary text emitted beside think().
    * Omitted preserves the compatibility carry-forward in Agent Framework.
@@ -1290,6 +1303,9 @@ const mcpServerShape = {
    * credentials per dial; neither the recipe nor the agent holds one.
    */
   access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
+  /** A program and its arguments, run without a shell for each dial, that print this server's token. Not with `access`. */
+  tokenCommand: listOf(nonEmptyText(), 'a list of strings: the program and its arguments')
+    .min(1, takes('a list of strings: the program and its arguments')).optional(),
   /** Namespace for this server's model-facing tool names. Default
    *  `mcpl--<id>`, so tools surface as `mcpl--<id>--<tool>`. */
   toolPrefix: text().optional(),
@@ -1390,6 +1406,10 @@ const mcpServerShape = {
 };
 type McpServerShape = Exact<typeof mcpServerShape>;
 const mcpServer: z.ZodType<McpServerShape> = z.looseObject(mcpServerShape, takes('an object'))
+  .check(rule<McpServerShape>(['tokenCommand', 'access'], (s) =>
+    s.tokenCommand !== undefined && s.access !== undefined
+      ? ({ at }) => `Recipe ${at('tokenCommand')} and ${at('access')} both say where its credential comes from; keep one.`
+      : undefined))
   .check(rule<McpServerShape>(['credentialFiles'], (s) => {
     const files = s.credentialFiles ?? [];
     const twice = files.findIndex((file, i) => files.findIndex((other) => other.path === file.path) !== i);
@@ -1432,6 +1452,8 @@ const subagentsShape = {
    * was offered to or in whose tree it hung.
    */
   lifecycleReach: oneOf(['subtree', 'all']).optional(),
+  /** Resume each subagent a host restart cut off, about 30 s after start. Default false. */
+  resumeAfterRestart: trueOrFalse().optional(),
 };
 const subagents: z.ZodType<Exact<typeof subagentsShape>> = z.looseObject(subagentsShape, takes('an object'));
 
@@ -1751,6 +1773,8 @@ const instructions = z.strictObject({
   maxBytes: numberWhere('a positive integer', (v) => Number.isInteger(v) && v > 0).optional(),
   /** Where the block lands: 'system' (default) | 'beforeUser' (deprecated) | 'afterUser'. */
   position: oneOf(['system', 'beforeUser', 'afterUser']).optional(),
+  /** How long a turn waits for the document, in ms (default 2000). */
+  timeoutMs: numberWhere('a positive integer (ms)', (v) => Number.isInteger(v) && v > 0).optional(),
 }, takes('true, false or an object'));
 
 const activityShape = { channels: textList().optional() };
@@ -1823,7 +1847,18 @@ const history = z.strictObject({
 const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
+  homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query or fragment',
+    (s) => homeUrlFault(s) === undefined), 'an object of home name to base URL').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
+  /** Service name to base URL for the default home, over its `/services` directory. */
+  services: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host', (s) => {
+    try {
+      const u = new URL(s);
+      return u.protocol === 'https:' || (u.protocol === 'http:' && isLoopbackOrTailnetHost(u.hostname));
+    } catch {
+      return false;
+    }
+  }), 'an object of service name to base URL').optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
@@ -2183,7 +2218,7 @@ const modulesShape = {
    * default for `token` calls. `homes` lists further home nodes the agent
    * can enroll at, each with a keypair of its own: an `access` or service
    * name with no "@" is of `home`, and "<name>@<home>" is of the home it
-   * names.
+   * names. `homeUrls` maps a home to a nearer base URL tried first.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**
@@ -2616,6 +2651,28 @@ const dendrite = z.strictObject({
   collapseDerivationNoticesAfter: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
 }, takes('an object'));
 
+/** agent-framework's externalContent with its functions as lists and its RegExp as a string (externalContentOption). */
+export type RecipeExternalContent = z.output<typeof externalContent>;
+const serverIds = (what: string) => listOf(nonEmptyText(), `a list of ${what}`);
+const regexSource = () => textWhere('a regular expression', (s) => { try { new RegExp(s); return s !== ''; } catch { return false; } });
+const wholeAbove0 = () => numberWhere('a whole number above 0', (v) => Number.isSafeInteger(v) && v > 0);
+const externalContent = z.strictObject({
+  sources: serverIds('server ids'),
+  labels: mapOf(nonEmptyText(), 'an object of server id → label').optional(),
+  signed: serverIds('server ids').optional(),
+  hostLinePattern: regexSource().optional(),
+  exemptTags: serverIds('tags').optional(),
+  cap: z.strictObject({ maxChars: wholeAbove0().optional(), previewChars: wholeAbove0().optional() }, takes('an object')).optional(),
+  flood: z.strictObject({
+    windowMs: timerMs(1).optional(),
+    maxMessages: wholeAbove0().optional(),
+    maxChars: wholeAbove0().optional(),
+    exemptAuthors: serverIds('author ids').optional(),
+  }, takes('an object')).optional(),
+  capToolResults: serverIds('server ids').optional(),
+  toolServers: serverIds('server ids').optional(),
+}, takes('an object'));
+
 const TOOL_CLASS_LIST = `a non-empty list of: ${TOOL_CLASSES.join(', ')}`;
 const toolClassOverrides = mapOf(listOf(oneOf(TOOL_CLASSES), TOOL_CLASS_LIST).min(1, takes(TOOL_CLASS_LIST)), 'an object of pattern → classes')
   .check(rule<Record<string, unknown>>([''], (t) =>
@@ -2670,6 +2727,8 @@ const recipeShape = {
    *  `collapseDerivationNoticesAfter`, which only spaces those lines out, has no
    *  effect here. */
   dendrite: dendrite.optional(),
+  /** agent-framework's `externalContent`; see README. */
+  externalContent: externalContent.optional(),
   /**
    * MCPL RFC-008 operator class overrides: tool-name pattern → classes. The
    * highest-precedence source of a tool's class, and the way to class

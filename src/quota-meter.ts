@@ -48,6 +48,8 @@ export class QuotaMeter {
   private snapshot: QuotaSnapshot | null = null;
   private inFlight: Promise<QuotaSnapshot | null> | null = null;
   private lastAttemptAt = 0;
+  /** Bumped by forgetReadings: a read begun before it lands nowhere. */
+  private generation = 0;
   private consecutiveErrors = 0;
   private watchers = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -86,12 +88,15 @@ export class QuotaMeter {
       return Promise.resolve(this.snapshot);
     }
     this.lastAttemptAt = this.now();
-    this.inFlight = this.source.fetchWindows()
+    const generation = this.generation;
+    const flight: Promise<QuotaSnapshot | null> = this.source.fetchWindows()
       .then((windows) => {
+        if (generation !== this.generation) return;
         this.consecutiveErrors = 0;
         this.snapshot = { provider: this.source.provider, windows, fetchedAt: this.now() };
       })
       .catch((err: unknown) => {
+        if (generation !== this.generation) return;
         this.consecutiveErrors++;
         const error = err instanceof Error ? err.message : String(err);
         this.snapshot = this.snapshot
@@ -99,6 +104,7 @@ export class QuotaMeter {
           : { provider: this.source.provider, windows: [], fetchedAt: 0, error };
       })
       .then(() => {
+        if (generation !== this.generation) return this.snapshot;
         this.inFlight = null;
         const snapshot = this.snapshot!;
         for (const listener of this.listeners) {
@@ -107,7 +113,18 @@ export class QuotaMeter {
         this.schedule();
         return snapshot;
       });
-    return this.inFlight;
+    this.inFlight = flight;
+    return flight;
+  }
+
+  /** The source's credential was replaced: drop the old readings and backoff,
+   *  and discard any read still under way when it lands. */
+  forgetReadings(): void {
+    this.generation++;
+    this.inFlight = null;
+    this.snapshot = null;
+    this.lastAttemptAt = 0;
+    this.consecutiveErrors = 0;
   }
 
   watch(): () => void {
@@ -273,6 +290,13 @@ export function parseAnthropicUsage(body: unknown): QuotaWindow[] {
   return windows;
 }
 
+/** True for the usage endpoint's 403 to a valid token without its scope. Consumes a 403's body. */
+export async function lacksUsageScope(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  const body = await res.json().catch(() => null) as { error?: { details?: { error_code?: unknown } } } | null;
+  return body?.error?.details?.error_code === 'oauth_scope_insufficient';
+}
+
 export interface AnthropicOAuthQuotaSourceConfig {
   authToken: string | (() => string);
   baseURL?: string;
@@ -293,6 +317,9 @@ export class AnthropicOAuthQuotaSource implements QuotaSource {
       },
       signal: AbortSignal.timeout(15_000),
     });
+    if (await lacksUsageScope(res)) {
+      throw new Error('usage endpoint answered HTTP 403: this token lacks the scope to read quota (an inference-only token, e.g. from `claude setup-token`)');
+    }
     if (!res.ok) throw new Error(`usage endpoint answered HTTP ${res.status}`);
     return parseAnthropicUsage(await res.json());
   }

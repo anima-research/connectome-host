@@ -142,7 +142,7 @@ export const RECIPE_OVERRIDABLE_SERVER_FIELDS = [
   'enabledTools', 'disabledTools', 'reconnect', 'reconnectIntervalMs', 'reconnectMaxIntervalMs',
   'inheritEnv',
   // A recipe may adopt WebSocket transport for a file-defined server.
-  'url', 'transport', 'token', 'access',
+  'url', 'transport', 'token', 'access', 'tokenCommand',
   // MCPL RFC-007: observation of the agent's other tool calls is per-recipe
   // policy, like tool toggles — not a property of where the server came from.
   'toolLifecycle',
