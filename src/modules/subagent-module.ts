@@ -1471,6 +1471,11 @@ export class SubagentModule implements Module {
         }
       } else if (!isDeclaredType(value, declared.type)) {
         problems.push(`${key} must be ${TYPE_WORDS[declared.type]}, not ${shown(value)}`);
+      } else if (key === 'maxTokens' && !(Number.isInteger(value) && (value as number) >= 1)) {
+        // A reply size the provider would refuse (0, a negative, a fraction) is refused here, by name, as
+        // the recipe's defaultMaxTokens is at load; as a finite number it went to the provider as written
+        // and every call failed there (#830).
+        problems.push(`${key} must be a whole number from 1 up, not ${shown(value)}`);
       }
     }
     return problems.length === 0
