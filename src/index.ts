@@ -56,7 +56,7 @@ import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type M
 import { resolve, join, basename } from 'node:path';
 import { appendFile, mkdir, stat, rename } from 'node:fs/promises';
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { SubagentModule } from './modules/subagent-module.js';
+import { SubagentModule, resumesAfterRestart } from './modules/subagent-module.js';
 import { historyModuleOptions, assertSemanticSearchRegistered } from './history-semantic.js';
 import { LessonsModule } from './modules/lessons-module.js';
 import { RetrievalModule } from './modules/retrieval-module.js';
@@ -129,6 +129,7 @@ import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupport
 import { probeAccountBinding } from './thinking-binding-probe.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
+import { externalContentOption } from './external-content-option.js';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
 import { AUDIT_STORES_FLAG, auditStoresFromEntry, checkActiveStore, placesOnTrial } from './update/audit-stores.js';
 import { ownSettingsMount, workspaceConfig } from './workspace-mounts.js';
@@ -499,6 +500,8 @@ async function createFramework(
       ...(quotaMeter ? { quotaMeter } : {}),
       ...(credentials ? { credentials } : {}),
       ...(subscriptionUnmetered ? { subscriptionUnmetered } : {}),
+      ...(extensionRegistry.webRoutes.size > 0 ? { extensionRoutes: extensionRegistry.webRoutes } : {}),
+      ...(extensionRegistry.webScripts.length > 0 ? { extensionScripts: extensionRegistry.webScripts } : {}),
     });
     moduleInstances.push(webUiModule);
     moduleInstances.push(new ObserversModule({ path: observersPath }));
@@ -582,6 +585,8 @@ agents: [agentConfig],
     // the one field a recipe cannot state.
     ...dendriteCreateOptions(recipe, model, timeZone, extensionRegistry),
     ...(toolClassConfig(recipe) as object),
+    ...externalContentOption(recipe),
+    ...(typeof recipe.modules?.subagents === 'object' && recipe.modules.subagents.resumeAfterRestart ? { resumesInterrupted: resumesAfterRestart } : {}),
     maintenanceIntervalMs: recipe.maintenanceIntervalMs,
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,
@@ -1388,6 +1393,32 @@ async function main() {
 
   appRefForDebt = app;
   appForAlerts = app;
+
+  // Local patch: a switch to a credential with usage left keeps the old one's quota waits and holds. Once a reading taken
+  // by this process shows nothing spent, lift the waits of over an hour and ask the host's holds again.
+  if (quotaMeter) {
+    const bootAt = Date.now() - process.uptime() * 1000;
+    const recheck: Parameters<typeof quotaMeter.onChange>[0] = (snap) => {
+      if (snap.fetchedAt < bootAt || snap.error) return;
+      for (const w of app.framework.providerWaitSnapshot()) {
+        if (w.until === null || Date.parse(w.until) - Date.now() < 3_600_000) continue;
+        if (quotaMeter.blockedUntil(w.model) !== undefined || quotaMeter.spentWithUnknownReset(w.model)) continue;
+        try {
+          app.framework.releaseProviderWait(w.agent, w.model, 'host:quota-not-spent');
+          console.error(`[provider-wait] lifted the wait on ${w.model} for ${w.agent}: this credential's quota is not spent`);
+        } catch (error) {
+          console.error(`[provider-wait] could not lift the wait on ${w.model} for ${w.agent}: ${String(error)}`);
+        }
+      }
+      if (snap.windows.length === 0 || snap.windows.some((w) => w.utilization >= 100 && !w.advisory)) return;
+      const asked = app.framework.reconsultHostProviderHolds();
+      if (asked.length > 0) console.error(`[provider-cooldown] asked the host again about ${asked.join(', ')}: this credential's quota is not spent`);
+    };
+    quotaMeter.onChange(recheck);
+    const now = quotaMeter.getSnapshot();
+    if (now) recheck(now);
+    void quotaMeter.refresh();
+  }
 
   if (adapter instanceof LoggingAnthropicAdapter) {
     adapter.onRefusal = createOffPathRefusalCallback(() => app.framework);

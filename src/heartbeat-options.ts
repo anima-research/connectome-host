@@ -10,8 +10,24 @@
  * the install directory, as the host reads its other files. validateRecipe
  * has checked the rest, which is passed on as written.
  */
+import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { RecipeModules } from './recipe.js';
+
+/**
+ * HEARTBEAT_TICK_CMD (local patch): a shell command run at each scheduled tick (20 s limit). Its output, at most 1,500
+ * characters, goes into the tick under <tick_input>; a failure adds its last error line, or nothing if it printed none.
+ */
+function tickCommand(command: string): () => Promise<string | undefined> {
+  return () => new Promise((done) => {
+    execFile('/bin/sh', ['-c', command], { timeout: 20_000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+      const out = stdout.trim();
+      const why = !err ? '' : err.killed ? 'timed out after 20 s' : stderr.trim().split('\n').pop() ?? '';
+      const text = why ? `${out ? `${out.slice(0, 1300)}\n` : ''}[tick command failed: ${why.slice(0, 180)}]` : out.slice(0, 1500);
+      done(text ? `<tick_input>\n${text}\n</tick_input>` : undefined);
+    });
+  });
+}
 
 /** The value for FrameworkConfig.heartbeat, or undefined when the recipe leaves the heartbeat off. */
 export function heartbeatOptionsFor(heartbeat: RecipeModules['heartbeat'], dataDir: string): Record<string, unknown> | undefined {
@@ -21,6 +37,7 @@ export function heartbeatOptionsFor(heartbeat: RecipeModules['heartbeat'], dataD
   return {
     statePath: resolve(h.statePath ?? resolve(dataDir, 'heartbeat.json')),
     ...(h.defaults !== undefined ? { defaults: { ...h.defaults } } : {}),
+    ...(process.env.HEARTBEAT_TICK_CMD ? { tickInput: tickCommand(process.env.HEARTBEAT_TICK_CMD) } : {}),
     ...(from !== undefined ? {
       importFrom: {
         ...(from.configPath !== undefined ? { configPath: resolve(from.configPath) } : {}),

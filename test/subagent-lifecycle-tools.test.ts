@@ -13,7 +13,7 @@ import { AgentFramework, workerSpec } from '@animalabs/agent-framework';
 import type { Module, ToolCall, AgentRecord } from '@animalabs/agent-framework';
 import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
 import { subagentModuleConfig } from '../src/framework-agent-config.js';
-import { SubagentModule } from '../src/modules/subagent-module.js';
+import { resumesAfterRestart, SubagentModule } from '../src/modules/subagent-module.js';
 import { validateRecipe } from '../src/recipe.js';
 
 class HeldAdapter extends MockAdapter {
@@ -1141,6 +1141,7 @@ describe('modules.subagents.resumeAfterRestart', () => {
       membrane: new Membrane(new MockAdapter({ defaultResponse: 'resumed after the restart' }), { formatter: new NativeFormatter() }),
       agents: [{ name: 'parent', model: 'mock', systemPrompt: 'parent prompt', maxTokens: 256 }],
       modules: [subagent as unknown as Module],
+      ...(subagents.resumeAfterRestart ? { resumesInterrupted: resumesAfterRestart } : {}),
     });
     subagent.setFramework(next);
     next.start();
@@ -1150,7 +1151,7 @@ describe('modules.subagents.resumeAfterRestart', () => {
     .filter((r) => (r.metadata as { subagent?: unknown } | undefined)?.subagent === name)
     .sort((a, b) => b.incarnation - a.incarnation);
   const noteFor = (fw: AgentFramework) => (fw.getAgent('parent')!.getContextManager().getAllMessages() as unknown as Array<{ content: Array<{ text?: string }> }>)
-    .some((m) => m.content.some((b) => b.text?.startsWith("[The host restarted and cut off 'slow-r'")));
+    .filter((m) => m.content.some((b) => /host restarted (while|and cut off)/.test(b.text ?? ''))).map((m) => m.content[0]!.text!);
 
   test('resumes a run the restart cut off, and tells its launcher', async () => {
     const h = await harness();
@@ -1162,7 +1163,9 @@ describe('modules.subagents.resumeAfterRestart', () => {
       next = await reboot(h, { resumeAfterRestart: true });
       const fw = next;
       await h.until(() => runsOf(fw, 'slow-r')[0]!.incarnation === before + 1, 'the run is resumed');
-      await h.until(() => noteFor(fw), 'its launcher is told');
+      await h.until(() => runsOf(fw, 'slow-r')[0]!.ended !== undefined, 'the resumed run ends');
+      expect(noteFor(fw)).toHaveLength(1);
+      expect(noteFor(fw)[0]).toContain('The host resumes');
     } finally {
       await next?.stop().catch(() => {});
       await h.cleanup();
@@ -1180,7 +1183,8 @@ describe('modules.subagents.resumeAfterRestart', () => {
       await Bun.sleep(300);
       expect(runsOf(next, 'slow-r')[0]!.incarnation).toBe(before);
       expect(runsOf(next, 'slow-r')[0]!.ended?.reason).toBe('host-restart');
-      expect(noteFor(next)).toBe(false);
+      expect(noteFor(next)).toHaveLength(1);
+      expect(noteFor(next)[0]).not.toContain('The host resumes');
     } finally {
       await next?.stop().catch(() => {});
       await h.cleanup();

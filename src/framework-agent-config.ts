@@ -1,7 +1,7 @@
 import { AgentFramework } from '@animalabs/agent-framework';
 import { nearestKey } from './recipe-schema.js';
 import { noteRecipeWarning } from './recipe-warnings.js';
-import type { Recipe } from './recipe.js';
+import type { Recipe, RecipeStrategy } from './recipe.js';
 import type { SubagentModuleConfig } from './modules/subagent-module.js';
 import { DEFAULT_RECIPE_CLOCK, resolveProvider } from './recipe.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from './recipe-fit.js';
@@ -279,8 +279,31 @@ export function subagentModuleConfig(
     ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
     ...(subagentConfig.lifecycleReach ? { lifecycleReach: subagentConfig.lifecycleReach } : {}),
     ...(subagentConfig.resumeAfterRestart ? { resumeAfterRestart: true } : {}),
+    compressionPolicy: subagentCompressionPolicy(recipe.agent.strategy),
+    ...(recipe.agent.compressionSystemPrompt !== undefined ? { compressionSystemPrompt: recipe.agent.compressionSystemPrompt } : {}),
     timeZone,
   };
+}
+
+/** How a refused compression is recovered: the strategy settings a subagent shares with the resident. */
+const SUBAGENT_COMPRESSION_KEYS = [
+  'compressionSourceOnlyFallback',
+  'compressionSplitFallback',
+  'compressionSplitPlaceholder',
+  'compressionSplitMaxCallsPerChunk',
+  'compressionSplitMaxCallsPer10Min',
+  'compressionRefusalCurveFallbacks',
+  'compressionContextBudgetTokens',
+] as const satisfies ReadonlyArray<keyof RecipeStrategy>;
+
+export type SubagentCompressionPolicy = Pick<RecipeStrategy, typeof SUBAGENT_COMPRESSION_KEYS[number]>;
+
+export function subagentCompressionPolicy(strategy: RecipeStrategy | undefined): SubagentCompressionPolicy {
+  const policy: Record<string, unknown> = {};
+  for (const key of SUBAGENT_COMPRESSION_KEYS) {
+    if (strategy?.[key] !== undefined) policy[key] = strategy[key];
+  }
+  return policy as SubagentCompressionPolicy;
 }
 
 /**
@@ -325,6 +348,7 @@ export function buildFrameworkAgentConfig(
       ? { allowedTools: recipe.agent.allowedTools }
       : {}),
     denyToolsAtDispatch: recipe.agent.denyTools && withHeartbeatNames(recipe.agent.denyTools),
+    ...(recipe.agent.compressionSystemPrompt !== undefined ? { compressionSystemPrompt: recipe.agent.compressionSystemPrompt } : {}),
     maxTokens: effectiveMaxTokens(recipe, model),
     maxStreamTokens: recipe.agent.maxStreamTokens
       ?? (recipe.agent.contextBudgetTokens === undefined ? contextBudgetTokens + 20_000 : 150_000),
