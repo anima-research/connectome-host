@@ -772,7 +772,8 @@ depend on what the endpoint reports.
 
 Every provider's calls are logged to `$DATA_DIR/llm-calls.<iso>.jsonl`. At each
 start the host deletes the oldest of these files once they pass 2 GB together
-(`LLM_CALLS_KEEP_GB`).
+(`LLM_CALLS_KEEP_GB`), but never the newest four or one changed in the last
+three days.
 `agent.formatter: "anthropic-xml"` with `agent.prefillUserMessage` reproduces
 classic prefill-style prompting for agents migrated from prefill-era bots.
 
