@@ -43,6 +43,7 @@ the recipe.
 |---|---|
 | `ipc.sock` | The Unix socket. A leftover socket is unlinked unconditionally at startup (no liveness check), so run one instance per data dir. A fleet parent won't launch into a dataDir that still has one, or that another of its children is starting or ready in (§4.3). |
 | `quarantine.sock` | `connectome quarantine`'s own Unix socket (§1.1), in `DATA_DIR` whatever `--socket-path` says. Only its owner can connect (mode 0600): the host binds it in a private `.q-*` directory beside it and links it into place, without waiting for it, just before `ipc.sock` listens. A leftover socket that nothing listens on is unlinked. A live socket, or anything that isn't a socket, is left as it is, and so is the path when `--socket-path` names it; the host then runs without this socket, and `headless.log` says why. (With that `--socket-path`, `connectome quarantine` would reach `ipc.sock` and take the client's place, so don't give it.) Graceful shutdown removes it only while it is still the socket this host made. |
+| `idle-stop.sock` | `connectome stop-if-idle`'s own Unix socket (§1.2), only when the host's environment sets `CONNECTOME_IDLE_STOP=1` and the data directory is a directory of the host's user that its group and others can't write. It is placed as `quarantine.sock` is, from a private `.i-*` directory, and is left to `ipc.sock` when `--socket-path` names it. A fleet never passes `CONNECTOME_IDLE_STOP` to its children. |
 | `headless.log` | Appended to; rolled over to `headless.log.1` past 64 MiB, one generation kept. Once the child has loaded its recipe and built its framework, the headless runtime redirects `process.stdout.write` and `process.stderr.write` here, before it logs anything itself, so **nothing structured goes to stdout** — the socket is the only protocol channel. It holds the runtime's own lines (its start, recipe warnings, socket events, shutdown), written through a stream that a fast exit can cut short, and the `console.error` and `console.warn` lines from the moment the data directory is set up (the first 1,000 boot calls kept, any more counted), once the host reaches its headless runtime (a host that fails before that leaves its lines on the descriptors), which `/bug` reads a headless host's errors from (after a live rollover, `headless.log.1` too, back to its marker); Bun's `console.*` doesn't go through those methods, so those two levels are routed here as well and still print to the descriptors, while `console.log`, `info` and `debug` go to the descriptors alone: for a fleet child, `startup.log`. |
 | `headless.pid` | The child's PID; removed on graceful shutdown. Adoption uses the PID persisted in the parent's own state; the parent reads this file only to confirm a leftover belongs to the dead child it tracks before removing it (§4.3). |
 | `self-restart.json`, `self-restart.last.json` | With `modules.selfRestart`: a pending `lifecycle--restart` request (stamped with how the process exited), and the last completed one, which the cooldown is measured from. The next process's lifecycle module moves the first to the second at start. |
@@ -72,7 +73,7 @@ emitted, the replay ends with `lifecycle` `replay-truncated` saying how many
 were cut. After that, events emitted while no client is connected are
 dropped, not buffered: a later client sends `describe` for a `snapshot`.
 
-**Shutdown.** A shutdown starts on `{"type":"shutdown"}`, on `/quit` sent as a `command`, on SIGTERM or SIGINT, or on `--exit-when-idle`. An agent's armed self-restart (`modules.selfRestart`) starts one too. It waits until the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, including a running background script. An update's switch starts one too, whether a person asked for it or an agent armed it (`modules.selfUpdate`).
+**Shutdown.** A shutdown starts on `{"type":"shutdown"}`, on `/quit` sent as a `command`, on SIGTERM or SIGINT, or on `--exit-when-idle`. An agent's armed self-restart (`modules.selfRestart`) starts one too. It waits until the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, including a running background script. An update's switch starts one too, whether a person asked for it or an agent armed it (`modules.selfUpdate`). `connectome stop-if-idle` starts one of its own (§1.2).
 
 The child emits
 `lifecycle:exiting`; from then on it starts no session switch, and one under
@@ -139,6 +140,58 @@ without a `corrId` is logged and dropped.
   can answer `released`.
 - `released` says only that the record is gone: it starts no summary, and says
   nothing of whether the span is compressed or its debt paid.
+
+### 1.2 Idle-stop socket
+
+`connectome stop-if-idle` (src/cli/stop-if-idle.ts) talks to `idle-stop.sock`
+(src/idle-stop.ts), not to `ipc.sock`, so it takes no client's place. A
+connection carries one request line and gets one answer line, then closes:
+
+```json
+{"v":1,"id":"j7","op":"stop-if-idle"}
+{"v":1,"id":"j7","result":"busy","reason":"turn"}
+{"v":1,"id":"j7","result":"closed","pid":123,"boot":"<boot id>","session":"<session id>"}
+```
+
+- The request has exactly the keys `v` (1), `id` (1 to 64 of `A-Z a-z 0-9 _ -`)
+  and `op` (`stop-if-idle`). Anything else is answered `refused` with
+  `reason` `malformed`, `version` or `op`, and `id` only when the request's
+  was valid. A line over 4 KiB is refused `malformed`; a connection that
+  sends no line within 5 s is closed unanswered. Lines after the first are
+  not read.
+- The host decides when it reads the request, and never later. `busy`
+  (exit 3 from the command) names the first thing in flight: `turn`, `retry`,
+  `text`, `command`, `queue`, `gated`, `parked`, `script`, `subagent`,
+  `switch`, `operator`, `credential`, `quarantine-release`, `update`,
+  `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
+  `stream`, `provider`, `budget-hold`, `gate`, `context-maintenance`, or
+  `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
+  idle and nothing in flight, a background script included) since it last saw
+  work: an inference start, a text, a command that isn't a read, a session
+  switch's new framework, or a gap of over 300 ms between its samples. Quiet
+  doesn't need a turn to have happened first. The host keeps serving and
+  arms nothing.
+- `refused` names why this path doesn't apply: `stopping` (another stop
+  started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
+  `extensions`, `no-resident`, or `unreadable` when a count the host reads
+  can't be read.
+- Otherwise, in the same synchronous step, the host marks itself stopping
+  and calls `framework.stop()`, without the 50 ms `exiting` wait or the
+  notices home drain of §1's shutdown. It then emits `lifecycle:exiting` with
+  `reason: "stop-if-idle"`, refuses every later `ipc.sock` line but
+  `subscribe` and `describe` (a `command` with a `corrId` hears
+  `command-done` with `refused: true`), and answers later requests
+  `refused`, `stopping`. A SIGTERM, a `shutdown` or an update's stop in the
+  meantime joins this stop rather than starting another.
+- Once `framework.stop()` has resolved, its store reads closed and no
+  `ops:alert` of kind `store-held-lost` came while it stopped, the host
+  removes `ipc.sock`, `quarantine.sock` and `headless.pid`, waits for
+  `headless.log` as §1 says, answers `closed` with its `pid`, boot id and the
+  session that was active, and exits 0. Otherwise it answers `failed` with
+  `reason` `framework-stop`, `store-open` or `store-held-lost`, and exits 1.
+  It finishes the same way when the client has gone.
+- `closed` says the framework stopped cleanly, not that every accepted
+  delivery was persisted. Only the supervisor can tell how the process exited.
 
 ---
 
