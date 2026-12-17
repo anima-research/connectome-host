@@ -374,8 +374,8 @@ const UNNAMED_LAUNCHER = 'agent';
 const RESUME_AFTER_RESTART_DELAY_MS = 30_000;
 const RESUME_AFTER_RESTART_MAX_INCARNATION = 6;
 
-/** Whether resumeAfterRestart resumes a run the restart cut off (`resumesInterrupted` of the framework's config). */
-export function resumesAfterRestart(record: AgentRecord): boolean {
+/** Whether resumeAfterRestart resumes a run the restart cut off. */
+function resumesAfterRestart(record: AgentRecord): boolean {
   const meta = record.metadata as { subagent?: unknown; launch?: unknown } | undefined;
   return typeof meta?.subagent === 'string' && meta.launch !== undefined && record.incarnation < RESUME_AFTER_RESTART_MAX_INCARNATION;
 }
@@ -1111,6 +1111,17 @@ export class SubagentModule implements Module {
   private readonly constructedAt = Date.now();
   private resumeTimer: ReturnType<typeof setTimeout> | null = null;
   private resumeAfterRestartDelayMs = RESUME_AFTER_RESTART_DELAY_MS;
+  /** Runs whose launcher the framework's restart notice has told that the host resumes them. */
+  private readonly toldOfResume = new Set<string>();
+  /**
+   * `resumesInterrupted` of the framework's config. The framework asks it only of runs its restart notice names,
+   * and that leaves out a run whose end a normal stop had already reported: resumeCutByRestart tells of those.
+   */
+  readonly resumesInterrupted = (record: AgentRecord): boolean => {
+    if (!this.config.resumeAfterRestart || !resumesAfterRestart(record)) return false;
+    this.toldOfResume.add(record.name);
+    return true;
+  };
 
   constructor(config: SubagentModuleConfig = {}) {
     this.config = config;
@@ -3249,8 +3260,7 @@ export class SubagentModule implements Module {
           continue;
         }
         console.error(`[subagent] resumed '${name}', cut off by the restart, for ${launcher ?? UNNAMED_LAUNCHER}`);
-        // The framework's own notice has named a run whose result returns as a message.
-        if (launcher && record.relationships.resultTo?.as !== 'message') resumed.set(launcher, [...(resumed.get(launcher) ?? []), name]);
+        if (launcher && !this.toldOfResume.has(record.name)) resumed.set(launcher, [...(resumed.get(launcher) ?? []), name]);
       } catch (err) {
         failed(err instanceof Error ? err.message : String(err));
       }

@@ -56,7 +56,7 @@ import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type M
 import { resolve, join, basename } from 'node:path';
 import { appendFile, mkdir, stat, rename } from 'node:fs/promises';
 import { readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { SubagentModule, resumesAfterRestart } from './modules/subagent-module.js';
+import { SubagentModule } from './modules/subagent-module.js';
 import { historyModuleOptions, assertSemanticSearchRegistered } from './history-semantic.js';
 import { LessonsModule } from './modules/lessons-module.js';
 import { RetrievalModule } from './modules/retrieval-module.js';
@@ -586,7 +586,7 @@ agents: [agentConfig],
     ...dendriteCreateOptions(recipe, model, timeZone, extensionRegistry),
     ...(toolClassConfig(recipe) as object),
     ...externalContentOption(recipe),
-    ...(typeof recipe.modules?.subagents === 'object' && recipe.modules.subagents.resumeAfterRestart ? { resumesInterrupted: resumesAfterRestart } : {}),
+    ...(subagentModule ? { resumesInterrupted: subagentModule.resumesInterrupted } : {}),
     maintenanceIntervalMs: recipe.maintenanceIntervalMs,
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,
