@@ -99,6 +99,28 @@ describe('JSON the host rewrites through writeJsonAtomic', () => {
       // A loop of links is the path's own error, not taken for a file not there yet.
       symlinkSync(join(dir, 'loop.json'), join(dir, 'loop.json'));
       expect(() => writeJsonAtomic(join(dir, 'loop.json'), { n: 4 }, undefined, { followLink: true })).toThrow(/ELOOP/);
+      // (The link texts are literal: path.join would fold the `..` away.) A link's text with `..` after a
+      // missing component is the kernel's ENOENT, as opening it would be:
+      // folded as text it mapped the link onto itself, and the save never returned (#741 R5-1).
+      symlinkSync('missing/../self.json', join(dir, 'self.json'));
+      expect(() => writeJsonAtomic(join(dir, 'self.json'), { n: 5 }, undefined, { followLink: true })).toThrow(/ENOENT/);
+      symlinkSync('missing/../pair-b.json', join(dir, 'pair-a.json'));
+      symlinkSync(join(dir, 'pair-a.json'), join(dir, 'pair-b.json'));
+      expect(() => writeJsonAtomic(join(dir, 'pair-a.json'), { n: 6 }, undefined, { followLink: true })).toThrow(/ENOENT/);
+      // Two links to each other, both to files not there: the hops are bounded, as the kernel bounds them.
+      symlinkSync(join(dir, 'ring-b.json'), join(dir, 'ring-a.json'));
+      symlinkSync(join(dir, 'ring-a.json'), join(dir, 'ring-b.json'));
+      expect(() => writeJsonAtomic(join(dir, 'ring-a.json'), { n: 7 }, undefined, { followLink: true })).toThrow(/ELOOP/);
+      // `..` after a component that is itself a link walks that link first: the file is made where the kernel
+      // makes it (beside the link's target), not beside the link's own directory, where it left the link dangling.
+      mkdirSync(join(dir, 'd'));
+      mkdirSync(join(dir, 'elsewhere', 'deep'), { recursive: true });
+      symlinkSync(join(dir, 'elsewhere', 'deep'), join(dir, 'd', 'sub'));
+      symlinkSync('sub/../f.json', join(dir, 'd', 'idx.json'));
+      writeJsonAtomic(join(dir, 'd', 'idx.json'), { n: 8 }, undefined, { followLink: true });
+      expect(readFileSync(join(dir, 'elsewhere', 'f.json'), 'utf-8')).toBe('{\n  "n": 8\n}\n');
+      expect(readFileSync(join(dir, 'd', 'idx.json'), 'utf-8')).toBe('{\n  "n": 8\n}\n');
+      expect(lstatSync(join(dir, 'd', 'f.json'), { throwIfNoEntry: false })).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
