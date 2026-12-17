@@ -16,6 +16,10 @@ export const HOST_VARIABLES = [
 
 const MAX_PRINTED = 64 * 1024;
 
+/** Ends each command that still runs. The host does it on exit: they are in process groups of their own, which no signal to its group reaches. */
+const running = new Set<() => void>();
+process.on('exit', () => { for (const end of running) end(); });
+
 /** A server's `accessProvider` from its `tokenCommand`, which gets the environment a stdio server would.
  *  A failure is logged here, since agent-framework logs only its length, and without the command's
  *  output, which may hold a credential. */
@@ -35,6 +39,7 @@ export function tokenCommandProvider(
       if (child.pid === undefined) return;
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none of it is left */ }
     };
+    running.add(endGroup);
     let printed = '';
     let limit: ReturnType<typeof setTimeout> | undefined;
     const failure = await new Promise<string | undefined>((end) => {
@@ -50,6 +55,7 @@ export function tokenCommandProvider(
     });
     clearTimeout(limit);
     if (failure !== undefined) endGroup();
+    running.delete(endGroup);
     child.stdout.destroy();
     const token = printed.trim();
     const why = failure ?? (token === '' ? 'printed nothing'
