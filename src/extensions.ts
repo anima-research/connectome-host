@@ -63,7 +63,10 @@ export interface ModuleFactoryContext {
   /** Resolved agent model id. */
   model: string;
   /** The recipe's `agent.denyTools`. A module that sets `denyToolsAtDispatch`
-   *  on an agent it derives replaces the inherited list, so it should add these. */
+   *  on an agent it derives replaces the inherited list, so it should add these.
+   *  An entry of its own passes to that agent's subagents only if the tool is in
+   *  the tool list when they start. A server's dynamic (toolset) tools, and the
+   *  tools of a server that connects later, aren't. */
   denyTools: readonly string[];
   /** The declaring extension entry's `config` blob, verbatim. */
   config: Record<string, unknown>;

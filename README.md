@@ -501,19 +501,26 @@ the exception: they take bare names, as the server exports them.
 same goes for its forks, its subagents and the agents that `conversations`
 starts. The tools stay listed. An entry is a tool's whole model-facing name,
 letter case included, never a pattern. The start warns of an entry that matches
-no tool the host lists.
+no tool the host lists. A server's dynamic (toolset) tool gets that warning too,
+and is refused all the same.
 
 The list refuses calls by name. It doesn't cover:
 
-- **Other hosts.** A fleet child follows its own recipe. Set
-  `modules.fleet.allowedRecipes`, or deny `fleet--launch` too.
+- **Other hosts.** A fleet child follows its own recipe: give each child recipe
+  the same `denyTools`, or deny `fleet--launch`, `fleet--send` and
+  `fleet--command` too (`fleet--command` can run `/puppet` in a child).
 - **New names.** With `modules.mcplAdmin` on, `mcpl-admin--mcpl_deploy` can run
   a server again under another prefix, so deny it too.
 - **Extensions.** A call that a module makes itself isn't checked, and an agent
   that an extension creates with `createEphemeralAgent` has only the list the
-  extension gives it.
+  extension gives it. An entry that an extension adds to an agent it derives
+  passes to that agent's subagents only if the tool is in the tool list when
+  they start. A server's dynamic (toolset) tools, and the tools of a server that
+  connects later, aren't.
 - **Other ways to the same thing.** `fetch--fetch` with `local: true` reads
-  workspace files even where `workspace--read` is denied.
+  workspace files even where `workspace--read` is denied, and
+  `channel-mode--set_channel_mode` adds and removes its own wake rule even where
+  `wake_add_rule` and `wake_remove_rule` are.
 
 For an MCPL server's tool, `disabledTools` on the server's entry is stronger: it
 takes the tool away from every agent.
