@@ -2661,17 +2661,6 @@ const dendrite = z.strictObject({
   collapseDerivationNoticesAfter: numberWhere('a non-negative integer', (v) => Number.isInteger(v) && v >= 0).optional(),
 }, takes('an object'));
 
-export type RecipeExternalContent = z.output<typeof externalContent>;
-const serverIds = () => listOf(nonEmptyText(), 'a list of server ids');
-const externalContent = z.strictObject({
-  sources: serverIds(),
-  toolServers: serverIds().optional(),
-  hostLinePattern: textWhere('a regular expression that is valid with the u flag, without slashes or flags', (s) => {
-    try { new RegExp(s, 'iu'); return s !== '' && !/^\/.*\/[a-z]*$/.test(s); } catch { return false; }
-  }).optional(),
-  exemptTags: mapOf(listOf(nonEmptyText(), 'a list of tags'), 'an object of server id → tags').optional(),
-}, takes('an object'));
-
 const TOOL_CLASS_LIST = `a non-empty list of: ${TOOL_CLASSES.join(', ')}`;
 const toolClassOverrides = mapOf(listOf(oneOf(TOOL_CLASSES), TOOL_CLASS_LIST).min(1, takes(TOOL_CLASS_LIST)), 'an object of pattern → classes')
   .check(rule<Record<string, unknown>>([''], (t) =>
@@ -2726,8 +2715,6 @@ const recipeShape = {
    *  `collapseDerivationNoticesAfter`, which only spaces those lines out, has no
    *  effect here. */
   dendrite: dendrite.optional(),
-  /** agent-framework's `externalContent`; see README. */
-  externalContent: externalContent.optional(),
   /**
    * MCPL RFC-008 operator class overrides: tool-name pattern → classes. The
    * highest-precedence source of a tool's class, and the way to class
