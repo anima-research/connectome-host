@@ -289,8 +289,9 @@ function thinkingOf(recipe: Recipe): number | undefined {
  *  (heldToOutput, per launch). The default model is
  *  modules.subagents.defaultModel, else the agent's, as subagentModuleConfig
  *  resolves it. Undefined where the setting fits, is unset, or the host
- *  doesn't know the model's output. Not a refusal: no launch sends the
- *  setting as written, so the host runs. */
+ *  doesn't know the model's output. Not a refusal: no launch on that model
+ *  sends the setting as written (one that names a model with a larger output
+ *  may), so the host runs. */
 export function subagentHoldLine(recipe: Recipe, agentModel: string): string | undefined {
   const raw = recipe.modules?.subagents;
   const subagents = typeof raw === 'object' && raw !== null ? raw : {};
