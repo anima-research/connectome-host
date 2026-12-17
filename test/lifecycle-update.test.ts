@@ -147,7 +147,7 @@ function residentHost(options: {
   root: string | null; dataDir?: string; supervisedLine?: boolean; holders?: string[]; scripts?: number;
   mode?: 'service' | 'terminal'; versions?: string[]; costs?: Costs; installOps?: InstallOps;
   grants?: { selfRestart?: boolean; selfUpdate?: boolean }; state?: SelfRestartState; fleet?: SwitchFleet;
-  clock?: { now: number }; retryMs?: number; stopping?: () => boolean; noStop?: boolean; registryDown?: boolean;
+  clock?: { now: number }; monotonic?: () => number; retryMs?: number; stopping?: () => boolean; noStop?: boolean; registryDown?: boolean;
   log?: (line: string) => void; installCommand?: string; bunFloor?: string;
 }) {
   const stops: string[] = [];
@@ -169,6 +169,7 @@ function residentHost(options: {
       : registry(options.versions ?? ['0.14.1', '0.15.0'], options.costs, options.bunFloor),
     ...(options.installOps ? { installOps: options.installOps } : {}),
     now: () => new Date(options.clock?.now ?? Date.parse('2026-10-26T20:00:00.000Z')),
+    ...(options.monotonic ? { monotonic: options.monotonic } : {}),
     log: options.log ?? (() => {}),
     waits: { restartMs: 50, longerMs: 70, ...(options.retryMs !== undefined ? { armedRetryMs: options.retryMs } : {}) },
   });
@@ -799,26 +800,46 @@ test('a try due while an install is under way waits for a later quiet moment, an
 test('after a try finds a host busy, the next is due only once the retry interval has passed', async () => {
   const { root } = installRunning0141(['0.15.0']);
   const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
-  const host = residentHost({ root, holders: ['other-agent'], clock, retryMs: 1000 });
+  let mono = 500_000;
+  const host = residentHost({ root, holders: ['other-agent'], clock, retryMs: 1000, monotonic: () => mono });
   await host.armed();
   expect(host.update.armedDue()).toBe(true);
   await host.update.runArmed(alwaysQuiet);
   expect(host.update.armedDue()).toBe(false);
-  clock.now += 999;
+  mono += 999;
   expect(host.update.armedDue()).toBe(false);
-  clock.now += 1;
+  mono += 1;
+  expect(host.update.armedDue()).toBe(true);
+});
+
+test('a wall clock stepped after a busy try moves the next neither way: the interval runs on the monotonic clock', async () => {
+  const { root } = installRunning0141(['0.15.0']);
+  const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
+  let mono = 500_000;
+  const host = residentHost({ root, holders: ['other-agent'], clock, retryMs: 1000, monotonic: () => mono });
+  await host.armed();
+  await host.update.runArmed(alwaysQuiet);
+  expect(host.update.armedDue()).toBe(false);
+  // NTP steps the wall clock forward two hours; no monotonic time has passed, so no try is due sooner.
+  clock.now += 2 * 60 * 60_000;
+  expect(host.update.armedDue()).toBe(false);
+  // Then back four hours; 999 ms of monotonic time have passed.
+  clock.now -= 4 * 60 * 60_000; mono += 999;
+  expect(host.update.armedDue()).toBe(false);
+  mono += 1;
   expect(host.update.armedDue()).toBe(true);
 });
 
 test('with no interval set, the next try after a busy one is due a minute later, not sooner', async () => {
   const { root } = installRunning0141(['0.15.0']);
   const clock = { now: Date.parse('2026-10-26T20:00:00.000Z') };
-  const host = residentHost({ root, holders: ['other-agent'], clock });
+  let mono = 500_000;
+  const host = residentHost({ root, holders: ['other-agent'], clock, monotonic: () => mono });
   await host.armed();
   await host.update.runArmed(alwaysQuiet);
-  clock.now += 59_999;
+  mono += 59_999;
   expect(host.update.armedDue()).toBe(false);
-  clock.now += 1;
+  mono += 1;
   expect(host.update.armedDue()).toBe(true);
 });
 

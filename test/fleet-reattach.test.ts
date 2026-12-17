@@ -249,13 +249,13 @@ test('the bound holds only within its window: a later close connects again, and 
   expect(bounds()).toBe(0);
   fleet.reopenWindowMs = 60_000;
   await Bun.sleep(50);
-  const closing = Date.now();
+  const closing = performance.now();
   const holder = await leaf.takeover();
   await until(() => bounds() === 1, 'the bound');
   const bound = leaf.child.closingAgainUntil as number;
   expect(bound).toBeGreaterThanOrEqual(closing + 60_000);
-  expect(bound).toBeLessThanOrEqual(Date.now() + 60_000);
-  leaf.child.closingAgainUntil = Date.now();
+  expect(bound).toBeLessThanOrEqual(performance.now() + 60_000);
+  leaf.child.closingAgainUntil = performance.now();
   expect(await call('send', { name: 'leaf', content: 'after the window' })).toMatchObject({ success: true });
   await until(() => leaf.connections() === 7, "the call's connect");
   await until(() => leaf.texts().includes('after the window'), 'the child taking the text');
@@ -582,6 +582,25 @@ test('fleet--await on a child last seen idle, whose connection is lost and not w
   const waited = await call('await', { names: ['idle'], timeoutMs: 20_000 });
   expect(waited.success).toBe(false);
   expect(waited.error).toStartWith("No idle of child 'idle' can reach this host, since it is ready, but its connection");
+}, 30_000);
+
+test('the reopen window is measured on the monotonic clock: a wall clock stepped back binds no close made after it', async () => {
+  const { fleet, launch, logged } = setup();
+  const bounds = () => logged.filter((line) => line.includes('another client may hold')).length;
+  const leaf = await launch('leaf');
+  fleet.reopenWindowMs = 100;
+  await leaf.cut();
+  await until(() => leaf.connections() === 2 && leaf.child.socket !== null, 'the parent connecting again');
+  await Bun.sleep(150);
+  // The wall clock steps back an hour after the window has passed. On that clock the next close reads as an hour
+  // before the connect, "within 100 ms" of it, and the child would be left closed as held by another client.
+  const realNow = Date.now;
+  Date.now = () => realNow() - 60 * 60_000;
+  try {
+    await leaf.cut();
+    await until(() => leaf.connections() === 3 && leaf.child.socket !== null, 'a close after the window connecting again under the stepped clock');
+  } finally { Date.now = realNow; }
+  expect(bounds()).toBe(0);
 }, 30_000);
 
 test("fleet--relay passes on only a reply made since this host's connection to the child last opened", async () => {
