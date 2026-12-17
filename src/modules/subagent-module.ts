@@ -2314,7 +2314,8 @@ export class SubagentModule implements Module {
     const budget = kind === 'fork' ? Math.round(parentBudget * 1.1) : parentBudget;
     const parentRoom = budget - Math.max(4_000, parent.maxTokens);
     const window = getDefaultModelLimits(model)?.maxContextTokens;
-    const cap = kind === 'spawn' && window !== undefined && this.config.provider === 'anthropic' ? Infinity : Math.max(this.maxPromptTokens, kind === 'fork' ? budget : 0);
+    // Local patch: nor does a spawn on its parent's own model need the cap, whose window holds the parent's budget already.
+    const cap = kind === 'spawn' && (model === parent.model || (window !== undefined && this.config.provider === 'anthropic')) ? Infinity : Math.max(this.maxPromptTokens, kind === 'fork' ? budget : 0);
     const beside = this.estimatePromptTokens(systemPrompt, [], this.requestTools(parent));
     const room = Math.min(parentRoom, Math.min(cap, (window ?? Infinity) - maxTokens) - beside);
     if (room <= DEFAULT_MESSAGE_ROOM) return {};

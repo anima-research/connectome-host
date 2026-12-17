@@ -111,7 +111,10 @@ describe("a spawn's room for messages that wait for their summary", () => {
     expect(small.budget).toBeGreaterThan(180_000);
     expect(small.budget).toBeLessThan(200_000);
 
-    for (const [model, provider] of [['mock', 'anthropic'], ['claude-opus-4-6', 'openrouter']] as const) {
+    // On its parent's own model, whose window holds that budget, whoever the provider is.
+    expect(await spawn(400_000, 1, { model: 'mock' }, 'openrouter')).toEqual({ error: undefined, missing: [], budget: 400_000, recentWindow: 80_000 });
+
+    for (const [model, provider] of [['another-model', 'anthropic'], ['claude-opus-4-6', 'openrouter']] as const) {
       const unknown = await spawn(400_000, 1, { model, maxTokens: 32_000 }, provider);
       expect(unknown).toMatchObject({ error: undefined, missing: [], recentWindow: 80_000 });
       expect(unknown.budget).toBeGreaterThan(200_000);
