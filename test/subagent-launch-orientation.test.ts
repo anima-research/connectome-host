@@ -235,14 +235,13 @@ describe('fork orientation', () => {
       expect(block).toContain("Launch of fork 'scout', as resolved at its subagent--fork call (toolu_fork_1):");
       expect(block).toContain('- Lineage: forked from stream "parent"; depth 1 of 3. When the fork starts, it inherits that stream\'s compiled context, even if the stream has ended by then: through this call\'s exchange if the call is in that context then, and otherwise all of it as it is then.');
       expect(line(block, '- Against the parent at the call')).toBe(
-        '- Against the parent at the call: Differs in model, strategy type and stream budget. ' +
+        '- Against the parent at the call: Differs in model, strategy type, context budget and stream budget. ' +
         'Same: provider connection, system prompt, output limit, prose routing and tool rules. ' +
-        "Not compared: head window, recent window, message cap and compression model (the parent doesn't report them), " +
-        'and context budget (set when the stream starts).',
+        "Not compared: head window, recent window, message cap and compression model (the parent doesn't report them).",
       );
       expect(block).toContain("- Model: mock-alt (the parent's: mock).");
       expect(block).toContain("- Provider: mock, on the same connection as the parent's.");
-      expect(block).toContain("- Recent window: 80,000 tokens (the parent's isn't reported).");
+      expect(block).toContain("- Recent window: 90,000 tokens (the parent's isn't reported).");
       expect(block).toContain("- Head window: 2,000 tokens (the parent's isn't reported).");
       expect(block).toContain("- Compression model: mock-alt (the parent's isn't reported).");
       expect(block).toContain("- Output limit: 256 tokens, the same as the parent's.");
@@ -253,13 +252,13 @@ describe('fork orientation', () => {
       const run = h.runs[0]!;
       expect(run.proseRouting).toBe('locus');
       expect(run.strategyConfig).toStrictEqual({
-        headWindowTokens: 2_000, recentWindowTokens: 80_000, compressionModel: 'mock-alt', autoTickOnNewMessage: true,
+        headWindowTokens: 2_000, recentWindowTokens: 90_000, compressionModel: 'mock-alt', autoTickOnNewMessage: true,
       });
       expect(run.launchAsStored).toContain('Two parallel streams of you continue from this point');
       expect(run.launchAsStored).toContain(block);
       const start = startSection(run.launchAsStored);
       expect(start).toContain(CUT_AT_EXCHANGE);
-      expect(start).toContain("- Context budget: 100,000 tokens (the parent's at the call: 100,000 tokens).");
+      expect(start).toContain("- Context budget: 106,256 tokens (the parent's at the call: 100,000 tokens).");
       expect(start).toContain(`- Tools: ${run.surface.length} available to this stream, the same set the parent stream has now.`);
     } finally {
       await h.cleanup();
@@ -270,7 +269,7 @@ describe('fork orientation', () => {
     const h = await makeHarness({
       parent: {
         maxStreamTokens: 500_000,
-        strategy: new KnowledgeStrategy({ headWindowTokens: 2_000, recentWindowTokens: 80_000, maxMessageTokens: 10_000 }),
+        strategy: new KnowledgeStrategy({ headWindowTokens: 2_000, recentWindowTokens: 90_000, maxMessageTokens: 10_000 }),
       },
     });
     try {
@@ -280,13 +279,12 @@ describe('fork orientation', () => {
       await h.asyncPromise('twin');
       const block = launchBlock(res.data as string);
       expect(line(block, '- Against the parent at the call')).toBe(
-        '- Against the parent at the call: Same: model, provider connection, system prompt, strategy type, ' +
+        '- Against the parent at the call: Differs in context budget. Same: model, provider connection, system prompt, strategy type, ' +
         'recent window, message cap, stream budget, output limit, prose routing and tool rules. ' +
-        "Not compared: head window and compression model (the parent doesn't report them), " +
-        'and context budget (set when the stream starts).',
+        "Not compared: head window and compression model (the parent doesn't report them).",
       );
       expect(block).toContain('- Strategy: a fresh knowledge instance, the same type as the parent\'s.');
-      expect(block).toContain("- Recent window: 80,000 tokens, the same as the parent's.");
+      expect(block).toContain("- Recent window: 90,000 tokens, the same as the parent's.");
       expect(h.runs[0]!.launchAsStored).toContain(block);
     } finally {
       await h.cleanup();
@@ -301,7 +299,7 @@ describe('fork orientation', () => {
       const res = await h.subagent.handleToolCall(call('fork', 'toolu_fork_4', input));
       await h.asyncPromise('critic');
       const block = launchBlock(res.data as string);
-      expect(line(block, '- Against the parent at the call')).toContain('Differs in system prompt, strategy type, stream budget and output limit.');
+      expect(line(block, '- Against the parent at the call')).toContain('Differs in system prompt, strategy type, context budget, stream budget and output limit.');
       expect(block).toContain('- System prompt: overridden for this fork.');
       expect(block).toContain("- Output limit: 128 tokens (the parent's: 512 tokens).");
 
@@ -311,7 +309,7 @@ describe('fork orientation', () => {
       await h.asyncPromise('echo');
       const echoBlock = launchBlock(echoed.data as string);
       expect(echoBlock).toContain("- System prompt: the parent's.");
-      expect(line(echoBlock, '- Against the parent at the call')).toContain('Differs in strategy type, stream budget and output limit.');
+      expect(line(echoBlock, '- Against the parent at the call')).toContain('Differs in strategy type, context budget, stream budget and output limit.');
     } finally {
       await h.cleanup();
     }
@@ -1097,7 +1095,7 @@ describe('a queued launch', () => {
         "Not compared: head window and compression model (the parent doesn't report them).",
       );
       const [, budget] = block.match(/- Context budget: ([\d,]+) tokens \(the parent's: 220,000 tokens\)\./)!;
-      expect(block).toMatch(/- Recent window: 1\d\d,\d{3} tokens \(the parent's: 41,000 tokens\)\./);
+      expect(block).toMatch(/- Recent window: 2\d\d,\d{3} tokens \(the parent's: 41,000 tokens\)\./);
       expect(block).toContain("- Message cap: 10,000 tokens (the parent's: 17,000 tokens).");
 
       h.framework.getAgent('parent')!.maxStreamTokens = 777_000;
