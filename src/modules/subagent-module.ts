@@ -67,6 +67,17 @@ export interface SubagentModuleConfig {
   timeZone?: string;
 }
 
+/** A fork's new store has no calibration, so it would price its copy of the
+ *  parent's context at the base estimate until its first provider sample. */
+function inheritParentCalibration(
+  child: { getStrategy(): unknown },
+  parent: { getRenderStats(): { calibration?: { multiplier?: number } } | null },
+): void {
+  const multiplier = parent.getRenderStats()?.calibration?.multiplier;
+  if (multiplier === undefined || !Number.isFinite(multiplier) || multiplier <= 0 || multiplier === 1) return;
+  (child.getStrategy() as { inheritCalibration?: (multiplier: number) => void }).inheritCalibration?.(multiplier);
+}
+
 export interface SubagentResult {
   summary: string;
   findings: string[];
@@ -3628,6 +3639,7 @@ export class SubagentModule implements Module {
               cancel.throwIfFired();
               return copyWithin(contextBudgetTokens === undefined ? DEFAULT_MESSAGE_ROOM : contextBudgetTokens - launch.maxTokens);
             }));
+            inheritParentCalibration(contextManager, parentCM);
             const cutAtCall = orient({ kind: 'cut-at-call' });
             const transformed = callToolUseId
               ? materialiseStructuralFork(
