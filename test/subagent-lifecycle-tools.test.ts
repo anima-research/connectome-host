@@ -6,7 +6,7 @@
  * resume.
  */
 import { describe, test, expect, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentFramework, workerSpec } from '@animalabs/agent-framework';
@@ -1082,6 +1082,52 @@ describe("the host's stop and a live run's record", () => {
   }, 30_000);
 });
 
+describe('a sync run moved to the background', () => {
+  test.each(['spawn', 'fork'] as const)('a %s cut off by a crash of the host is reported to its caller at the next start', async (kind) => {
+    const h = await harness();
+    let next: AgentFramework | undefined;
+    try {
+      const cm = h.framework.getAgent('parent')!.getContextManager();
+      const input = { name: 'moved-r', task: 'take your time', model: 'held', sync: true, timeoutMs: 500, ...(kind === 'spawn' ? { systemPrompt: 'p' } : {}) };
+      cm.addMessage('parent', [{ type: 'tool_use', id: 'toolu_r', name: `subagent--${kind}`, input }] as never);
+      expect(String((await h.call(kind, input, 'toolu_r')).data)).toContain('moved to background');
+      // What a crash leaves: the store as it is while the run goes on.
+      const left = `${h.storePath}-left`;
+      cpSync(h.storePath, left, { recursive: true });
+      const subagent = new SubagentModule({ provider: 'mock', parentAgentName: 'parent', defaultModel: 'mock', maxRetries: 0 });
+      next = await AgentFramework.create({
+        storePath: left,
+        membrane: new Membrane(new MockAdapter({ defaultResponse: 'ok' }), { formatter: new NativeFormatter() }),
+        agents: [{ name: 'parent', model: 'mock', systemPrompt: 'parent prompt', maxTokens: 256 }],
+        modules: [subagent as unknown as Module],
+      });
+      const told = next.getAgent('parent')!.getContextManager().getAllMessages()
+        .filter((m) => JSON.stringify(m.content).includes('the host restarted while'));
+      expect(told).toHaveLength(1);
+      expect(JSON.stringify(told[0]!.content)).toContain('moved-r');
+    } finally {
+      await next?.stop().catch(() => {});
+      await h.cleanup();
+    }
+  }, 30_000);
+
+  test('a further attempt of it returns its result as a message too', async () => {
+    let calls = 0;
+    const h = await harness({
+      responseGenerator: (r) => { if (r.model === 'held' && ++calls === 1) throw new Error('the line went idle'); return 'second attempt done'; },
+    }, { maxRetries: 1 });
+    try {
+      const moved = await h.call('spawn', { name: 'moved-2', systemPrompt: 'p', task: 'take your time', model: 'held', sync: true, timeoutMs: 500 });
+      expect(String(moved.data)).toContain('moved to background');
+      h.release();
+      await h.until(() => h.parentMessages().some((m) => m.metadata?.kind === 'agent-result'), 'the result reaches the parent');
+      const records = h.records().filter((r) => (r.metadata as { subagent: string }).subagent === 'moved-2');
+      expect(records.map((r) => r.relationships.resultTo)).toEqual([{ to: 'parent', as: 'message' }, { to: 'parent', as: 'message' }]);
+      expect(h.parentMessages().filter((m) => m.content.some((b) => b.text?.includes("[Subagent 'moved-2' returned]")))).toHaveLength(1);
+    } finally { await h.cleanup(); }
+  }, 30_000);
+});
+
 describe('what a run that ends without a result says, and to whom', () => {
   const caller = { name: 'caller', model: 'mock', systemPrompt: 'caller prompt', maxTokens: 256 };
   const bob = { name: 'bob', model: 'mock', systemPrompt: 'bob prompt', maxTokens: 256 };
@@ -1260,7 +1306,7 @@ describe('what a run that ends without a result says, and to whom', () => {
       expect(moved.success).toBe(true);
       expect(String(moved.data)).toContain('moved to background');
       const run = h.recordOf('moved-1')!;
-      expect(run.relationships.resultTo).toEqual({ to: 'caller', as: 'tool-result' });
+      expect(run.relationships.resultTo).toEqual({ to: 'caller', as: 'message' });
       h.framework.stopAgent('caller', { by: 'test' });
       await h.until(() => h.recordOf('moved-1')?.orphaned !== undefined, 'the run is orphaned');
       const adopted = await h.call('adopt', { name: 'moved-1' });
