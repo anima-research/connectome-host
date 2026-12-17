@@ -2315,7 +2315,7 @@ export class SubagentModule implements Module {
     const parentRoom = budget - Math.max(4_000, parent.maxTokens);
     const window = getDefaultModelLimits(model)?.maxContextTokens;
     // Local patch: nor does a spawn on its parent's own model need the cap, whose window holds the parent's budget already.
-    const cap = kind === 'spawn' && (model === parent.model || (window !== undefined && this.config.provider === 'anthropic')) ? Infinity : Math.max(this.maxPromptTokens, kind === 'fork' ? budget : 0);
+    const cap = kind === 'spawn' && (model === parent.model || (window !== undefined && this.config.provider === 'anthropic')) ? Infinity : kind === 'fork' ? this.forkPromptLimit(budget) : this.maxPromptTokens;
     const beside = this.estimatePromptTokens(systemPrompt, [], this.requestTools(parent));
     const room = Math.min(parentRoom, Math.min(cap, (window ?? Infinity) - maxTokens) - beside);
     if (room <= DEFAULT_MESSAGE_ROOM) return {};
@@ -2323,6 +2323,11 @@ export class SubagentModule implements Module {
       contextBudgetTokens: room + maxTokens,
       ...(kind === 'fork' ? { recentWindowTokens: SUBAGENT_STRATEGY.recentWindowTokens + room - DEFAULT_MESSAGE_ROOM } : {}),
     };
+  }
+
+  /** Local patch: the default limit rises to a fork's budget; one the host set holds. */
+  private forkPromptLimit(budget: number): number {
+    return this.config.maxPromptTokens ?? Math.max(this.maxPromptTokens, budget);
   }
 
   private resolveLaunch(
@@ -3886,7 +3891,7 @@ export class SubagentModule implements Module {
             this.estimatePromptTokens(agent.systemPrompt, messages, tools),
             this.estimatePromptTokens(agent.systemPrompt, [], tools) + (renderStats?.total.tokens ?? Infinity),
           );
-          const promptLimit = Math.max(this.maxPromptTokens, launch.strategy.contextBudgetTokens ?? 0);
+          const promptLimit = this.forkPromptLimit(launch.strategy.contextBudgetTokens ?? 0);
           if (est > promptLimit) {
             const spawn = this.spawnInstead(canSpawn, true);
             throw new SubagentFailure(
