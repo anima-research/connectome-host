@@ -90,7 +90,7 @@ import { openReadlineTerminal, type ReadlineTerminal, type ShownPrompt } from '.
 import { opsAlertLine, opsAlertOf, type OpsAlertEntry } from './state/ops-alerts.js';
 import { TURN_SETTLED_TRACES } from './state/turn-trace.js';
 import { readHostVersions, setCallLogPath, type HostVersions } from './bug-report.js';
-import { SessionManager, noStoreRefusal } from './session-manager.js';
+import { SessionManager, noStoreRefusal, SessionsIndexUnreadable } from './session-manager.js';
 import { startFramework } from './start-framework.js';
 import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
 import { stopFramework } from './stop-framework.js';
@@ -844,13 +844,13 @@ async function runPiped(app: AppContext) {
     console.log('Done.');
     const serverIds = app.framework.listMcplServers().map((s) => s.id);
     console.log(batchTeardownNotice(serverIds));
-    const session = app.sessionManager.getActiveSession();
-    if (session) {
-      const dir = mcplStderrLogDir(app.sessionManager.getStorePath(session.id));
-      const now = Date.now();
-      await mkdir(dir, { recursive: true }).catch(() => {});
-      await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
-    }
+    // The running session's id is in hand, so the index isn't read again
+    // here: one torn while the run went on is /session's refusal (#740),
+    // and the run still stops cleanly.
+    const dir = mcplStderrLogDir(app.sessionManager.getStorePath(app.frameworkSessionId));
+    const now = Date.now();
+    await mkdir(dir, { recursive: true }).catch(() => {});
+    await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
     await stopFramework(app.framework);
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
@@ -1449,7 +1449,7 @@ async function main() {
 
 main().catch(async (err) => {
   earlyTerminal?.end();
-  if (err instanceof StartRefusal) console.error(err.message);
+  if (err instanceof StartRefusal || err instanceof SessionsIndexUnreadable) console.error(err.message);
   else console.error('Fatal error:', err);
   // Headless, headless.log may still hold lines written just before the
   // failure, such as the server's error; exiting at once would drop them.
