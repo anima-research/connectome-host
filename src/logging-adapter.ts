@@ -141,7 +141,9 @@ export interface ModelThinking {
   /** It thinks, minting signed thinking, when a request carries no thinking
    *  config. */
   thinksWithoutConfig: boolean;
-  /** The provider's own refusal of a longer prompt showed its context window. */
+  /** The provider's own refusal of a longer prompt showed its context window.
+   *  A record of the measurement: the window the host passes comes from
+   *  model-limits.ts, for these models and the others alike. */
   windowShownByRefusal?: true;
 }
 

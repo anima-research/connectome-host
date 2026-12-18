@@ -752,3 +752,28 @@ describe('where the host knows no window', () => {
     });
   }
 });
+
+describe('the fit line on openai-codex', () => {
+  const line = (model: string, provider: string) => {
+    const fit = recipeFit(validateRecipe({ name: 'fit', agent: { systemPrompt: '', provider, model } }), model);
+    return fit.checked ? '' : fit.line;
+  };
+
+  test('names the window the host holds a measured model under, and that the budget is unchecked', () => {
+    for (const model of ['gpt-6.1-sol', 'gpt-6-astra']) {
+      const text = line(model, 'openai-codex');
+      expect(text).toStartWith('[fit] Not checked');
+      expect(text).toContain('before a request passes 900,000 tokens');
+      expect(text).toContain("doesn't check the budget against that");
+      expect(text).not.toContain('knows windows only');
+    }
+  });
+
+  test('is as before for an unmeasured model, and for a measured one on another provider', () => {
+    for (const [model, provider] of [['gpt-5.4', 'openai-codex'], ['gpt-6-astra', 'openai-responses']] as const) {
+      const text = line(model, provider);
+      expect(text).toContain(`The host knows windows only on provider "anthropic", and this recipe's is "${provider}".`);
+      expect(text).not.toContain('900,000');
+    }
+  });
+});

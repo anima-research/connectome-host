@@ -14,7 +14,7 @@ import {
   thinkingBindingSettings,
 } from '../src/framework-agent-config.js';
 import { validateRecipe } from '../src/recipe.js';
-import { getDefaultModelLimits } from '../src/model-limits.js';
+import { codexWindowTokens, getDefaultModelLimits } from '../src/model-limits.js';
 import { SubagentModule, describeSubagentLaunch } from '../src/modules/subagent-module.js';
 
 const DROP_BLOCK = { prefix_mismatch_behavior: 'drop_block' };
@@ -322,21 +322,52 @@ describe('thinkingBindingSettings and the agent config', () => {
     }
   });
 
-  test('a model recorded as binding without the control binds, with no window', () => {
-    for (const model of ['claude-mythos-5-2', 'claude-mythos-5-1', 'claude-opus-5-6']) {
-      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+  test('a model recorded as binding without the control binds, with the window the host has for it', () => {
+    for (const model of ['claude-mythos-5-2', 'claude-mythos-5-1']) {
+      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false }, physicalWindowTokens: 1_000_000 });
+    }
+    expect(thinkingBindingSettings('claude-opus-5-6', 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+  });
+
+  test('a model that doesn\'t bind gets its window alone on anthropic, where the host has one', () => {
+    for (const [model, window] of [
+      ['claude-opus-4-8', 1_000_000], ['claude-opus-4-6', 1_000_000], ['claude-opus-5', 1_000_000], ['claude-fable-5', 1_000_000],
+      ['claude-opus-4-5', 200_000], ['claude-sonnet-4-5', 200_000], ['claude-haiku-4-5', 200_000], ['claude-haiku-4-5-20251001', 200_000],
+    ] as const) {
+      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ physicalWindowTokens: window });
+    }
+    for (const model of ['gpt-5.4', 'claude-opus-4-1', 'claude-3-5-sonnet-20241022']) {
+      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({});
     }
   });
 
-  test('a model that doesn\'t bind gets neither', () => {
-    for (const model of ['claude-opus-4-8', 'claude-opus-5', 'gpt-5.4']) {
-      expect(thinkingBindingSettings(model, 'anthropic')).toEqual({});
+  test('a model that doesn\'t bind gets no window on another route', () => {
+    for (const provider of ['bedrock', 'openrouter', 'openai-codex', undefined]) {
+      for (const model of ['claude-opus-4-8', 'claude-haiku-4-5']) expect(thinkingBindingSettings(model, provider)).toEqual({});
     }
   });
 
   test('a model from before Claude 4.5 gets no binding and no window, as before', () => {
     for (const model of ['claude-opus-4-1', 'claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219']) {
       expect(thinkingBindingSettings(model, 'anthropic')).toEqual({});
+    }
+  });
+
+  test.each(['gpt-6.1-sol', 'gpt-6-astra'])('%s on openai-codex gets the window measured there, and no binding', (model) => {
+    expect(codexWindowTokens(model)).toBe(900_000);
+    expect(thinkingBindingSettings(model, 'openai-codex')).toEqual({ physicalWindowTokens: 900_000 });
+  });
+
+  test('the measured window is the Codex backend\'s: the same model on another route has none', () => {
+    for (const provider of ['openai-responses', 'openrouter', 'anthropic', undefined]) {
+      expect(thinkingBindingSettings('gpt-6-astra', provider)).toEqual({});
+    }
+  });
+
+  test('a model nobody measured on openai-codex has no window, a variant of a measured one included', () => {
+    for (const model of ['gpt-5.4', 'gpt-6-sol', 'gpt-6-astra-law', 'gpt-6.1-sol-20261101']) {
+      expect(codexWindowTokens(model)).toBeUndefined();
+      expect(thinkingBindingSettings(model, 'openai-codex')).toEqual({});
     }
   });
 
@@ -357,8 +388,17 @@ describe('thinkingBindingSettings and the agent config', () => {
     expect(bedrock.systemPrompt).toBe('Be yourself.');
     const older = build('claude-opus-4-8');
     expect(older.thinkingBinding).toBeUndefined();
-    expect(older.physicalWindowTokens).toBeUndefined();
+    expect(older.physicalWindowTokens).toBe(1_000_000);
+    expect(build('claude-opus-4-8', 'bedrock').physicalWindowTokens).toBeUndefined();
     expect(older.systemPrompt).toBe('Be yourself.');
+  });
+
+  test('buildFrameworkAgentConfig gives a measured model on openai-codex its window, and an unmeasured one none', () => {
+    const astra = build('gpt-6-astra', 'openai-codex');
+    expect(astra.physicalWindowTokens).toBe(900_000);
+    expect(astra.thinkingBinding).toBeUndefined();
+    expect(build('gpt-5.4', 'openai-codex').physicalWindowTokens).toBeUndefined();
+    expect(build('gpt-6-astra', 'openai-responses').physicalWindowTokens).toBeUndefined();
   });
 });
 
@@ -429,7 +469,23 @@ describe('subagents', () => {
       expect(plain.systemPrompt).toBe('Look it up.');
       const plainConfig = inner.ephemeralAgentConfig(plain, 'old-1');
       expect(plainConfig.thinkingBinding).toBeUndefined();
-      expect(plainConfig.physicalWindowTokens).toBeUndefined();
+      expect(plainConfig.physicalWindowTokens).toBe(1_000_000);
+      const small = inner.resolveLaunch('spawn', { name: 'small', systemPrompt: 'Look it up.', task: 't', model: 'claude-haiku-4-5-20251001' }, 'parent', 0);
+      expect(inner.ephemeralAgentConfig(small, 'small-1').physicalWindowTokens).toBe(200_000);
+    } finally {
+      await framework.stop();
+    }
+  });
+
+  test('a spawn on a measured openai-codex model gets its window alone, and an unmeasured one none', async () => {
+    const { framework, inner } = await harness('gpt-6-astra', 'parent', 'openai-codex');
+    try {
+      const launch = inner.resolveLaunch('spawn', { name: 'child', systemPrompt: 'Look it up.', task: 't', model: 'gpt-6-astra' }, 'parent', 0);
+      const config = inner.ephemeralAgentConfig(launch, 'child-1');
+      expect(config.physicalWindowTokens).toBe(900_000);
+      expect(config.thinkingBinding).toBeUndefined();
+      const other = inner.resolveLaunch('spawn', { name: 'other', systemPrompt: 'Look it up.', task: 't', model: 'gpt-5.4' }, 'parent', 0);
+      expect(inner.ephemeralAgentConfig(other, 'other-1').physicalWindowTokens).toBeUndefined();
     } finally {
       await framework.stop();
     }
