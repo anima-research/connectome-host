@@ -126,6 +126,8 @@ import {
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
 import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
+import { subagentHoldLine } from './recipe-fit.js';
+import { noteRecipeWarning } from './recipe-warnings.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
 import { holdBootTraces, type BootTraceHold } from './boot-traces.js';
@@ -1028,6 +1030,10 @@ async function main() {
     console.error(adaptiveRefusal + keptFactsNote(resolveModel(recipe)));
     process.exit(1);
   }
+  // A subagents' default reply size the launch holds to the model's output: said once, not refused, and
+  // noted, so the TUI shows it after its alternate screen and the runtimes' logs carry it (#757 R8-2).
+  const hold = subagentHoldLine(recipe, resolveModel(recipe));
+  if (hold !== undefined) { console.log(hold); noteRecipeWarning(hold); }
   // Once per process, before the runtimes own stderr, and into their logs:
   // a session switch builds the framework again, and the warning depends on
   // the recipe alone.
