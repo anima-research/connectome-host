@@ -684,6 +684,14 @@ export function releaseProviderWaitFor(
   };
 }
 
+/** After `set-token` replaced the token: lifts the waits stated to the old one, and has the
+ *  framework ask again now about each hold the old one's spent quota put on an agent. */
+export function releaseReplacedTokenHolds(framework: AgentFramework): void {
+  for (const { name } of framework.getAllAgents()) framework.releaseProviderWait(name, undefined, 'set-token');
+  // From agent-framework#1102 on; before it, such a hold is asked about within 10 minutes.
+  (framework as AgentFramework & { reconsultHostProviderHolds?(): unknown }).reconsultHostProviderHolds?.();
+}
+
 /** /release-provider-wait [agent] [model|*]: the typed form of
  *  releaseProviderWaitFor. No model, or `*`, lifts every model's; a lone
  *  `*` is every model of the host's agent. A model

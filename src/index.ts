@@ -123,7 +123,7 @@ import {
   recipeModel,
   runningFit,
 } from './recipe.js';
-import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
+import { createBranchState, resetBranchState, handleExport, releaseReplacedTokenHolds, type BranchState } from './commands.js';
 import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
@@ -1317,6 +1317,7 @@ async function main() {
           }
           fw.notifyOpsAlert(kind, appForAlerts.agentName, message, data);
         },
+        onReplaced: () => { if (appForAlerts) releaseReplacedTokenHolds(appForAlerts.framework); },
       })
     : null;
   credentialsRef = credentials;
