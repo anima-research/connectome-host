@@ -419,7 +419,7 @@ describe('InstructionsModule', () => {
   test('a turn whose read is late soon gets the last copy read, and none once the file is gone', async () => {
     const { reader, calls } = settledByTest();
     const mod = new QuickInstructionsModule({ agentName: 'resident' });
-    mod.contextTimeoutMs = 4_000; // a turn with a copy waits 0.4 s, and its read is reported after 3 s
+    mod.contextTimeoutMs = 4_000; // a session's first read gets 3 s, every later one 0.4 s
     await mod.start(ctx);
     mod.setWorkspace(reader);
     const first = mod.gatherContext('resident');
@@ -429,26 +429,54 @@ describe('InstructionsModule', () => {
     const late = mod.gatherContext('resident');
     const waited = new Promise((resolve) => setTimeout(() => resolve('waited as long as a first read'), 1_500));
     expect(await Promise.race([late, waited])).toEqual(injected);
+
+    calls[1]!.resolve(readOf('an edit, read late'));
+    await settle();
+    expect(textOf(await mod.gatherContext('resident'))).toContain('an edit, read late');
     expect(alerts).toEqual([]);
 
-    mod.contextTimeoutMs = 400; // reported after 0.3 s, which this read is past
-    expect(await mod.gatherContext('resident')).toEqual(injected);
+    calls[2]!.reject(missing());
+    await settle();
+    expect(await mod.gatherContext('resident')).toEqual([]);
+    expect(alerts.at(-1)!.message).toStartWith('no instructions injected: reading "instructions/AGENTS.md" hasn\'t finished after 0.4 s');
+  });
+
+  /** A turn that got the last copy while its read, `calls[1]`, goes on: it's reported 0.3 s after it began. */
+  async function turnWithLateRead() {
+    const { reader, calls } = settledByTest();
+    const mod = new QuickInstructionsModule({ agentName: 'resident' });
+    await mod.start(ctx);
+    mod.setWorkspace(reader);
+    const first = mod.gatherContext('resident');
+    calls[0]!.resolve(readOf('version one'));
+    await first;
+    expect(textOf(await mod.gatherContext('resident'))).toContain('version one');
+    expect(alerts).toEqual([]);
+    return { mod, reader, calls };
+  }
+
+  test('a late read that goes on is reported though no other turn comes', async () => {
+    await turnWithLateRead();
+    await Bun.sleep(500);
     expect(alerts).toEqual([{
       kind: 'instructions-unavailable',
       agent: 'resident',
       message: 'the last copy read was injected: reading "instructions/AGENTS.md" hasn\'t finished after 0.3 s, and no other ' +
         'read starts until it finishes, the session is switched or the host restarts',
     }]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
 
-    calls[1]!.resolve(readOf('an edit, read late'));
-    await settle();
-    expect(textOf(await mod.gatherContext('resident'))).toContain('an edit, read late');
-    expect(alerts).toHaveLength(1);
-
-    calls[2]!.reject(missing());
-    await settle();
-    expect(await mod.gatherContext('resident')).toEqual([]);
-    expect(alerts.at(-1)!.message).toStartWith('no instructions injected: reading "instructions/AGENTS.md" hasn\'t finished after 0.04 s');
+  test('a late read that finishes soon, or whose session stops, is not reported', async () => {
+    const { calls } = await turnWithLateRead();
+    calls[1]!.resolve(readOf('version two'));
+    const { mod, reader } = await turnWithLateRead();
+    await mod.stop();
+    await mod.start(ctx); // the next session
+    mod.setWorkspace(reader);
+    await Bun.sleep(500);
+    expect(alerts).toEqual([]);
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   test("a session's first read that finishes late is the copy its next late turn gets", async () => {

@@ -29,6 +29,8 @@ type DiskRead = { bytes: Buffer; size: number; truncated: boolean };
 interface PendingRead {
   outcome: Promise<{ read: DiskRead } | { error: unknown }>;
   startedAt: number;
+  /** Reports the read if it goes on too long. Set by a turn that got the last copy in its place. */
+  report?: ReturnType<typeof setTimeout>;
 }
 
 export interface InstructionsModuleConfig {
@@ -49,9 +51,10 @@ export class InstructionsModule implements Module {
 
   // agent-framework's registry skips a module whose gatherContext answers
   // after its budget, 15 s unless the module declares one. The read's own
-  // budget is part of this one (readBudgetMs), so a read that hangs raises the
-  // alert before the registry gives up on the turn. It's wall time, so a
-  // session's first read, with no copy to fall back on, must outlast a held loop.
+  // budget is part of this one (readBudgetMs), so a turn whose read hangs still
+  // goes out with the last copy, or with none and the alert. It's wall time, so
+  // a session's first read, with no copy to fall back on, gets long enough to
+  // outlast most holds of the event loop.
   readonly contextTimeoutMs: number = 15_000;
 
   private readonly path: string;
@@ -131,16 +134,16 @@ export class InstructionsModule implements Module {
     if (this.generation !== generation) return [];
     if (outcome === 'late') {
       const copy = this.lastRead;
-      // A turn with a copy lost nothing, so its read is reported only once a first read would be.
-      const lateMs = copy ? this.firstReadMs : this.readBudgetMs;
-      if (!copy || performance.now() - pending.startedAt >= lateMs) {
-        this.unavailable(
-          `reading "${this.path}" hasn't finished after ${lateMs / 1000} s, and no other read ` +
-          'starts until it finishes, the session is switched or the host restarts',
-          copy ? 'the last copy read was injected' : undefined,
-        );
+      if (!copy) {
+        this.unavailable(this.unfinishedAfter(this.readBudgetMs));
+        return [];
       }
-      return copy ? this.injectionsOf(copy) : [];
+      // A turn with a copy lost nothing, so its read is reported only once a first read would be,
+      // and by a timer, since the next turn can be hours away.
+      pending.report ??= setTimeout(() => {
+        if (this.pending === pending) this.unavailable(this.unfinishedAfter(this.firstReadMs), 'the last copy read was injected');
+      }, Math.max(0, pending.startedAt + this.firstReadMs - performance.now())).unref();
+      return this.injectionsOf(copy);
     }
     if ('error' in outcome) {
       this.unavailable(this.reasonFor(outcome.error));
@@ -213,6 +216,7 @@ export class InstructionsModule implements Module {
       startedAt: performance.now(),
     };
     void pending.outcome.then((settled) => {
+      clearTimeout(pending.report);
       if (this.pending !== pending) return; // a stop let go of it
       this.pending = null;
       this.lastRead = 'read' in settled ? settled.read : null;
@@ -233,6 +237,11 @@ export class InstructionsModule implements Module {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private unfinishedAfter(ms: number): string {
+    return `reading "${this.path}" hasn't finished after ${ms / 1000} s, and no other read ` +
+      'starts until it finishes, the session is switched or the host restarts';
   }
 
   private reasonFor(error: unknown): string {
