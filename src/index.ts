@@ -29,6 +29,7 @@
 import './bun-floor-check.js';
 import { hostMembraneRetry } from './membrane-retry.js';
 import { captureBootConsole } from './headless-boot-console.js';
+import { storeLockedRefusal } from './store-lock-refusal.js';
 import { frameworkErrorPolicy } from './framework-error-policy.js';
 import {
   BedrockAdapter,
@@ -558,6 +559,8 @@ async function createFramework(
     warnServerBoundModules(recipe, mcplServers.map((server) => server.id));
   }
 
+  // A store another process holds (a second host on this DATA_DIR) is a
+  // refusal in the host's words, with the holder from headless.pid (#822).
   const framework = await AgentFramework.create({
     storePath,
     membrane,
@@ -584,7 +587,7 @@ agents: [agentConfig],
     maintenanceIntervalMs: recipe.maintenanceIntervalMs,
     inferenceBounds: recipe.inferenceBounds,
     toolResultInlineMaxChars: recipe.toolResultInlineMaxChars,
-  });
+  }).catch((err: unknown) => { throw storeLockedRefusal(err, config.dataDir) ?? err; });
 
   try {
     // An agent-framework without the heartbeat ignores modules.heartbeat: the
