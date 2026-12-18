@@ -192,7 +192,7 @@ describe('the guarantee', () => {
       const app = {
         framework: {
           listMcplServers: () => LIVE,
-          getAllModules: () => [{ name: 'webui' }, { name: 'subscription-gc' }, { name: `${CANARY}-extension` }],
+          getAllModules: () => [{ name: 'webui' }, { name: 'subscription-gc' }, { name: 'host-main-refusal-reactions' }, { name: `${CANARY}-extension` }],
           getAgent: () => undefined,
           getAllAgents: () => [{ model: `${CANARY}-model`, maxTokens: 4096, thinking: { enabled: false }, proseRouting: 'hybrid', cacheTtl: '5m' }],
         } as unknown as AgentFramework,
@@ -207,7 +207,7 @@ describe('the guarantee', () => {
       expect(output).toContain('nothing has been sent');
       expect(output).toContain('maxTokens: 4096');
       expect(output).toContain('proseRouting: hybrid · thinking: off');
-      expect(output).toContain('modules: wake, subscription-gc, webui · custom: 1');
+      expect(output).toContain('modules: wake, host-main-refusal-reactions, subscription-gc, webui · custom: 1');
       expect(output).toContain('  It froze when the Discord server reconnected.');
       expect(output).toContain('https://github.com/anima-research/connectome-host/issues/new?template=bug_report.yml');
       const saved = readdirSync(dir).filter((name) => name.startsWith('bug-report-'));
