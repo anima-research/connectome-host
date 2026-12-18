@@ -47,4 +47,7 @@ setTimeout(async () => {
     }, 20);
   }
 }, burst > 0 ? 1500 : 100);
-await running;
+// No top-level await: with one pending, Bun keeps running through an
+// uncaught stream error, and the child would outlive the crash it stands
+// in for. The real entry has none (main().catch(...)).
+running.catch((err) => { console.error(err); process.exit(1); });
