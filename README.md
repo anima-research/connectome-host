@@ -1075,8 +1075,8 @@ cut, with a marker). A turn waits 1.5 s for its read, or 11 s for a session's
 first, then gets the last copy read, if there is one, and an edit a turn later.
 A missing or unreadable file is fail-open: no injection. A turn that goes without the document, or a
 read still going after 11 s, gives one log line and one
-`instructions-unavailable` ops alert for each reason in a session until the
-file loads again, which `instructions-unavailable-clear` stands down. A path
+`instructions-unavailable` ops alert for each reason in a session until a read
+finishes in time, when `instructions-unavailable-clear` stands it down. A path
 naming a nonexistent mount fails at recipe load — including
 on the implicit default workspace (`input` + `products`), whose mount set can
 never satisfy the default path, so declare an `instructions` mount explicitly.
