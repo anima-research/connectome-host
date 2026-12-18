@@ -493,11 +493,39 @@ function realpathOrNull(file: string): string | null {
   }
 }
 
+/** Git's repository-local variables (`git rev-parse --local-env-vars`, less
+ *  its configuration variables), which git takes over -C when they are
+ *  absolute: a hook in a linked worktree exports GIT_DIR and GIT_INDEX_FILE
+ *  so, and a tool that runs the host inside its own git call can export any
+ *  of them. With one of them inherited, the report carried another
+ *  repository's commit as connectome-host's, or called a clean checkout
+ *  modified; with GIT_OBJECT_DIRECTORY or GIT_COMMON_DIR, the status read
+ *  "unknown" (#804). Exported for the tests' own git runs. */
+export const GIT_REPOSITORY_LOCAL_VARIABLES = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_IMPLICIT_WORK_TREE', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
+  'GIT_REPLACE_REF_BASE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_PREFIX',
+];
+
+/** The environment git runs in for the host's own checkout: the host's,
+ *  without the variables that would point git at another repository. The
+ *  configuration passed in the environment (GIT_CONFIG_COUNT and the pairs,
+ *  GIT_CONFIG_PARAMETERS) is kept on purpose: an operator's safe.directory
+ *  for a checkout owned by another user travels that way, and without it the
+ *  version line would lose its commit. GIT_OPTIONAL_LOCKS=0 keeps git status
+ *  from refreshing the index under index.lock, since this runs at every start
+ *  beside whatever else works in the checkout. */
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+  for (const key of GIT_REPOSITORY_LOCAL_VARIABLES) delete env[key];
+  return env;
+}
+
 export function frameScope(root: string): FrameScope {
   const hostRoot = realpathOrNull(root) ?? root;
   let tracked: Set<string> | null = null;
   if (existsSync(join(root, '.git'))) {
-    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000 });
+    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000, env: gitEnv() });
     tracked = new Set(listed.status === 0 ? listed.stdout.split('\0').filter((name) => name !== '') : []);
   }
   const packageRoots = new Map<string, string>();
@@ -810,10 +838,10 @@ export function packageVersionsLine(packages: HostVersions['packages']): string 
 
 function hostCommit(root: string): BugReportFacts['host']['commit'] {
   if (!existsSync(join(root, '.git'))) return null;
-  const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 1000 });
+  const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 1000, env: gitEnv() });
   const sha = head.status === 0 ? head.stdout.trim() : '';
   if (!SHA.test(sha)) return null;
-  const status = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8', timeout: 1000 });
+  const status = spawnSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8', timeout: 1000, env: gitEnv() });
   return { sha, modified: status.status === 0 ? status.stdout.trim() !== '' : null };
 }
 
