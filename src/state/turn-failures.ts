@@ -3,7 +3,7 @@ import { TURN_SETTLED_TRACES, traceError } from './turn-trace.js';
 export type FailureStep =
   | { show: 'line'; text: string }
   | { show: 'count'; text: string; count: number }
-  | { show: 'ended'; attempts: number; alone: boolean; errorType?: string };
+  | { show: 'ended'; attempts: number; alone: boolean; errorType?: string; errorText?: string };
 
 export interface TurnFailures {
   onTrace(event: { type: string; agentName?: unknown; error?: unknown; errorType?: unknown }): FailureStep | null;
@@ -39,6 +39,7 @@ export function createTurnFailures(): TurnFailures {
         attempts: run ? run.attempts + (run.retrying ? 1 : 0) : 1,
         alone: !run || run.retrying,
         ...(typeof event.errorType === 'string' ? { errorType: event.errorType } : {}),
+        ...(typeof event.error === 'string' ? { errorText: event.error } : {}),
       };
     },
   };

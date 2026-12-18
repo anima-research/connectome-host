@@ -50,7 +50,7 @@ export interface CredentialInfo {
 }
 
 export const CREDENTIAL_ALERT_KINDS = [
-  'quota-spent', 'quota-unreadable', 'auth-expiring', 'auth-expired', 'auth-rejected', 'auth-login-required',
+  'quota-spent', 'quota-unreadable', 'account-refused', 'auth-expiring', 'auth-expired', 'auth-rejected', 'auth-login-required',
 ] as const;
 
 export interface ContextComposition {
@@ -141,7 +141,7 @@ const fmtUptime = (sec: number): string => {
 
 const HARD_DOWN_KINDS = new Set([
   'compression-quarantine', 'inference-exhausted', 'hard-down',
-  'quota-spent', 'auth-expired', 'auth-rejected', 'auth-login-required',
+  'quota-spent', 'account-refused', 'auth-expired', 'auth-rejected', 'auth-login-required',
 ]);
 const alertTone = (kind: string): { row: string; dot: string } =>
   HARD_DOWN_KINDS.has(kind)
