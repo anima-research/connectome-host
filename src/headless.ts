@@ -31,6 +31,7 @@
 
 // Keep this module's imports light: the headless tests start a host per test, many at once.
 import { createServer, type Socket, type Server } from 'node:net';
+import { textNotKept, StoreOutage } from './headless-text-not-kept.js';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, renameSync, statSync, fstatSync, openSync, type WriteStream } from 'node:fs';
 import { takeBootConsole } from './headless-boot-console.js';
 import { sessionMarker, rolloverNotice } from './session-marker.js';
@@ -434,6 +435,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     }
   };
   let hadAtLeastOneInference = false;
+  const storeOutage = new StoreOutage(log);
   let idleEmitted = false;
   let idleSince = 0;
   let turnWorkDoneSince = 0;
@@ -519,6 +521,15 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
 
     if (t === 'process:completed') {
       textsProcessing.delete((event as { processEvent?: unknown }).processEvent);
+      // A text the framework completed without keeping (the store refused the write) is its own event to
+      // the client, with the corrId the text carried, and one line to the operator per outage (#831).
+      const notKept = textNotKept(event);
+      if (notKept) {
+        storeOutage.failed(notKept.error);
+        emit({ type: 'text:not-kept', ...notKept });
+      } else if ((event as { processEvent?: { type?: unknown } }).processEvent?.type === 'external-message') {
+        storeOutage.kept();
+      }
     } else if (t === 'inference:started') {
       hadAtLeastOneInference = true;
       idleEmitted = false;
@@ -640,7 +651,9 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
           type: 'external-message',
           source: cmd.from === 'console' ? 'cli' : 'headless',
           content: cmd.content,
-          metadata: {},
+          // A corrId, when the client gives one, comes back on text:not-kept, so a bridge can tie the
+          // failure to what it sent (#831).
+          metadata: cmd.corrId === undefined ? {} : { corrId: cmd.corrId },
           triggerInference: true,
         });
         return;
