@@ -150,8 +150,9 @@ never do.
   publish workflow, which refuses a tag with no matching changelog section,
   builds the Web UI and checks in a job of its own that the packed release,
   which carries it in `dist/web`, installs and runs on its own
-  (`node scripts/pack-installs-alone.mjs`: the package carries the Web UI
-  and `tsconfig.json`, which consumers typecheck its source with; npm
+  (`node scripts/pack-installs-alone.mjs`: the package carries the Web UI,
+  its `THIRD-PARTY-NOTICES.txt` with a section for each package the bundle
+  holds, and `tsconfig.json`, which consumers typecheck its source with; npm
   installs the tarball alone into an empty directory and runs no install
   scripts, as npm 12 and bun install by default; bun resolves
   `src/index.ts`'s static imports there, and its dynamic ones with a
