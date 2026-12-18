@@ -213,12 +213,12 @@ export function buildMediaBlock(
   const b = block as
     | { type?: string; source?: { type?: string; data?: unknown; mediaType?: unknown } }
     | undefined;
-  if (!b || b.type !== 'image') throw new PanelError(`no image block at ${path}`, 404);
+  if (!b || (b.type !== 'image' && b.type !== 'audio')) throw new PanelError(`no image or audio block at ${path}`, 404);
   const src = b.source;
   if (src?.type !== 'base64' || typeof src.data !== 'string' || typeof src.mediaType !== 'string') {
-    throw new PanelError('image is not inline (reference-only or stripped)', 404);
+    throw new PanelError(`${b.type} is not inline (reference-only or stripped)`, 404);
   }
-  if (!src.mediaType.startsWith('image/')) throw new PanelError(`not an image media type: ${src.mediaType}`, 415);
+  if (!src.mediaType.startsWith(`${b.type}/`)) throw new PanelError(`not an ${b.type} media type: ${src.mediaType}`, 415);
   return { mediaType: src.mediaType, base64: src.data };
 }
 
