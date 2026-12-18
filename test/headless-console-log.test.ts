@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { connectWhenAccepting } from './ipc-connect.js';
 import { currentSession, parseErrorLog, rolledOverLive, type FrameScope } from '../src/bug-report.js';
 
-const scope: FrameScope = { hostRoot: '/host', tracked: null, packageRoots: new Map(), realpath: (file) => file };
+const scope: FrameScope = { hostRoot: '/host', tracked: null, unlisted: false, packageRoots: new Map(), realpath: (file) => file };
 
 /** A sparse headless.log of `bytes` (its size, not its bytes), as earlier runs
  *  would leave; `tail` is text at its end, an earlier run's last lines. */
