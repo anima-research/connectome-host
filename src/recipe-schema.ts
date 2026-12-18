@@ -2058,10 +2058,11 @@ const modulesShape = {
   /**
    * Shared operating instructions. OPT-IN — off by default. Reads a living
    * instructions document (a CLAUDE.md analogue maintained in a workspace
-   * mount) and injects its current content into EVERY agent's context on
-   * EVERY turn — the resident agent and all ephemeral subagents — via the
-   * gatherContext hook. Injections are per-turn overlays (not persisted to
-   * Chronicle), so edits to the file take effect on the next turn.
+   * mount) every turn and injects it into EVERY agent's context — the
+   * resident agent and all ephemeral subagents — via the gatherContext hook.
+   * Injections are per-turn overlays (not persisted to
+   * Chronicle), so edits to the file take effect on the next turn, or a turn
+   * later when a read is late: that turn gets the last copy read, if any.
    *
    * Requires `workspace` (the path below is a workspace mount path);
    * enabling this alongside `workspace: false` fails validation. The mount
