@@ -144,6 +144,18 @@ const timerDelay = (ms: number): number => Math.min(MAX_TIMER_MS, Math.max(0, ms
  *  to 1 ms before the time they were set for. */
 const TIMER_SLACK_MS = 2;
 
+/** The clock durations are measured on: a run's time limit, the retry gate,
+ *  the rate-limit cooldown, the startup watchdog's remainder and the zombie
+ *  sweep's silence. Monotonic, so a step of the wall clock (a fresh VM's first
+ *  NTP sync, a resume from suspend) neither times out or reclaims every running
+ *  subagent nor extends a limit. Date.now() stays for what is shown and
+ *  recorded: startedAt, lastActivityAt, completedAt (#781). */
+let monotonicNow = (): number => performance.now();
+/** For tests: the clock the durations above read, or the real one when called without. */
+export function setMonotonicNowForTests(now?: () => number): void {
+  monotonicNow = now ?? (() => performance.now());
+}
+
 const ZOMBIE_THRESHOLD_MS = 120_000;
 
 function duration(ms: number): string {
@@ -248,6 +260,8 @@ export interface ActiveSubagent {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   startedAt: number;
   lastActivityAt: number;
+  /** The last activity on the clock the zombie sweep measures silence with; lastActivityAt is the shown and recorded time. */
+  lastActivityMono: number;
   completedAt?: number;
   statusMessage?: string;
   toolCallsCount: number;
@@ -1096,7 +1110,10 @@ export class SubagentModule implements Module {
         if (!live) return;
 
         const sa = this.runningEntry(displayName);
-        if (sa) sa.lastActivityAt = Date.now();
+        if (sa) {
+          sa.lastActivityAt = Date.now();
+          sa.lastActivityMono = monotonicNow();
+        }
 
         if ((event as { type: string }).type === 'inference:usage') {
           this.noteUsageSample(live, (event as { tokenUsage?: UsageSample }).tokenUsage);
@@ -1277,6 +1294,7 @@ export class SubagentModule implements Module {
         status: pa.status === 'running' ? 'cancelled' : pa.status,
         startedAt: pa.startedAt,
         lastActivityAt: pa.lastActivityAt ?? pa.startedAt,
+        lastActivityMono: monotonicNow(),
         completedAt: pa.completedAt ?? (pa.status === 'running' ? Date.now() : undefined),
         toolCallsCount: pa.toolCallsCount,
         findingsCount: pa.findingsCount,
@@ -1653,7 +1671,7 @@ export class SubagentModule implements Module {
       const entry = this.runningEntry(displayName);
       if (!entry) continue;
 
-      const silentMs = Date.now() - entry.lastActivityAt;
+      const silentMs = monotonicNow() - entry.lastActivityMono;
       const isZombie = silentMs > ZOMBIE_THRESHOLD_MS
         && !live.currentStream
         && live.pendingToolCalls.length === 0
@@ -1758,7 +1776,7 @@ export class SubagentModule implements Module {
     this.throttled = true;
     const coolMs = deadline === undefined
       ? this.rateLimitCooldownMs
-      : Math.max(0, Math.min(this.rateLimitCooldownMs, deadline - Date.now()));
+      : Math.max(0, Math.min(this.rateLimitCooldownMs, Math.ceil(deadline - monotonicNow())));
     console.error(
       `[subagent] Rate limit hit — concurrency ${prev} → ${this.effectiveConcurrent}, ` +
       `cooling down ${coolMs}ms`
@@ -2177,10 +2195,10 @@ export class SubagentModule implements Module {
           console.error(`[subagent] ${name}: stopping the run at its time limit failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         reject(this.timedOut(kind, limitMs));
-      }, timerDelay(deadline - Date.now()));
+      }, timerDelay(deadline - monotonicNow()));
     });
     const attempt = promise.catch((err: unknown) => {
-      throw deadline - Date.now() <= TIMER_SLACK_MS ? this.timedOut(kind, limitMs) : err;
+      throw deadline - monotonicNow() <= TIMER_SLACK_MS ? this.timedOut(kind, limitMs) : err;
     });
     return Promise.race([attempt, limit]).finally(() => clearTimeout(timer));
   }
@@ -2198,7 +2216,7 @@ export class SubagentModule implements Module {
    *  run was reported timed out. */
   private watchdogsFor(deadline: number | undefined): { startupTimeoutMs: number } | undefined {
     if (deadline === undefined) return undefined;
-    return { startupTimeoutMs: Math.max(1, Math.min(30_000, deadline - Date.now())) };
+    return { startupTimeoutMs: Math.max(1, Math.min(30_000, Math.ceil(deadline - monotonicNow()))) };
   }
 
   private estimatePromptTokens(
@@ -3216,7 +3234,7 @@ export class SubagentModule implements Module {
     }
     const { waitedMs, slot } = acquired;
     const now = Date.now();
-    const entry: ActiveSubagent = { name, type: launch.kind, task: (record.metadata as { task?: string }).task ?? '', status: 'running', startedAt: now, lastActivityAt: now, toolCallsCount: 0, findingsCount: 0 };
+    const entry: ActiveSubagent = { name, type: launch.kind, task: (record.metadata as { task?: string }).task ?? '', status: 'running', startedAt: now, lastActivityAt: now, lastActivityMono: monotonicNow(), toolCallsCount: 0, findingsCount: 0 };
     try {
       this.activeSubagents.set(name, entry);
       this.slotOf.set(entry, slot);
@@ -3334,12 +3352,12 @@ export class SubagentModule implements Module {
     }
     const { waitedMs, slot } = acquired;
     const childDepth = callerDepth + 1;
-    const deadline = executionTimeoutMs === undefined ? undefined : Date.now() + executionTimeoutMs;
+    const deadline = executionTimeoutMs === undefined ? undefined : monotonicNow() + executionTimeoutMs;
 
     const now = Date.now();
     const entry: ActiveSubagent = {
       name: input.name, type: 'spawn', task: input.task,
-      status: 'running', startedAt: now, lastActivityAt: now,
+      status: 'running', startedAt: now, lastActivityAt: now, lastActivityMono: monotonicNow(),
       toolCallsCount: 0, findingsCount: 0,
     };
     const entryKey = `spawn-${input.name}`;
@@ -3412,7 +3430,7 @@ export class SubagentModule implements Module {
             );
           }
 
-          if (deadline !== undefined && Date.now() >= deadline) throw this.timedOut('spawn', executionTimeoutMs!);
+          if (deadline !== undefined && monotonicNow() >= deadline) throw this.timedOut('spawn', executionTimeoutMs!);
 
           run.started = true;
           let { speech, toolCallsCount } = await Promise.race([
@@ -3461,7 +3479,7 @@ export class SubagentModule implements Module {
           if (!retry || attempt === this.maxRetries) break;
 
           const delay = this.retryBackoff(attempt);
-          if (deadline !== undefined && Date.now() + delay >= deadline) break;
+          if (deadline !== undefined && monotonicNow() + delay >= deadline) break;
           console.error(
             `[subagent] ${input.name} attempt ${attempt + 1}/${this.maxRetries + 1} failed: ` +
             `${lastError.message}. Restarting in ${delay}ms...`
@@ -3518,12 +3536,12 @@ export class SubagentModule implements Module {
     }
     const { waitedMs, slot } = acquired;
     const childDepth = callerDepth + 1;
-    const deadline = executionTimeoutMs === undefined ? undefined : Date.now() + executionTimeoutMs;
+    const deadline = executionTimeoutMs === undefined ? undefined : monotonicNow() + executionTimeoutMs;
 
     const now = Date.now();
     const entry: ActiveSubagent = {
       name: input.name, type: 'fork', task: input.task,
-      status: 'running', startedAt: now, lastActivityAt: now,
+      status: 'running', startedAt: now, lastActivityAt: now, lastActivityMono: monotonicNow(),
       toolCallsCount: 0, findingsCount: 0,
     };
     try {
@@ -3716,7 +3734,7 @@ export class SubagentModule implements Module {
             );
           }
 
-          if (deadline !== undefined && Date.now() >= deadline) throw this.timedOut('fork', executionTimeoutMs!);
+          if (deadline !== undefined && monotonicNow() >= deadline) throw this.timedOut('fork', executionTimeoutMs!);
 
           run.started = true;
           let { speech, toolCallsCount } = await Promise.race([
@@ -3765,7 +3783,7 @@ export class SubagentModule implements Module {
           if (!retry || attempt === this.maxRetries) break;
 
           const delay = this.retryBackoff(attempt);
-          if (deadline !== undefined && Date.now() + delay >= deadline) break;
+          if (deadline !== undefined && monotonicNow() + delay >= deadline) break;
           console.error(
             `[subagent] ${input.name} attempt ${attempt + 1}/${this.maxRetries + 1} failed: ` +
             `${lastError.message}. Restarting in ${delay}ms...`
