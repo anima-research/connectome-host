@@ -120,6 +120,8 @@ interface Session {
 
 function startReadline(options: {
   crash?: boolean; background?: boolean; env?: Record<string, string>; prepare?: (dir: string) => void; holdFirstStop?: boolean;
+  /** A file to send the host's own stderr to (fd 2), with stdin and stdout on the terminal still. */
+  stderrTo?: string;
 } = {}): Session {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'readline-stderr-')));
   options.prepare?.(dir);
@@ -143,7 +145,8 @@ function startReadline(options: {
     cols: 160, rows: 50,
     data: (_terminal, data) => { screen += decoder.decode(data, { stream: true }); },
   });
-  const host = Bun.spawn([process.execPath, INDEX_PATH, recipe, '--no-tui'], {
+  const command = [process.execPath, INDEX_PATH, recipe, '--no-tui'];
+  const host = Bun.spawn(options.stderrTo ? ['sh', '-c', `exec "$0" "$@" 2>"${options.stderrTo}"`, ...command] : command, {
     cwd: dir, env: { ...process.env, DATA_DIR: dir, TERM: 'xterm-256color', ...options.env }, terminal,
   });
   return {
@@ -286,6 +289,20 @@ for (const { how, prepare, on } of UNWRITABLE) {
     }
   }, 120_000);
 }
+
+// Every write to /dev/full fails with ENOSPC, as on a full disk. With the
+// error log there and fd 2 there too, the line saying the log can't be
+// written fails as well: unheard, that error ends the process (#689).
+test.skipIf(process.platform !== 'linux')("in readline mode, a full disk under both readline-error.log and a stderr sent to a file there doesn't end the host", async () => {
+  const session = startReadline({ prepare: (dir) => { symlinkSync('/dev/full', join(dir, 'readline-error.log')); }, stderrTo: '/dev/full' });
+  try {
+    await converse(session);
+    session.type('/quit\r');
+    expect(await session.exited).toBe(0);
+  } finally {
+    await session.close();
+  }
+}, 120_000);
 
 test('in readline mode, input that ends while a session switch is under way starts no framework once the host has begun to stop, and says the switch didn\'t finish', async () => {
   const session = startReadline({ holdFirstStop: true });

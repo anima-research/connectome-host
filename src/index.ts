@@ -27,6 +27,7 @@
 
 // First, so its warning about an old Bun prints before the modules below run.
 import './bun-floor-check.js';
+import { hearStdioErrors } from './stdio-errors.js';
 import { hostMembraneRetry } from './membrane-retry.js';
 import { captureBootConsole } from './headless-boot-console.js';
 import { frameworkErrorPolicy } from './framework-error-policy.js';
@@ -946,6 +947,9 @@ let earlyTerminal: ReadlineTerminal | null = null;
 const shownPrompt: ShownPrompt = { showing: () => false, redraw: () => {} };
 
 async function main() {
+  // Before anything writes: an unheard error on stdout or stderr (a full
+  // disk under a redirected stderr) would end the host in any mode.
+  hearStdioErrors();
   // It exits as soon as what it wrote has gone out, since an extension the
   // saved recipe names can keep the process alive, as a timer can.
   if (process.argv[2] === AUDIT_STORES_FLAG) {

@@ -174,7 +174,7 @@ test("a stop during a session switch doesn't wait for it, and the switch stops w
   expect({ code, signal }).toEqual({ code: 0, signal: null });
 }, 60_000);
 
-test("a write to tui-error.log that fails (a full disk) doesn't end the TUI: the stop settles as a clean one, and the exit says once that the log stopped taking lines (#689)", async () => {
+test.skipIf(process.platform !== 'linux')("a write to tui-error.log that fails (a full disk) doesn't end the TUI: the stop settles as a clean one, and the exit says once that the log stopped taking lines (#689)", async () => {
   // Every write to /dev/full fails with ENOSPC, as on a full disk; the open itself succeeds.
   const { receipt, code, signal, stderr } = await runChild('healthy', 'quit', (dir) => symlinkSync('/dev/full', join(dir, 'tui-error.log')));
   expect(receipt).toEqual({ ...STOPPED_ONCE, status: 'fulfilled', originalError: false });

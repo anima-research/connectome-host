@@ -383,7 +383,7 @@ test("a start whose headless.log can't be opened runs with its lines on stderr, 
   }
 }, 25000);
 
-test("a write to headless.log that fails (a full disk) doesn't end the host: it runs with its lines on stderr, says so there once, and opens the file again within a MiB once writes can go through (#689)", async () => {
+test.skipIf(process.platform !== 'linux')("a write to headless.log that fails (a full disk) doesn't end the host: it runs with its lines on stderr, says so there once, and opens the file again within a MiB once writes can go through (#689)", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
   try {
     // Every write to /dev/full fails with ENOSPC, as on a full disk; the open itself succeeds.
@@ -409,7 +409,7 @@ test("a write to headless.log that fails (a full disk) doesn't end the host: it 
   }
 }, 25000);
 
-test("a full disk under both headless.log and a stderr sent to a file there doesn't end the host: it runs, takes its lines, and exits cleanly (#689)", async () => {
+test.skipIf(process.platform !== 'linux')("a full disk under both headless.log and a stderr sent to a file there doesn't end the host: it runs, takes its lines, and exits cleanly (#689)", async () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
   const full = openSync('/dev/full', 'w');
   try {
