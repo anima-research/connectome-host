@@ -1127,7 +1127,7 @@ export class WebUiModule implements Module {
     }
     if (url.pathname === '/curve') {
       return new Response(CURVE_PAGE_HTML, {
-        headers: { 'content-type': 'text/html; charset=utf-8' },
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
       });
     }
 
@@ -3663,14 +3663,14 @@ function aggregateFleetUsage(ss: SharedServerState): TokenUsage {
 
 /**
  * Vite names the files under `assets/` by their content, so they're
- * cached for good, while `index.html` is revalidated every time: with no
- * header a browser caches it heuristically.
+ * cached for good, while `index.html` is never stored: Chrome's session
+ * restore shows a `no-cache` page without revalidating it.
  */
 function cacheControlFor(path: string): string {
   if (/[\\/]assets[\\/][^\\/]+-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/.test(path)) {
     return 'public, max-age=31536000, immutable';
   }
-  return 'no-cache';
+  return 'no-store';
 }
 
 function mimeFor(path: string): string {
