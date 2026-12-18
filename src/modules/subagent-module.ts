@@ -36,6 +36,8 @@ export interface SubagentModuleConfig {
   cacheTtl?: RecipeCacheSettings['cacheTtl'];
   /** The recipe's `agent.floatingCacheMarker`, when it sets one; each subagent's config takes it as given. */
   floatingCacheMarker?: boolean;
+  /** The recipe's `agent.compressionSystemPrompt`. */
+  compressionSystemPrompt?: boolean;
   maxDepth?: number;
   currentDepth?: number;
   defaultModel?: string;
@@ -3177,6 +3179,7 @@ export class SubagentModule implements Module {
     return {
       model: launch.model,
       systemPrompt: systemPromptFor(launch.systemPrompt),
+      compressionSystemPrompt: this.config.compressionSystemPrompt,
       maxTokens: launch.maxTokens,
       maxStreamTokens: launch.maxStreamTokens,
       ...(launch.strategy.contextBudgetTokens !== undefined ? { contextBudgetTokens: launch.strategy.contextBudgetTokens } : {}),

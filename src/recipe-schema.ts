@@ -895,6 +895,9 @@ const agentShape = {
    * did not allow prompt caching" can also be account/region-dependent.
    */
   promptCaching: trueOrFalse().optional(),
+  /** Serve the agent's compressor, and each subagent's, the agent's current
+   *  system prompt (agent-framework `compressionSystemPrompt`). Default off. */
+  compressionSystemPrompt: trueOrFalse().optional(),
   /**
    * The floating prompt-cache marker: a trailing cache marker membrane tries
    * to put on the newest message of each request a native tool loop

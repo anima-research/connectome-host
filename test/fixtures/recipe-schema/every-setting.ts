@@ -26,6 +26,7 @@ export const everySetting = {
     cacheKeepalive: { enabled: true, maxIdleHours: 24, refreshAfterMinutes: 45 },
     promptCaching: true,
     floatingCacheMarker: true,
+    compressionSystemPrompt: true,
     sameRoundThinkTextPolicy: 'public',
     sameRoundSkipReplyTextPolicy: 'ask',
     proseRouting: 'locked',
