@@ -61,9 +61,9 @@ export interface CredentialSource {
   cancelLogin?(): Promise<boolean>;
   setToken?(token: string): Promise<void> | void;
   expiresAt?(): number | undefined;
-  /** Only 401/403 count as an auth verdict: an inference-only token answers
-   *  429 on the usage endpoint. */
-  probe?(): Promise<void>;
+  /** Throws on failure; only a 401/403 counts as an auth verdict. 'authenticated'
+   *  is a token that only a model call can verify. */
+  probe?(): Promise<void | 'authenticated'>;
   currentToken?(): string | undefined;
   writeBack?(): void;
 }
@@ -408,8 +408,9 @@ export class CredentialMonitor {
           if (!this.source.setToken) return done(false, `${this.source.provider} credential cannot be replaced at runtime`);
           const token = typeof params.token === 'string' ? params.token.trim() : '';
           if (!token) return done(false, 'set-token needs a non-empty token');
+          const replaced = this.bearer() !== token;
           await this.source.setToken(token);
-          return done(...(await this.settle('token replaced', id)));
+          return done(...(await this.settle('token replaced', id, replaced)));
         }
         case 'recheck': {
           if (this.unsaved !== undefined) this.source.writeBack?.();
@@ -428,7 +429,7 @@ export class CredentialMonitor {
     }
   }
 
-  private async settle(what: string, id: CredentialActionId): Promise<[boolean, string, string?]> {
+  private async settle(what: string, id: CredentialActionId, replaced = false): Promise<[boolean, string, string?]> {
     this.armExpiryTimer();
     if (!this.source.probe) {
       if (id === 'recheck') {
@@ -438,9 +439,10 @@ export class CredentialMonitor {
       return [true, `${what}; not verified (no probe for ${this.source.provider}) — the next call will tell`];
     }
     try {
-      await this.source.probe();
-      if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
-      return [true, `${what}; credential verified`];
+      const verified = await this.source.probe() !== 'authenticated';
+      // Unverified, a rejection stands unless it was of the token just replaced.
+      if ((verified || replaced) && this.state.kind.startsWith('auth-')) this.settleAfterAuth();
+      return [true, `${what}; ${verified ? 'credential verified' : "not verified (this token can't read quota) — the next model call will tell"}`];
     } catch (err) {
       if (isAuthFailure(err)) {
         const reason = err instanceof Error ? err.message : String(err);
