@@ -94,7 +94,7 @@ import { SessionManager, noStoreRefusal } from './session-manager.js';
 import { startFramework } from './start-framework.js';
 import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
 import { stopFramework } from './stop-framework.js';
-import { StartRefusal, currentForStart, releaseHere, type ReleaseHere } from './update/host.js';
+import { StartRefusal, currentForStart, isFrameworkStartRefusal, refusalLines, releaseHere, type ReleaseHere } from './update/host.js';
 import { installCommandAt } from './update/install-command-name.js';
 import { childrenFilePath, trialPlaces } from './update/contract.js';
 import { hostUpdate, hostVersionOf } from './update/update.js';
@@ -1449,7 +1449,9 @@ async function main() {
 
 main().catch(async (err) => {
   earlyTerminal?.end();
-  if (err instanceof StartRefusal) console.error(err.message);
+  // A refusal, the host's own or the framework's: its sentence, and the cause's words where the sentence lacks
+  // them; no stack (#783, #809).
+  if (err instanceof StartRefusal || isFrameworkStartRefusal(err)) for (const line of refusalLines(err)) console.error(line);
   else console.error('Fatal error:', err);
   // Headless, headless.log may still hold lines written just before the
   // failure, such as the server's error; exiting at once would drop them.
