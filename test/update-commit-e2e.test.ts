@@ -15,6 +15,7 @@ import { releaseEntry } from '../src/update/launcher.js';
 import type { SwitchRequest } from '../src/update/quiesce.js';
 import { TRIAL_LOG_LINES, type TrialLog } from '../src/update/trial-log.js';
 import { hostModeRecord, writeHostModeRecord } from './host-mode-record.js';
+import { unstamped } from './unstamped.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -82,7 +83,7 @@ function startHost(
   host.stdout!.on('data', (chunk) => { out += String(chunk); });
   // 'close' comes once the host has exited and its stdio is all read.
   const exit = new Promise<number | null>((done) => host.once('close', (code) => done(code)));
-  return { host, stderr: () => err, stdout: () => out, exit };
+  return { host, stderr: () => unstamped(err), stdout: () => unstamped(out), exit };
 }
 
 async function until(check: () => boolean, ms: number, label: string): Promise<void> {

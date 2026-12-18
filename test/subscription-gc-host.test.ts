@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectWhenAccepting } from './ipc-connect.js';
+import { unstamped } from './unstamped.js';
 
 const REPO = join(import.meta.dir, '..');
 const INDEX = join(REPO, 'src', 'index.ts');
@@ -66,7 +67,7 @@ test('a real start names the missing server once, a session switch does not agai
     streams[into] += decoder.decode();
   };
   const reading = Promise.all([read(child.stdout, 'out'), read(child.stderr, 'err')]);
-  const probes = () => streams.out.split('\n').filter((line) => line.startsWith('GC_PROBED=')).length;
+  const probes = () => unstamped(streams.out).split('\n').filter((line) => line.startsWith('GC_PROBED=')).length;
   try {
     await until(() => existsSync(join(data, 'ipc.sock')) || child.exitCode !== null, 'socket');
     expect(child.exitCode).toBeNull();
@@ -94,8 +95,8 @@ test('a real start names the missing server once, a session switch does not agai
     await child.exited;
     await reading;
   }
-  const out = streams.out.split('\n');
-  const err = streams.err.split('\n');
+  const out = unstamped(streams.out).split('\n');
+  const err = unstamped(streams.err).split('\n');
   const logged = readFileSync(log, 'utf8').split('\n');
   expect(err.filter((line) => line === startLine)).toHaveLength(1);
   expect(logged.filter((line) => line.includes(startLine))).toHaveLength(1);
