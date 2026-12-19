@@ -1,3 +1,4 @@
+import { checkPending, lockExisting } from '../backup/guard.js';
 import {
   accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
   renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync,
@@ -1041,10 +1042,19 @@ function clearLeftovers(root: string, lines: JournalLine[], ops: LauncherOps): v
   }
 }
 
-export async function decide(root: string, ops: LauncherOps): Promise<Start> {
+export async function decide(root: string, ops: LauncherOps, untilExec = false): Promise<Start> {
   takeLock(root, ops);
-  settleCopy(root, ops);
   const record = readInstall(root, ops);
+  const release = lockExisting(record.dataDir);
+  try {
+    return await decideLocked(root, ops, record);
+  } finally {
+    if (!untilExec) release();
+  }
+}
+
+async function decideLocked(root: string, ops: LauncherOps, record: InstallRecord): Promise<Start> {
+  settleCopy(root, ops);
   // A start cut between a line's write and its sync leaves it in the page
   // cache, where this start would read it and a power cut could still take
   // it: synced first, nothing acts on a line that can be lost after.
@@ -1169,6 +1179,7 @@ export function goBackFromShell(root: string, args: string[], ops: LauncherOps, 
     }
   }
   try {
+    checkPending(readInstallRecord(root).dataDir);
     const current = readCurrent(root);
     if (current === null) throw new ContractError(`this install has no ${installPaths(root).current}; run setup again`);
     const lines = readJournal(root);
@@ -1290,7 +1301,7 @@ export async function launch(root: string, argv: string[]): Promise<never> {
   }
   let start: Start;
   try {
-    start = await decide(root, ops);
+    start = await decide(root, ops, true);
   } catch (error) {
     ops.report(`[update] Nothing started: ${errorText(error)}`);
     process.exit(1);

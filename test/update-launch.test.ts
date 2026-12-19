@@ -18,8 +18,11 @@ function hostPackage(hostDir: string, version: string): void {
   mkdirSync(join(hostDir, 'src', 'update'), { recursive: true });
   writeFileSync(join(hostDir, 'package.json'), JSON.stringify({ name: '@animalabs/connectome-host', version }));
   cpSync(join(import.meta.dir, '..', 'src', 'update'), join(hostDir, 'src', 'update'), { recursive: true });
+  cpSync(join(import.meta.dir, '..', 'src', 'backup', 'guard.ts'), join(hostDir, 'src', 'backup', 'guard.ts'));
   writeFileSync(join(hostDir, 'src', 'index.ts'), [
     "import { writeFileSync } from 'node:fs';",
+    "import { lockData } from './backup/guard.js';",
+    "lockData(process.env.DATA_DIR!);",
     `writeFileSync(process.env.MARKER!, JSON.stringify({ version: ${JSON.stringify(version)}, argv: process.argv.slice(2), execArgv: process.execArgv, root: process.env.${INSTALL_ROOT_ENV}, cwd: process.cwd(), pid: process.pid }));`,
     '',
   ].join('\n'));
