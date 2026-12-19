@@ -125,6 +125,39 @@ holds it open. So if you delete a log while its service runs, nothing writes to
 it again until the next load. To cut a log, stop the service with its stop line,
 move or delete the log, and then start the service with its start line.
 
+**Stopping only when idle.** A maintenance job, such as one that copies the
+data directory while the host is down, can ask a headless host to stop only if
+it is idle at that moment:
+`connectome stop-if-idle` (an install's own command), or
+`connectome-host stop-if-idle --data-dir <absolute data dir>` from the package.
+The host listens for this only when its service environment sets
+`CONNECTOME_IDLE_STOP=1`; it then opens `idle-stop.sock` in its data directory,
+which only its user can connect to. Anyone who runs as that user can stop the
+service this way, so don't set it where an untrusted program, such as a tool
+the agent runs, shares the user.
+
+The host checks once, when it reads the request. If anything is in flight (a
+turn or its retry, a text or command it is still handling, a queued, gated or
+parked wake, a background script, a subagent, a session switch, an operator's
+work, a quarantine release, an update or an armed restart, context
+maintenance, or less than 500 ms of quiet), it answers `busy` with the first
+thing it found and keeps serving: nothing is armed for later. Otherwise it
+starts its ordinary stop in the same step, refuses texts and commands from
+then on, and answers `closed` only after the framework has stopped and its
+store is closed, then exits 0. A stop that fails answers `failed` and exits 1.
+The command prints one JSON line and exits 0 once the host answered `closed`
+and its process has gone, 3 when the host was busy, 2 for words it doesn't
+take, and 1 otherwise. It waits at most 180 s, never retries and never kills.
+Exit 1 after the request was sent can still mean the host is stopping: ask its
+supervisor. The host refuses this path when it runs with `--exit-when-idle`,
+a fleet, the Web UI, a notices home or recipe extensions; stop those the
+ordinary way.
+
+Under the service that `connectome service install` writes, exit 0 means the
+service stays down (`Restart=on-failure`; launchd's `SuccessfulExit` false),
+so the job starts it again when it is done. Never answer `busy` with
+`systemctl --user stop`: skip the run instead.
+
 A restart can make auxiliary model calls before any user message:
 agent-framework at once drains the compression and merge debt of the restored
 Context Manager. This happens only when the store has pending maintenance. The

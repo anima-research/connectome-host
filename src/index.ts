@@ -27,6 +27,7 @@
 
 // First, so its warning about an old Bun prints before the modules below run.
 import './bun-floor-check.js';
+import { lockData } from './backup/guard.js';
 import { hostMembraneRetry } from './membrane-retry.js';
 import { captureBootConsole } from './headless-boot-console.js';
 import { frameworkErrorPolicy } from './framework-error-policy.js';
@@ -964,6 +965,11 @@ async function main() {
     console.error(`The host can't make its data directory ${resolve(config.dataDir)}, so it stops: ${err instanceof Error ? err.message : String(err)}`);
     console.error('Set DATA_DIR to a path where this user has or can make a directory, or fix what the error names.');
     process.exit(1);
+  }
+  try {
+    lockData(config.dataDir);
+  } catch (error) {
+    throw new StartRefusal(`Cannot start with ${resolve(config.dataDir)}: ${error instanceof Error ? error.message : String(error)}`);
   }
   // From here to runHeadless, console.error and console.warn lines (an MCPL
   // server that fails to connect, an update audit) would reach the
