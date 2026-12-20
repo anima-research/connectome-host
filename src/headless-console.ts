@@ -5,7 +5,7 @@ import { formatWithOptions, inspect, type InspectOptions } from 'node:util';
 
 export type ConsoleStream = 'stdout' | 'stderr';
 
-export interface ConsoleSaid { method: string; stream: ConsoleStream; text: string; at: string; printed: number }
+export interface ConsoleSaid { method: string; stream: ConsoleStream; text: string; at: string; printed: number; whole: boolean }
 
 export type ConsolePrint = (stream: ConsoleStream, said: string | Uint8Array, at: string, whole: boolean) => number | void;
 
@@ -115,11 +115,15 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
   const counts = new Map<string, number>();
   const timers = new Map<string, number>();
   const render = (args: unknown[]): string => formatWithOptions(CONSOLE_INSPECT, ...args);
-  const say = (method: string, stream: ConsoleStream, text: string): void => {
-    const said = `${indent === '' ? text : `${indent}${text.replaceAll('\n', `\n${indent}`)}`}\n`;
+  const tell = (method: string, stream: ConsoleStream, said: string | Uint8Array, whole: boolean): void => {
     const at = new Date().toISOString();
-    const printed = print(stream, said, at, true) ?? Buffer.byteLength(said);
-    for (const watch of watchers) watch({ method, stream, text: said, at, printed });
+    const printed = print(stream, said, at, whole) ?? (typeof said === 'string' ? Buffer.byteLength(said) : said.byteLength);
+    if (watchers.size === 0) return;
+    const text = typeof said === 'string' ? said : Buffer.from(said.buffer, said.byteOffset, said.byteLength).toString('utf-8');
+    for (const watch of watchers) watch({ method, stream, text, at, printed, whole });
+  };
+  const say = (method: string, stream: ConsoleStream, text: string): void => {
+    tell(method, stream, `${indent === '' ? text : `${indent}${text.replaceAll('\n', `\n${indent}`)}`}\n`, true);
   };
   const elapsed = (label: string): string | null => {
     const start = timers.get(label);
@@ -187,7 +191,7 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
     write(...data) {
       if (data.length === 0) writable(undefined);
       const bytes = Buffer.concat(data.map(writable));
-      print('stdout', bytes, new Date().toISOString(), false);
+      tell('write', 'stdout', bytes, false);
       return bytes.byteLength;
     },
   };

@@ -126,13 +126,17 @@ describe('a release on trial', () => {
 });
 
 describe('a headless release on trial', () => {
-  test('keeps each console call as the console printed it, rendered once, with the time it was printed at, and its writes with their times (R1-4)', () => {
+  test('keeps each console call as the console printed it, rendered once, with the time it was printed at, console.write as a write that continues a line, and its writes with their times (R1-4)', () => {
     const root = install();
     const { status, stdout, stderr } = run(root, [
       'let renders = 0;',
       "console.log('one', { [Symbol.for('nodejs.util.inspect.custom')]() { return 'render ' + ++renders; } });",
       "console.table([{ a: 1 }]);",
       "console.dir({ deep: { deeper: 1 } }, { depth: 0 });",
+      "console.write('by console.write, ');",
+      "process.stdout.write('continued by a write\\n');",
+      "process.stdout.write('a write, ');",
+      "console.write('continued by console.write\\n');",
       "process.stdout.write('partial ');",
       "process.stdout.write('continued\\n');",
       "process.stdout.write('cut off ');",
@@ -148,6 +152,8 @@ describe('a headless release on trial', () => {
       'one render 1',
       '┌───┬───┐', '│   │ a │', '├───┼───┤', '│ 0 │ 1 │', '└───┴───┘',
       '{ deep: [Object] }',
+      'by console.write, continued by a write',
+      'a write, continued by console.write',
       'partial continued',
       'cut off ',
       'a console line ends it',

@@ -11,9 +11,11 @@
  * A headless host's console is its own (headless-console.ts): each call is
  * rendered once and printed with the time it was said. The trial log takes
  * that printed text and time from watchConsole, for every console method,
- * and keeps each line with its time as the descriptors got it, so a call is
- * never rendered a second time here. A host in a terminal has Bun's
- * console, which writes to the descriptors itself, past those write
+ * console.write included (kept as a write, which continues a partial line
+ * as it does on the descriptor), and keeps each line with its time as the
+ * descriptors got it, so a call is never rendered a second time here. A
+ * host in a terminal has Bun's console, which writes to the descriptors
+ * itself, past those write
  * methods: there console's log, info, warn, error and debug are wrapped and
  * a call is kept as node:util's format renders its arguments, untimed.
  *
@@ -70,8 +72,10 @@ export function armTrialLog(here: ReleaseHere): void {
   const line = stamping() ? new LineStamper() : null;
   armed = { root: here.root, release: here.release, mark: trial.mark, tail: '', line };
   if (line !== null) {
-    watchConsole(({ text, at }) => {
-      if (armed !== null) keep(line.takeLines(Buffer.from(text, 'utf-8'), at).toString('utf-8'));
+    watchConsole(({ text, at, whole }) => {
+      if (armed === null) return;
+      const bytes = Buffer.from(text, 'utf-8');
+      keep((whole ? line.takeLines(bytes, at) : line.take(bytes, at)).toString('utf-8'));
     });
   } else {
     for (const method of CONSOLE_METHODS) {

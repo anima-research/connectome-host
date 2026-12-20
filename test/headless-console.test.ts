@@ -248,7 +248,7 @@ describe('the headless console', () => {
     expect(out).toEqual([{ stream: 'stderr', text: 'first\n' }, { stream: 'stdout', text: 'second\n' }]);
   });
 
-  test('what a watcher hears is the text that was printed, rendered once, with the time it was printed at', () => {
+  test('what a watcher hears is the text that was printed, rendered once, with the time it was printed at, and console.write as a write that continues a line', () => {
     const printed: { text: string; at: string }[] = [];
     const say = consoleAdapter((_stream, said, at) => { printed.push({ text: String(said), at }); return printed.length * 100; });
     const heard: ConsoleSaid[] = [];
@@ -258,15 +258,17 @@ describe('the headless console', () => {
       say.group!('g');
       say.error!('rendered', { [custom]: () => `${++renders}` });
       say.groupEnd!();
+      say.write!('written ', new Uint8Array([0x6f, 0x6b, 0x0a]));
     } finally {
       stop();
     }
     say.warn!('after the watcher stopped');
     expect(renders).toBe(1);
     expect(heard).toEqual([
-      { method: 'group', stream: 'stdout', text: 'g\n', at: printed[0]!.at, printed: 100 },
-      { method: 'error', stream: 'stderr', text: '  rendered 1\n', at: printed[1]!.at, printed: 200 },
+      { method: 'group', stream: 'stdout', text: 'g\n', at: printed[0]!.at, printed: 100, whole: true },
+      { method: 'error', stream: 'stderr', text: '  rendered 1\n', at: printed[1]!.at, printed: 200, whole: true },
+      { method: 'write', stream: 'stdout', text: 'written ok\n', at: printed[2]!.at, printed: 300, whole: false },
     ]);
-    expect(printed.map((p) => p.text)).toEqual(['g\n', '  rendered 1\n', 'after the watcher stopped\n']);
+    expect(printed.map((p) => p.text)).toEqual(['g\n', '  rendered 1\n', 'written ok\n', 'after the watcher stopped\n']);
   });
 });
