@@ -374,9 +374,9 @@ export class NoticesModule implements Module {
 
   /** Read-only inspection/testing hooks, not chat controls or model tools. */
   homeState(): ReturnType<NoticeHome['state']> | null { return this.home?.state() ?? null; }
+  homeSettled(): Promise<void> { return this.home?.settled() ?? Promise.resolve(); }
 
   postsUnderWay(): number { return this.postsOpen; }
-  homeSettled(): Promise<void> { return this.home?.settled() ?? Promise.resolve(); }
 
   async handleToolCall(call: ToolCall): Promise<ToolResult> {
     return unknownToolResult(this, call.name);

@@ -551,7 +551,9 @@ export async function runHeadless(
       eventsProcessing.delete((event as { processEvent?: unknown }).processEvent);
     } else if (t === 'process:received') {
       const processEvent = (event as { processEvent?: { type?: unknown } }).processEvent;
-      if (idleStopEnabled && processEvent?.type !== 'tool-result') eventsProcessing.add(processEvent);
+      if (idleStopEnabled && typeof processEvent === 'object' && processEvent !== null && processEvent.type !== 'tool-result') {
+        eventsProcessing.add(processEvent);
+      }
     } else if (t === 'inference:started') {
       hadAtLeastOneInference = true;
       idleEmitted = false;
