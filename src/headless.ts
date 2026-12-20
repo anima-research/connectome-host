@@ -33,7 +33,7 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, renameSync, statSync, fstatSync, openSync, type WriteStream } from 'node:fs';
 import { takeBootConsole } from './headless-boot-console.js';
-import { HOLD_MS, LineStamper, stampHeadlessOutput, toBytes } from './headless-stamp.js';
+import { HOLD_MS, LineStamper, stampHeadlessOutput, stampedWrite, toBytes } from './headless-stamp.js';
 import { watchConsole } from './headless-console.js';
 import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
@@ -179,9 +179,9 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // below, and the boot replay): with no file open, such a line is counted
   // toward the reopen and not mirrored to stderr a second time (R5-2).
   let alreadyPrinted = false;
-  const writeLogPrinted = (text: string, at?: string): void => {
+  const writeLogPrinted = (text: string, at: string, printed: number): void => {
     alreadyPrinted = true;
-    try { writeLogAt(Buffer.from(text), at); } finally { alreadyPrinted = false; }
+    try { writeLogAt(Buffer.from(text), { at, whole: true, printed }); } finally { alreadyPrinted = false; }
   };
   const RETRY_STEP = 1024 * 1024;
   // The file the lines go to, or null while there is none: a start whose
@@ -201,9 +201,9 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     if (logStream && !logStream.writableEnded) logStream.write(held); else toStderr(held);
   };
   releaseHeldLog = releaseHeld;
-  const stamped = (raw: Buffer, at?: string): Buffer => {
+  const stamped = (raw: Buffer, at: string | undefined, whole: boolean): Buffer => {
     if (logHold) { clearTimeout(logHold); logHold = null; }
-    const chunk = logLine.take(raw, at);
+    const chunk = whole ? logLine.takeLines(raw, at) : logLine.take(raw, at);
     if (logLine.holding) {
       logHold = setTimeout(releaseHeld, HOLD_MS);
       logHold.unref?.();
@@ -212,15 +212,15 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   };
   // Lines the log takes, counted toward the cap: the marker and notices too.
   const put = (text: string): void => {
-    if (!logStream) { logBytes += Buffer.byteLength(text); toStderr(text); return; }
-    const chunk = stamped(Buffer.from(text));
+    if (!logStream) { logBytes += stampedWrite('stderr', Buffer.from(text), true).length; return; }
+    const chunk = stamped(Buffer.from(text), undefined, true);
     logBytes += chunk.length;
     logStream.write(chunk);
   };
   const openSession = (): void => {
     const marker = Buffer.from(`\n${sessionMarker(new Date())}\n`);
+    if (!logStream) { logBytes += stampedWrite('stderr', marker, false).length; return; }
     logBytes += marker.length;
-    if (!logStream) { toStderr(marker); return; }
     releaseHeld();
     logLine.passed(marker);
     logStream.write(marker);
@@ -310,7 +310,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   };
   const first = openLog();
   if (first instanceof Error) {
-    toStderr(`[host] headless.log couldn't be opened (${first.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`);
+    stampedWrite('stderr', Buffer.from(`[host] headless.log couldn't be opened (${first.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`), true);
     reopen = { cause: 'unopened', crossedAt: 0, said: true };
     retryAt = RETRY_STEP;
   } else {
@@ -325,11 +325,11 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   type StdWrite = typeof process.stdout.write;
   const writeLogAt = (
     raw: Buffer,
-    at?: string,
+    { at, whole = false, printed }: { at?: string; whole?: boolean; printed?: number } = {},
     encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
     cb?: (err?: Error | null) => void,
   ): boolean => {
-    if (logStream?.writableEnded) return toStderr(raw, encodingOrCb, cb);
+    if (logStream?.writableEnded) return stampedWrite('stderr', raw, whole, at, encodingOrCb, cb).ok;
     const length = raw.byteLength;
     logBytes += length;
     if (reopen) {
@@ -365,8 +365,13 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
         resyncCount();
       }
     }
-    if (!logStream) return alreadyPrinted ? true : toStderr(raw, encodingOrCb, cb);
-    const chunk = stamped(raw, at);
+    if (!logStream) {
+      if (alreadyPrinted) { logBytes += (printed ?? length) - length; return true; }
+      const wrote = stampedWrite('stderr', raw, whole, at, encodingOrCb, cb);
+      logBytes += wrote.length - length;
+      return wrote.ok;
+    }
+    const chunk = stamped(raw, at, whole);
     logBytes += chunk.byteLength - length;
     return typeof encodingOrCb === 'function' ? logStream.write(chunk, encodingOrCb) : logStream.write(chunk, cb);
   };
@@ -374,7 +379,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     said: string | Uint8Array,
     encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
     cb?: (err?: Error | null) => void,
-  ): boolean => writeLogAt(toBytes(said, typeof encodingOrCb === 'string' ? encodingOrCb : undefined), undefined, encodingOrCb, cb);
+  ): boolean => writeLogAt(toBytes(said, typeof encodingOrCb === 'string' ? encodingOrCb : undefined), {}, encodingOrCb, cb);
   const makeRedirect = (): StdWrite => function (
     this: unknown,
     chunk: string | Uint8Array,
@@ -386,7 +391,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   process.stdout.write = makeRedirect();
   process.stderr.write = makeRedirect();
   const log = (msg: string): void => {
-    writeLogAt(Buffer.from(`${msg}\n`));
+    writeLogAt(Buffer.from(`${msg}\n`), { whole: true });
   };
 
   log(`headless start pid=${process.pid} dataDir=${dataDir} socket=${socketPath}`);
@@ -414,15 +419,15 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   // is written after the boot lines.
   const noted = new Map<string, number>();
   for (const warning of recipeWarnings) noted.set(warning, (noted.get(warning) ?? 0) + 1);
-  for (const { text, at } of boot.lines) {
+  for (const { text, at, printed } of boot.lines) {
     const left = noted.get(text) ?? 0;
-    if (left > 0) { noted.set(text, left - 1); writeLogAt(Buffer.from(`warning: ${text}\n`), at); }
-    else writeLogPrinted(`${text}\n`, at);
+    if (left > 0) { noted.set(text, left - 1); writeLogAt(Buffer.from(`warning: ${text}\n`), { at, whole: true }); }
+    else writeLogPrinted(`${text}\n`, at, printed);
   }
   for (const [warning, left] of noted) for (let i = 0; i < left; i++) log(`warning: ${warning}`);
   if (boot.dropped > 0) log(`${boot.dropped} more console lines were said while the host booted than the ${boot.lines.length} kept above`);
-  watchConsole(({ method, text, at }) => {
-    if ((method === 'error' || method === 'warn') && !logStream?.writableEnded) writeLogPrinted(text, at);
+  watchConsole(({ method, text, at, printed }) => {
+    if ((method === 'error' || method === 'warn') && !logStream?.writableEnded) writeLogPrinted(text, at, printed);
   });
 
   // A previous instance that crashed without unlinking its socket would make

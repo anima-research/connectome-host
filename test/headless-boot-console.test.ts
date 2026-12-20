@@ -14,7 +14,7 @@ test('the boot capture keeps the console.error and console.warn lines the consol
   say.log!('[stdout] not an error');
   for (let i = 0; i < MAX_BOOT_CONSOLE_LINES; i++) say.error!('[mcpl] line', i);
   const boot = takeBootConsole();
-  expect(boot.lines[0]).toEqual({ text: 'Failed to connect MCPL server "x": refused', at: printed[0]!.at });
+  expect(boot.lines[0]).toEqual({ text: 'Failed to connect MCPL server "x": refused', at: printed[0]!.at, printed: Buffer.byteLength(printed[0]!.text) });
   expect(`${boot.lines[1]!.text}\n`).toBe(printed[1]!.text);
   expect(boot.lines[1]!.text).toContain(` ${'z'.repeat(12_000)}`);
   expect(boot.lines[2]!.text).toBe('[mcpl] line 0');

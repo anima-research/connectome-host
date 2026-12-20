@@ -5,9 +5,9 @@ import { formatWithOptions, inspect, type InspectOptions } from 'node:util';
 
 export type ConsoleStream = 'stdout' | 'stderr';
 
-export interface ConsoleSaid { method: string; stream: ConsoleStream; text: string; at: string }
+export interface ConsoleSaid { method: string; stream: ConsoleStream; text: string; at: string; printed: number }
 
-export type ConsolePrint = (stream: ConsoleStream, said: string | Uint8Array, at: string) => void;
+export type ConsolePrint = (stream: ConsoleStream, said: string | Uint8Array, at: string, whole: boolean) => number | void;
 
 export const CONSOLE_INSPECT: InspectOptions = {
   depth: 2,
@@ -118,8 +118,8 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
   const say = (method: string, stream: ConsoleStream, text: string): void => {
     const said = `${indent === '' ? text : `${indent}${text.replaceAll('\n', `\n${indent}`)}`}\n`;
     const at = new Date().toISOString();
-    print(stream, said, at);
-    for (const watch of watchers) watch({ method, stream, text: said, at });
+    const printed = print(stream, said, at, true) ?? Buffer.byteLength(said);
+    for (const watch of watchers) watch({ method, stream, text: said, at, printed });
   };
   const elapsed = (label: string): string | null => {
     const start = timers.get(label);
@@ -187,7 +187,7 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
     write(...data) {
       if (data.length === 0) writable(undefined);
       const bytes = Buffer.concat(data.map(writable));
-      print('stdout', bytes, new Date().toISOString());
+      print('stdout', bytes, new Date().toISOString(), false);
       return bytes.byteLength;
     },
   };

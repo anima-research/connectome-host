@@ -41,6 +41,8 @@ export class LineStamper {
 
   get holding(): boolean { return this.held !== null; }
 
+  get midLine(): boolean { return !this.atLineStart; }
+
   take(chunk: Uint8Array, at: string = new Date().toISOString()): Buffer {
     let bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let lineAt = at;
@@ -72,6 +74,13 @@ export class LineStamper {
     return Buffer.concat(parts);
   }
 
+  takeLines(chunk: Uint8Array, at: string = new Date().toISOString()): Buffer {
+    const ended = this.held ? Buffer.concat([this.flush(), NEWLINE]) : this.atLineStart ? EMPTY : NEWLINE;
+    this.atLineStart = true;
+    const own = this.take(chunk, at);
+    return ended.length === 0 ? own : Buffer.concat([ended, own]);
+  }
+
   flush(): Buffer {
     const held = this.held;
     if (!held) return Buffer.alloc(0);
@@ -84,6 +93,9 @@ export class LineStamper {
     if (bytes.byteLength > 0) this.atLineStart = bytes[bytes.byteLength - 1] === 0x0a;
   }
 }
+
+const NEWLINE = Buffer.from('\n');
+const EMPTY = Buffer.alloc(0);
 
 export const HOLD_MS = 250;
 
@@ -129,6 +141,20 @@ function scheduleFlush(line: Line): void {
 
 let installed = false;
 
+let writeStamped: ((name: ConsoleStream, bytes: Buffer, at: string, whole: boolean, rest: unknown[]) => StampedWrite) | null = null;
+
+export interface StampedWrite { ok: boolean; length: number }
+
+export function stamping(): boolean {
+  return installed;
+}
+
+export function stampedWrite(name: ConsoleStream, bytes: Buffer, whole: boolean, at: string = new Date().toISOString(), ...rest: unknown[]): StampedWrite {
+  if (writeStamped) return writeStamped(name, bytes, at, whole, rest);
+  const write = process[name].write as (...args: unknown[]) => boolean;
+  return { ok: write.call(process[name], bytes, ...rest), length: bytes.byteLength };
+}
+
 export function stampHeadlessOutput(): void {
   if (installed) return;
   installed = true;
@@ -138,26 +164,38 @@ export function stampHeadlessOutput(): void {
     stderr: sameFile(1, 2) ? stdoutLine : { stamper: new LineStamper(), timer: null, fd: 2 },
   };
   const fdOf: Record<ConsoleStream, number> = { stdout: 1, stderr: 2 };
-  const put = (name: ConsoleStream, bytes: Buffer, at: string): Buffer => {
+  const put = (name: ConsoleStream, bytes: Buffer, at: string, whole: boolean): Buffer => {
     const line = lines[name];
     line.fd = fdOf[name];
-    const stamped = line.stamper.take(bytes, at);
+    const stamped = whole ? line.stamper.takeLines(bytes, at) : line.stamper.take(bytes, at);
     scheduleFlush(line);
     return stamped;
   };
 
+  const originals = {
+    stdout: process.stdout.write as (...args: unknown[]) => boolean,
+    stderr: process.stderr.write as (...args: unknown[]) => boolean,
+  };
+  writeStamped = (name, bytes, at, whole, rest) => {
+    const stamped = put(name, bytes, at, whole);
+    return { ok: originals[name].call(process[name], stamped, ...rest), length: stamped.byteLength };
+  };
   for (const name of ['stdout', 'stderr'] as const) {
     const stream = process[name];
-    const original = stream.write as (...args: unknown[]) => boolean;
+    const original = originals[name];
     stream.write = function (this: unknown, chunk: unknown, ...rest: unknown[]): boolean {
       if (typeof chunk !== 'string' && !(chunk instanceof Uint8Array)) return original.call(this, chunk, ...rest);
       const encoding = typeof rest[0] === 'string' ? rest[0] : undefined;
-      return original.call(this, put(name, toBytes(chunk, encoding), new Date().toISOString()), ...rest);
+      return original.call(this, put(name, toBytes(chunk, encoding), new Date().toISOString(), false), ...rest);
     } as typeof stream.write;
   }
   process.once('exit', () => { flushLine(lines.stdout); flushLine(lines.stderr); });
 
-  const adapter = consoleAdapter((name, said, at) => writeAll(fdOf[name], put(name, toBytes(said), at)));
+  const adapter = consoleAdapter((name, said, at, whole) => {
+    const stamped = put(name, toBytes(said), at, whole);
+    writeAll(fdOf[name], stamped);
+    return stamped.byteLength;
+  });
   const methods = console as unknown as Record<string, unknown>;
   for (const [name, method] of Object.entries(adapter)) if (typeof methods[name] === 'function') methods[name] = method;
 }

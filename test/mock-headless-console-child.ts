@@ -45,7 +45,13 @@ setTimeout(async () => {
   console.warn('[probe] zz-console-warn line');
   console.error('[mcpl] server "zz-boot": tools/list failed: still not connected');
   if (process.env.SLOW_WATCHER) console.error('[probe] timed');
-  if (process.env.PARTIAL) process.stdout.write('[probe] partial ');
+  if (process.env.PARTIAL) {
+    process.stdout.write('[probe] partial ');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    console.error('[probe] console line after a partial');
+    process.stdout.write('[probe] second partial ');
+    writeFileSync(join(process.env.DATA_DIR!, 'partial.txt'), 'said');
+  }
   if (crossing > 0) {
     process.stdout.write('[probe] crossing ');
     process.stdout.write(`${'x'.repeat(crossing)} continued\n`);

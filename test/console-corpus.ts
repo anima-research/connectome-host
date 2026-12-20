@@ -53,6 +53,8 @@ if (mode === 'hold') {
   process.stdout.write('stdout partial ');
   console.error('on stderr');
   process.stdout.write('stdout rest\n');
+  process.stdout.write('raw partial ');
+  process.stderr.write('continued by a raw stderr write\n');
   process.stderr.write('[2026-');
   process.stderr.write('12-18T13:00:00.000Z] already stamped, in two writes\n');
   process.stdout.write('[');

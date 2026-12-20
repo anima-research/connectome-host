@@ -18,7 +18,7 @@ import { stampHeadlessOutput } from './headless-stamp.js';
 
 export const MAX_BOOT_CONSOLE_LINES = 1_000;
 
-export interface BootLine { text: string; at: string }
+export interface BootLine { text: string; at: string; printed: number }
 
 let capture: { lines: BootLine[]; dropped: number; stop: () => void } | null = null;
 
@@ -26,9 +26,9 @@ export function captureBootConsole(install: () => void = stampHeadlessOutput): v
   if (capture) return;
   install();
   const state: { lines: BootLine[]; dropped: number; stop: () => void } = { lines: [], dropped: 0, stop: () => {} };
-  state.stop = watchConsole(({ method, text, at }) => {
+  state.stop = watchConsole(({ method, text, at, printed }) => {
     if (method !== 'error' && method !== 'warn') return;
-    if (state.lines.length < MAX_BOOT_CONSOLE_LINES) state.lines.push({ text: text.replace(/\n$/, ''), at });
+    if (state.lines.length < MAX_BOOT_CONSOLE_LINES) state.lines.push({ text: text.replace(/\n$/, ''), at, printed });
     else state.dropped++;
   });
   capture = state;

@@ -65,6 +65,8 @@ process.stderr.write('[' + at() + '] [zz-boot] already stamped\\n');
 process.stdout.write('[zz-boot] shared partial ');
 console.error('[zz-boot] said on stderr');
 process.stdout.write('[zz-boot] shared rest\\n');
+process.stdout.write('[zz-boot] raw partial ');
+process.stderr.write('[zz-boot] raw continued on stderr\\n');
 const bootIso = at();
 process.stderr.write('[' + bootIso.slice(0, 5));
 process.stderr.write(bootIso.slice(5) + '] [zz-boot] split stamp\\n');
@@ -150,7 +152,8 @@ test('a headless host puts the time on each console and stdio line, in headless.
     }
     const startupBody = startupLines.map((line) => line.replace(STAMPED, ''));
     for (const said of [
-      '[zz-boot] shared partial [zz-boot] said on stderr', '[zz-boot] shared rest', '[zz-boot] split stamp', "{ zzBoot: 'dir' }",
+      '[zz-boot] shared partial ', '[zz-boot] said on stderr', '[zz-boot] shared rest',
+      '[zz-boot] raw partial [zz-boot] raw continued on stderr', '[zz-boot] split stamp', "{ zzBoot: 'dir' }",
       "{ zzLate: 'dir' }", '[zz-late] trace', '│ 0 │ 1  │', '[zz-late] count: 1', '[zz-late] assert', '[zz-late] group',
       '  [zz-late] in group', `  zzLong: '${'y'.repeat(10000)}'... 500 more characters`, RENDERED,
       '[zz-late] retrieval failed: Error: 400 the provider refused it',
@@ -162,6 +165,9 @@ test('a headless host puts the time on each console and stdio line, in headless.
     expect(startup).not.toContain('src/headless-console.ts');
     expect(startup).not.toContain('render 2');
     expect(startup).not.toContain('ZZ_CONVERSATION_MARKER');
+    const lineAt = (body: string[], text: string) => body.findIndex((line) => line === text);
+    const sharedAt = lineAt(startupBody, '[zz-boot] shared partial ');
+    expect(startupBody.slice(sharedAt, sharedAt + 3)).toEqual(['[zz-boot] shared partial ', '[zz-boot] said on stderr', '[zz-boot] shared rest']);
     for (const said of [
       '[zz-boot] console.log', '[zz-boot] console.info', '[zz-boot] console.debug', '[zz-boot] console.warn',
       '[zz-boot] console.error first', 'second line', '[zz-boot] stdout partial continued', '[zz-boot] already stamped',

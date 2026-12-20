@@ -45,6 +45,22 @@ describe('LineStamper', () => {
     expect(couldOpenStamp('[info]')).toBe(false);
   });
 
+  test('a whole line taken mid-line ends that line and opens its own with its time; at a line start it is taken as a write is (R1-3)', () => {
+    const later = '2026-12-18T13:37:16.000Z';
+    const line = new LineStamper();
+    expect(text(line.takeLines(Buffer.from('first\n'), AT))).toBe(`[${AT}] first\n`);
+    expect(text(line.take(Buffer.from('downloading model... '), AT))).toBe(`[${AT}] downloading model... `);
+    expect(line.midLine).toBe(true);
+    expect(text(line.takeLines(Buffer.from('shutdown: SIGTERM\ntwo lines\n'), later))).toBe(`\n[${later}] shutdown: SIGTERM\n[${later}] two lines\n`);
+    expect(line.midLine).toBe(false);
+    expect(text(line.take(Buffer.from('[2026-'), AT))).toBe('');
+    expect(text(line.takeLines(Buffer.from('own\n'), later))).toBe(`[${AT}] [2026-\n[${later}] own\n`);
+    expect(line.holding).toBe(false);
+    expect(text(line.takeLines(Buffer.from(`[${AT}] already timed\n`), later))).toBe(`[${AT}] already timed\n`);
+    expect(text(line.take(Buffer.from('raw '), later))).toBe(`[${later}] raw `);
+    expect(text(line.take(Buffer.from('continues\n'), AT))).toBe('continues\n');
+  });
+
   test('a line state shared by two writers: one continuing the other\'s partial line adds no time inside it', () => {
     const shared = new LineStamper();
     const out = [
@@ -111,8 +127,10 @@ test('the headless console prints each call once, with one time at the start of 
       'an assertion',
       '[N.NNms] timed',
       'console.write',
-      'stdout partial on stderr',
+      'stdout partial ',
+      'on stderr',
       'stdout rest',
+      'raw partial continued by a raw stderr write',
       'already stamped, in two writes',
       '[',
     ].join('\n'));
@@ -153,3 +171,4 @@ test('a time split over two writes a moment apart (shorter than the hold) is kep
     child.kill('SIGKILL');
   }
 }, 10_000);
+

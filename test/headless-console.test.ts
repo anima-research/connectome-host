@@ -250,7 +250,7 @@ describe('the headless console', () => {
 
   test('what a watcher hears is the text that was printed, rendered once, with the time it was printed at', () => {
     const printed: { text: string; at: string }[] = [];
-    const say = consoleAdapter((_stream, said, at) => { printed.push({ text: String(said), at }); });
+    const say = consoleAdapter((_stream, said, at) => { printed.push({ text: String(said), at }); return printed.length * 100; });
     const heard: ConsoleSaid[] = [];
     const stop = watchConsole((said) => heard.push(said));
     let renders = 0;
@@ -264,8 +264,8 @@ describe('the headless console', () => {
     say.warn!('after the watcher stopped');
     expect(renders).toBe(1);
     expect(heard).toEqual([
-      { method: 'group', stream: 'stdout', text: 'g\n', at: printed[0]!.at },
-      { method: 'error', stream: 'stderr', text: '  rendered 1\n', at: printed[1]!.at },
+      { method: 'group', stream: 'stdout', text: 'g\n', at: printed[0]!.at, printed: 100 },
+      { method: 'error', stream: 'stderr', text: '  rendered 1\n', at: printed[1]!.at, printed: 200 },
     ]);
     expect(printed.map((p) => p.text)).toEqual(['g\n', '  rendered 1\n', 'after the watcher stopped\n']);
   });
