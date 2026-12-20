@@ -1,6 +1,7 @@
 // https://github.com/anima-research/connectome-host/issues/836
 // https://nodejs.org/api/console.html
 // https://nodejs.org/api/util.html#utilformatwithoptionsinspectoptions-format-args
+import { StringDecoder } from 'node:string_decoder';
 import { formatWithOptions, inspect, type InspectOptions } from 'node:util';
 
 export type ConsoleStream = 'stdout' | 'stderr';
@@ -114,12 +115,13 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
   let indent = '';
   const counts = new Map<string, number>();
   const timers = new Map<string, number>();
+  const written = new StringDecoder('utf8');
   const render = (args: unknown[]): string => formatWithOptions(CONSOLE_INSPECT, ...args);
   const tell = (method: string, stream: ConsoleStream, said: string | Uint8Array, whole: boolean): void => {
     const at = new Date().toISOString();
     const printed = print(stream, said, at, whole) ?? (typeof said === 'string' ? Buffer.byteLength(said) : said.byteLength);
+    const text = typeof said === 'string' ? said : written.write(Buffer.from(said.buffer, said.byteOffset, said.byteLength));
     if (watchers.size === 0) return;
-    const text = typeof said === 'string' ? said : Buffer.from(said.buffer, said.byteOffset, said.byteLength).toString('utf-8');
     for (const watch of watchers) watch({ method, stream, text, at, printed, whole });
   };
   const say = (method: string, stream: ConsoleStream, text: string): void => {

@@ -111,7 +111,21 @@ export function writeAll(fd: number, bytes: Uint8Array): void {
   }
 }
 
-interface Line { stamper: LineStamper; timer: ReturnType<typeof setTimeout> | null; fd: number }
+interface Line { stamper: LineStamper; timer: ReturnType<typeof setTimeout> | null; fd: number; name: ConsoleStream }
+
+export type PrintedWatch = (line: ConsoleStream, bytes: Uint8Array) => void;
+
+const printedWatchers = new Set<PrintedWatch>();
+
+export function watchPrinted(watch: PrintedWatch): () => void {
+  printedWatchers.add(watch);
+  return () => { printedWatchers.delete(watch); };
+}
+
+function printed(line: Line, bytes: Uint8Array): void {
+  if (bytes.byteLength === 0) return;
+  for (const watch of printedWatchers) watch(line.name, bytes);
+}
 
 function sameFile(a: number, b: number): boolean {
   try {
@@ -126,7 +140,9 @@ function sameFile(a: number, b: number): boolean {
 function flushLine(line: Line): void {
   if (line.timer) { clearTimeout(line.timer); line.timer = null; }
   const held = line.stamper.flush();
-  if (held.length > 0) writeAll(line.fd, held);
+  if (held.length === 0) return;
+  printed(line, held);
+  writeAll(line.fd, held);
 }
 
 function scheduleFlush(line: Line): void {
@@ -154,10 +170,10 @@ export function stampedWrite(name: ConsoleStream, bytes: Buffer, whole: boolean,
 export function stampHeadlessOutput(): void {
   if (installed) return;
   installed = true;
-  const stdoutLine: Line = { stamper: new LineStamper(), timer: null, fd: 1 };
+  const stdoutLine: Line = { stamper: new LineStamper(), timer: null, fd: 1, name: 'stdout' };
   const lines: Record<ConsoleStream, Line> = {
     stdout: stdoutLine,
-    stderr: sameFile(1, 2) ? stdoutLine : { stamper: new LineStamper(), timer: null, fd: 2 },
+    stderr: sameFile(1, 2) ? stdoutLine : { stamper: new LineStamper(), timer: null, fd: 2, name: 'stderr' },
   };
   const fdOf: Record<ConsoleStream, number> = { stdout: 1, stderr: 2 };
   const put = (name: ConsoleStream, bytes: Buffer, at: string, whole: boolean): Buffer => {
@@ -165,6 +181,7 @@ export function stampHeadlessOutput(): void {
     line.fd = fdOf[name];
     const stamped = whole ? line.stamper.takeLines(bytes, at) : line.stamper.take(bytes, at);
     scheduleFlush(line);
+    printed(line, stamped);
     return stamped;
   };
 

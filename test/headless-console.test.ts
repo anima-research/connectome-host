@@ -271,4 +271,18 @@ describe('the headless console', () => {
     ]);
     expect(printed.map((p) => p.text)).toEqual(['g\n', '  rendered 1\n', 'written ok\n', 'after the watcher stopped\n']);
   });
+
+  test('a character console.write splits across writes reaches a watcher whole, even one that starts watching between them', () => {
+    const say = consoleAdapter(() => {});
+    say.write!(new Uint8Array([0xe2]));
+    const heard: string[] = [];
+    const stop = watchConsole(({ text }) => heard.push(text));
+    try {
+      say.write!(new Uint8Array([0x82, 0xac, 0x0a]));
+      say.write!('plain\n');
+    } finally {
+      stop();
+    }
+    expect(heard).toEqual(['\u20ac\n', 'plain\n']);
+  });
 });

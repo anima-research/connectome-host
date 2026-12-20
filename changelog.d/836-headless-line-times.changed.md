@@ -34,9 +34,11 @@
     to, and `console.trace` shows the caller's frames, none of the
     console's own.
   - While a host runs on trial after an update, the lines kept for the
-    release it would fall back to are the console's printed text, with
-    its time, for every console method, rather than a second rendering of
-    the call's arguments.
+    release it would fall back to are the lines stdout and stderr got,
+    with the time each was printed with, for every console method and
+    write, rather than a second rendering of the call's arguments. A
+    character split across writes is kept whole, and a line still open
+    when the host exits is kept last.
   - When stdout or stderr is a pipe whose reader stops taking writes, a
     console call waits until the reader takes all of it, as Bun's console
     did, so no console line is dropped. A log must not drop lines, so this

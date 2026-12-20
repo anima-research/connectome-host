@@ -126,7 +126,7 @@ describe('a release on trial', () => {
 });
 
 describe('a headless release on trial', () => {
-  test('keeps each console call as the console printed it, rendered once, with the time it was printed at, console.write as a write that continues a line, and its writes with their times (R1-4)', () => {
+  test('keeps each console call as the console printed it, rendered once, with the time it was printed at, console.write as a write that continues a line, its writes with their times, and a line still open at exit last (R1-4)', () => {
     const root = install();
     const { status, stdout, stderr } = run(root, [
       'let renders = 0;',
@@ -155,12 +155,40 @@ describe('a headless release on trial', () => {
       'by console.write, continued by a write',
       'a write, continued by console.write',
       'partial continued',
-      'cut off ',
       'a console line ends it',
       '{"renders":1}',
+      'cut off ',
     ]);
     const printedAt = stdout.split('\n').find((line) => line.endsWith('] one render 1'))!.slice(0, 26);
     expect(lines[0]!.slice(0, 26)).toBe(printedAt);
+  });
+
+  test('keeps a character split across writes whole, as the descriptor got it', () => {
+    const root = install();
+    const { status, stdout, stderr } = run(root, [
+      'console.write(new Uint8Array([0xe2]));',
+      'console.write(new Uint8Array([0x82, 0xac, 0x0a]));',
+      "process.stderr.write(new Uint8Array([0x70, 0xe2, 0x82]));",
+      "process.stderr.write(new Uint8Array([0xac, 0x0a]));",
+      'process.exit(1);',
+    ].join('\n'), true);
+    expect(status).toBe(1);
+    const printed = [...stdout.split('\n'), ...stderr.split('\n')].filter((line) => line !== '');
+    expect(printed.map((line) => line.replace(STAMPED, ''))).toEqual(['\u20ac', 'p\u20ac']);
+    expect(kept(root)!.lines).toEqual(printed);
+  });
+
+  test('keeps a line whose held opening the descriptor printed before the rest came with the time it was printed with', () => {
+    const root = install();
+    const { status, stdout } = run(root, [
+      "console.write('[2026-');",
+      "setTimeout(() => { console.write('12-18T13:00:00.000Z] delayed\\n'); process.exit(1); }, 350);",
+    ].join('\n'), true);
+    expect(status).toBe(1);
+    const printed = stdout.split('\n').filter((line) => line !== '');
+    expect(printed).toEqual([expect.stringMatching(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[2026-12-18T13:00:00\.000Z\] delayed$/)]);
+    expect(printed[0]).not.toStartWith('[2026-12-18T13:00:00.000Z]');
+    expect(kept(root)!.lines).toEqual(printed);
   });
 });
 
