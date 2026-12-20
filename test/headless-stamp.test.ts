@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LineStamper, LINE_STAMP, couldOpenStamp, droppedWrites, waitingBytes, writeAll } from '../src/headless-stamp.js';
+import { LineStamper, LINE_STAMP, couldOpenStamp, writeAll } from '../src/headless-stamp.js';
 
 const AT = '2026-12-18T13:37:14.123Z';
 const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('utf8');
@@ -50,9 +50,7 @@ describe('LineStamper', () => {
     const line = new LineStamper();
     expect(text(line.takeLines(Buffer.from('first\n'), AT))).toBe(`[${AT}] first\n`);
     expect(text(line.take(Buffer.from('downloading model... '), AT))).toBe(`[${AT}] downloading model... `);
-    expect(line.midLine).toBe(true);
     expect(text(line.takeLines(Buffer.from('shutdown: SIGTERM\ntwo lines\n'), later))).toBe(`\n[${later}] shutdown: SIGTERM\n[${later}] two lines\n`);
-    expect(line.midLine).toBe(false);
     expect(text(line.take(Buffer.from('[2026-'), AT))).toBe('');
     expect(text(line.takeLines(Buffer.from('own\n'), later))).toBe(`[${AT}] [2026-\n[${later}] own\n`);
     expect(line.holding).toBe(false);
@@ -193,9 +191,16 @@ function fifoPair(): { dir: string; reader: number; writer: number; close: () =>
   expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
   const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
   const writer = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+  let closed = false;
   return {
     dir, reader, writer,
-    close: () => { closeSync(writer); closeSync(reader); rmSync(dir, { recursive: true, force: true }); },
+    close: () => {
+      if (closed) return;
+      closed = true;
+      closeSync(writer);
+      closeSync(reader);
+      rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 
@@ -211,107 +216,51 @@ async function readUntil(fd: number, done: (read: string) => boolean, limitMs = 
   return read;
 }
 
-const NOTICE = (count: number, fd: number, wait: string, most: string) =>
-  `\\[\\d{4}-[^\\]]*Z\\] ${count} console writes were dropped or cut short here: descriptor ${fd} took nothing for ${wait} s, or had ${most} waiting for it\\n`;
-
-test('a descriptor that takes no more: a write returns at once, without waiting on the event loop, what the descriptor didn\'t take waits for it, and all of it arrives in order once the reader takes it again (R1-2)', async () => {
-  const { reader, writer, close } = fifoPair();
-  try {
-    const limits = { waitMs: 5_000, queueBytes: 1 << 20 };
-    const line = (n: number) => `line ${String(n).padStart(4, '0')} ${'x'.repeat(980)}\n`;
-    let sent = '';
-    let n = 0;
-    while (waitingBytes(writer) === 0 && n < 1_000) { sent += line(++n); writeAll(writer, Buffer.from(sent.slice(-line(n).length)), false, limits); }
-    expect(waitingBytes(writer)).toBeGreaterThan(0);
-    let fired = false;
-    setTimeout(() => { fired = true; }, 1);
-    const long = `${'y'.repeat(200_000)}\n`;
-    const before = performance.now();
-    writeAll(writer, Buffer.from(long), false, limits);
-    for (let i = 0; i < 20; i++) writeAll(writer, Buffer.from(line(++n)), false, limits);
-    expect(performance.now() - before).toBeLessThan(100);
-    await sleep(20);
-    expect(fired).toBe(true);
-    for (let i = n - 19; i <= n; i++) sent += i === n - 19 ? long + line(i) : line(i);
-    const read = await readUntil(reader, (read) => read.length >= sent.length);
-    expect(read).toBe(sent);
-    expect(droppedWrites(writer)).toBe(0);
-    expect(waitingBytes(writer)).toBe(0);
-  } finally {
-    close();
-  }
-});
-
-test('a descriptor that takes nothing for the whole wait: what waited is dropped and counted, a write cut short in the middle of a line included, later writes are dropped at once, and the first that goes through is preceded by a line, on a line of its own, saying how many (R1-2)', async () => {
-  const { reader, writer, close } = fifoPair();
-  try {
-    const limits = { waitMs: 50, queueBytes: 1 << 20 };
-    writeAll(writer, Buffer.from(`${'x'.repeat(200_000)}\n`), false, limits);
-    expect(waitingBytes(writer)).toBeGreaterThan(0);
-    for (let i = 0; i < 3; i++) writeAll(writer, Buffer.from(`waits ${i}\n`), false, limits);
-    await sleep(200);
-    expect(waitingBytes(writer)).toBe(0);
-    expect(droppedWrites(writer)).toBe(4);
-    const before = performance.now();
-    for (let i = 0; i < 2; i++) writeAll(writer, Buffer.from(`dropped at once ${i}\n`), false, limits);
-    expect(performance.now() - before).toBeLessThan(20);
-    expect(droppedWrites(writer)).toBe(6);
-    const kept = drain(reader);
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept).toBe('x'.repeat(kept.length));
-    writeAll(writer, Buffer.from('RESUMED\n'), false, limits);
-    expect(droppedWrites(writer)).toBe(0);
-    expect(drain(reader)).toMatch(new RegExp(`^\\n${NOTICE(6, writer, '0\\.05', '1 MiB')}RESUMED\\n$`));
-    writeAll(writer, Buffer.from('next\n'), false, limits);
-    expect(drain(reader)).toBe('next\n');
-  } finally {
-    close();
-  }
-});
-
-test('writes past what may wait are dropped and counted, what waited still arrives, and the next write after it is preceded by the count; a line break that ended a line not physically open is not doubled (R1-2)', async () => {
-  const { reader, writer, close } = fifoPair();
-  try {
-    const limits = { waitMs: 5_000, queueBytes: 4_096 };
-    const line = (n: number) => `line ${String(n).padStart(4, '0')} ${'x'.repeat(980)}\n`;
-    let sent = '';
-    let n = 0;
-    while (waitingBytes(writer) === 0 && n < 1_000) { const one = line(++n); sent += one; writeAll(writer, Buffer.from(one), false, limits); }
-    let over = 0;
-    for (let i = 0; i < 10; i++) {
-      const one = line(++n);
-      const waiting = waitingBytes(writer);
-      writeAll(writer, Buffer.from(one), false, limits);
-      if (waitingBytes(writer) > waiting) sent += one; else over++;
-    }
-    expect(over).toBeGreaterThan(0);
-    expect(droppedWrites(writer)).toBe(over);
-    const read = await readUntil(reader, (read) => read.length >= sent.length);
-    expect(read).toBe(sent);
-    await readUntil(reader, () => waitingBytes(writer) === 0);
-    writeAll(writer, Buffer.from('\nafter\n'), true, limits);
-    expect(drain(reader)).toMatch(new RegExp(`^\\n${NOTICE(over, writer, '5', '4096 bytes')}after\\n$`));
-  } finally {
-    close();
-  }
-});
-
-test('through the console: a line longer than a stalled pipe holds returns at once and a timer still fires, and every line reaches the reader once it reads again (R1-2)', async () => {
+test('through the console: with a stalled pipe the call waits for the reader, as Bun\'s console did, and every line reaches it, in order and with its time, once it reads again (R1-2)', async () => {
   const { dir, reader, writer, close } = fifoPair();
   const result = join(dir, 'result.json');
   const child = spawn(process.execPath, [join(import.meta.dir, 'console-stall-child.ts'), result], { stdio: ['ignore', writer, 'inherit'] });
   try {
+    await sleep(500);
+    expect(existsSync(result)).toBe(false);
+    const read = await readUntil(reader, (read) => read.endsWith('line 90\n'), 10_000);
+    const lines = read.split('\n').filter((line) => line !== '');
+    expect(lines.map((line) => line.replace(LINE_STAMP, ''))).toEqual([
+      `long ${'z'.repeat(200_000)}`,
+      ...Array.from({ length: 90 }, (_, i) => `line ${i + 1}`),
+    ]);
+    for (const line of lines) expect(line).toMatch(LINE_STAMP);
     const until = performance.now() + 10_000;
     while (!existsSync(result) && performance.now() < until) await sleep(10);
-    const { took, fired } = JSON.parse(readFileSync(result, 'utf8')) as { took: number; fired: boolean };
-    expect(took).toBeLessThan(500);
-    expect(fired).toBe(true);
-    const read = await readUntil(reader, (read) => read.endsWith('after the stall\n'), 10_000);
-    const lines = read.split('\n').filter((line) => line !== '');
-    expect(lines.map((line) => line.replace(LINE_STAMP, ''))).toEqual([`long ${'z'.repeat(200_000)}`, 'after the stall']);
-    for (const line of lines) expect(line).toMatch(LINE_STAMP);
+    const { took } = JSON.parse(readFileSync(result, 'utf8')) as { took: number };
+    expect(took).toBeGreaterThan(400);
   } finally {
     child.kill('SIGKILL');
     close();
   }
 }, 20_000);
+
+test('a descriptor that takes no more: writeAll waits for the reader and, once it reads again, every byte arrives in order (R1-2)', async () => {
+  const { dir, reader, writer, close } = fifoPair();
+  const kept = realpathSync(mkdtempSync(join(tmpdir(), 'headless-stamp-out-')));
+  const out = join(kept, 'out');
+  const cat = spawn('sh', ['-c', 'exec 3< "$1"; sleep 0.3; exec cat <&3 > "$2"', 'sh', join(dir, 'fifo'), out], { stdio: 'ignore' });
+  const exited = new Promise<number | null>((resolve) => cat.once('exit', resolve));
+  try {
+    const line = (n: number) => `line ${String(n).padStart(4, '0')} ${'x'.repeat(980)}\n`;
+    let sent = '';
+    for (let n = 1; n <= 200; n++) sent += line(n);
+    sent += `${'y'.repeat(200_000)}\n`;
+    const before = performance.now();
+    writeAll(writer, Buffer.from(sent));
+    expect(performance.now() - before).toBeGreaterThan(200);
+    expect(drain(reader)).toBe('');
+    close();
+    expect(await exited).toBe(0);
+    expect(readFileSync(out, 'utf8')).toBe(sent);
+  } finally {
+    cat.kill('SIGKILL');
+    close();
+    rmSync(kept, { recursive: true, force: true });
+  }
+});

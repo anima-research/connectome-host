@@ -41,8 +41,6 @@ export class LineStamper {
 
   get holding(): boolean { return this.held !== null; }
 
-  get midLine(): boolean { return !this.atLineStart; }
-
   take(chunk: Uint8Array, at: string = new Date().toISOString()): Buffer {
     let bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let lineAt = at;
@@ -99,150 +97,16 @@ const EMPTY = Buffer.alloc(0);
 
 export const HOLD_MS = 250;
 
-export const STALL_WAIT_MS = 10_000;
+const pause = new Int32Array(new SharedArrayBuffer(4));
 
-export const STALL_QUEUE_BYTES = 1 << 20;
-
-export const EXIT_WAIT_MS = 1_000;
-
-const RETRY_MS = 5;
-
-export interface StallLimits { waitMs: number; queueBytes: number }
-
-const STALL_LIMITS: StallLimits = { waitMs: STALL_WAIT_MS, queueBytes: STALL_QUEUE_BYTES };
-
-interface Queued { fd: number; bytes: Buffer; told: number }
-
-interface Out {
-  queue: Queued[];
-  sent: number;
-  waiting: number;
-  lost: number;
-  stalled: boolean;
-  wroteMid: boolean;
-  endsMid: boolean;
-  since: number;
-  timer: ReturnType<typeof setTimeout> | null;
-  limits: StallLimits;
-}
-
-const outs = new Map<number, Out>();
-
-function outOf(fd: number, limits: StallLimits): Out {
-  let out = outs.get(fd);
-  if (!out) {
-    out = { queue: [], sent: 0, waiting: 0, lost: 0, stalled: false, wroteMid: false, endsMid: false, since: 0, timer: null, limits };
-    outs.set(fd, out);
-  }
-  out.limits = limits;
-  return out;
-}
-
-export function shareWaiting(fd: number, with_: number): void {
-  outs.set(fd, outOf(with_, outs.get(with_)?.limits ?? STALL_LIMITS));
-}
-
-function writeSome(fd: number, bytes: Uint8Array, from: number): number {
+export function writeAll(fd: number, bytes: Uint8Array): void {
+  let from = 0;
   while (from < bytes.byteLength) {
     try {
       from += writeSync(fd, bytes, from, bytes.byteLength - from);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'EAGAIN') return from;
-      return bytes.byteLength;
-    }
-  }
-  return from;
-}
-
-function wrote(out: Out, bytes: Uint8Array, from: number, to: number): void {
-  if (to <= from) return;
-  out.wroteMid = bytes[to - 1] !== 0x0a;
-  out.since = performance.now();
-}
-
-export function droppedWrites(fd: number): number {
-  return outs.get(fd)?.lost ?? 0;
-}
-
-export function waitingBytes(fd: number): number {
-  return outs.get(fd)?.waiting ?? 0;
-}
-
-export function droppedNotice(count: number, fd: number, limits: StallLimits = STALL_LIMITS, at: string = new Date().toISOString()): string {
-  const name = fd === 1 ? 'stdout' : fd === 2 ? 'stderr' : `descriptor ${fd}`;
-  const most = limits.queueBytes % (1 << 20) === 0 ? `${limits.queueBytes / (1 << 20)} MiB` : `${limits.queueBytes} bytes`;
-  return `[${at}] ${count} console write${count === 1 ? ' was' : 's were'} dropped or cut short here: ${name} took nothing for ${limits.waitMs / 1000} s, or had ${most} waiting for it\n`;
-}
-
-function retry(out: Out): void {
-  if (out.timer || out.queue.length === 0) return;
-  out.timer = setTimeout(() => { out.timer = null; drain(out); }, RETRY_MS);
-  out.timer.unref?.();
-}
-
-function drain(out: Out): void {
-  while (out.queue.length > 0) {
-    const head = out.queue[0]!;
-    const to = writeSome(head.fd, head.bytes, out.sent);
-    wrote(out, head.bytes, out.sent, to);
-    out.waiting -= to - out.sent;
-    if (to < head.bytes.byteLength) { out.sent = to; break; }
-    out.queue.shift();
-    out.sent = 0;
-  }
-  if (out.queue.length === 0) return;
-  if (performance.now() - out.since < out.limits.waitMs) { retry(out); return; }
-  for (const queued of out.queue) out.lost += 1 + queued.told;
-  out.queue = [];
-  out.sent = 0;
-  out.waiting = 0;
-  out.stalled = true;
-  out.endsMid = out.wroteMid;
-}
-
-export function writeAll(fd: number, bytes: Uint8Array, leadingBreak = false, limits: StallLimits = STALL_LIMITS): void {
-  const out = outOf(fd, limits);
-  if (bytes.byteLength === 0 && out.lost === 0) return;
-  const told = out.lost;
-  const chunk = told === 0 ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.concat([
-    Buffer.from(`${out.endsMid || leadingBreak ? '\n' : ''}${droppedNotice(told, fd, limits)}`),
-    leadingBreak && bytes[0] === 0x0a ? bytes.subarray(1) : bytes,
-  ]);
-  if (out.queue.length > 0) {
-    if (out.waiting + chunk.byteLength > limits.queueBytes) { out.lost++; return; }
-    out.queue.push({ fd, bytes: chunk, told });
-    out.waiting += chunk.byteLength;
-    out.lost = 0;
-    out.endsMid = chunk[chunk.byteLength - 1] !== 0x0a;
-    return;
-  }
-  const to = writeSome(fd, chunk, 0);
-  wrote(out, chunk, 0, to);
-  if (to === 0 && out.stalled) { out.lost++; return; }
-  out.stalled = false;
-  out.lost = 0;
-  out.endsMid = chunk[chunk.byteLength - 1] !== 0x0a;
-  if (to === chunk.byteLength) return;
-  out.queue.push({ fd, bytes: chunk, told });
-  out.sent = to;
-  out.waiting = chunk.byteLength - to;
-  out.since = performance.now();
-  retry(out);
-}
-
-const pause = new Int32Array(new SharedArrayBuffer(4));
-
-export function writeWaitingAtExit(waitMs = EXIT_WAIT_MS): void {
-  for (const out of new Set(outs.values())) {
-    if (out.timer) { clearTimeout(out.timer); out.timer = null; }
-    let idle = 0;
-    while (out.queue.length > 0 && idle < waitMs) {
-      const waiting = out.waiting;
-      drain(out);
-      if (out.timer) { clearTimeout(out.timer); out.timer = null; }
-      if (out.waiting < waiting) { idle = 0; continue; }
+      if ((err as NodeJS.ErrnoException).code !== 'EAGAIN') return;
       Atomics.wait(pause, 0, 0, 1);
-      idle++;
     }
   }
 }
@@ -291,12 +155,10 @@ export function stampHeadlessOutput(): void {
   if (installed) return;
   installed = true;
   const stdoutLine: Line = { stamper: new LineStamper(), timer: null, fd: 1 };
-  const oneFile = sameFile(1, 2);
   const lines: Record<ConsoleStream, Line> = {
     stdout: stdoutLine,
-    stderr: oneFile ? stdoutLine : { stamper: new LineStamper(), timer: null, fd: 2 },
+    stderr: sameFile(1, 2) ? stdoutLine : { stamper: new LineStamper(), timer: null, fd: 2 },
   };
-  if (oneFile) shareWaiting(2, 1);
   const fdOf: Record<ConsoleStream, number> = { stdout: 1, stderr: 2 };
   const put = (name: ConsoleStream, bytes: Buffer, at: string, whole: boolean): Buffer => {
     const line = lines[name];
@@ -323,12 +185,11 @@ export function stampHeadlessOutput(): void {
       return original.call(this, put(name, toBytes(chunk, encoding), new Date().toISOString(), false), ...rest);
     } as typeof stream.write;
   }
-  process.once('exit', () => { flushLine(lines.stdout); flushLine(lines.stderr); writeWaitingAtExit(); });
+  process.once('exit', () => { flushLine(lines.stdout); flushLine(lines.stderr); });
 
   const adapter = consoleAdapter((name, said, at, whole) => {
-    const leadingBreak = whole && lines[name].stamper.midLine;
     const stamped = put(name, toBytes(said), at, whole);
-    writeAll(fdOf[name], stamped, leadingBreak);
+    writeAll(fdOf[name], stamped);
     return stamped.byteLength;
   });
   const methods = console as unknown as Record<string, unknown>;

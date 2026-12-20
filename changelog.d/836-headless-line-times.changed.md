@@ -38,17 +38,10 @@
     its time, for every console method, rather than a second rendering of
     the call's arguments.
   - When stdout or stderr is a pipe whose reader stops taking writes, a
-    console call doesn't wait for it: what the pipe doesn't take waits in
-    memory, up to 1 MiB, and goes out as the reader takes it, while the
-    host runs on. If the pipe then takes nothing for 10 seconds, what is
-    waiting is dropped, and later console lines are dropped at once until
-    the pipe takes a write again; a console line that would put more than
-    1 MiB waiting is dropped too. The next console line to go out is
-    preceded by one line, on a line of its own, saying how many console
-    writes were dropped or cut short. At exit the host waits for the pipe
-    to take what is still waiting, while it takes something at least once
-    a second. Before this change, Bun's console waited for the reader for
-    as long as it took.
+    console call waits until the reader takes all of it, as Bun's console
+    did, so no console line is dropped. A log must not drop lines, so this
+    keeps the blocking write; the cost is that a stalled reader stalls the
+    host until it reads again.
   - Known limits. Objects are laid out as Node lays them out, not as Bun
     did (`{ a: 'x' }` on one line where it fits, single quotes), and
     without colours. An error is printed as its stack, without the source
@@ -59,8 +52,10 @@
     a second time in front of it, and a `write` callback for the held bytes
     is called before they reach the descriptor. Output that a child process
     writes to descriptors it inherited is not stamped, and neither is Bun's
-    own report of an uncaught error, printed as the process dies. While a
-    pipe is stalled, a `process.stdout.write` or `process.stderr.write`
-    that goes to it (before headless.log is open, or while it can't be)
-    is queued by Bun's own stream, apart from the console's lines, so the
-    two can reach the reader in another order than they were written.
+    own report of an uncaught error, printed as the process dies. A stalled
+    reader stalls the host, as before. While a pipe is stalled, a
+    `process.stdout.write` or `process.stderr.write` that goes to it
+    (before headless.log is open, or while it can't be) and that the pipe
+    doesn't take at once is queued by Bun's own stream, so a console line
+    said after it can reach the reader before the rest of it, even in the
+    middle of its line, as it could with Bun's console before.
