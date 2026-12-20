@@ -56,9 +56,9 @@ import { STOPPED_READING_MS, watchForStall } from './client-stall.js';
 import { RELEASE_STOP_WAIT_MS, releasesSettled, releasesSettledWithin, serveQuarantineRequests } from './quarantine-operator.js';
 import { quarantineSocketOf } from './quarantine-socket-path.js';
 import {
-  IDLE_STOP_QUIET_MS, IDLE_STOP_SAMPLE_GAP_MS, frameworkIdleStopBlocker, idleStopOptedIn, idleStopSocketOf,
+  IDLE_STOP_QUIET_MS, IDLE_STOP_SAMPLE_GAP_MS, followProcessing, frameworkIdleStopBlocker, idleStopOptedIn, idleStopSocketOf,
   serveIdleStopRequests, type IdleStopBusy, type IdleStopDecision, type IdleStopFailure, type IdleStopFramework,
-  type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer,
+  type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
@@ -466,7 +466,6 @@ export async function runHeadless(
   let idleStopClaimed = false;
   let storeHeldLostWhileStopping = false;
   let commandsInFlight = 0;
-  const eventsProcessing = new Set<unknown>();
   const unreadInbound = new WeakMap<Socket, () => string>();
 
   const FILTER_EXEMPT = new Set<string>([
@@ -548,12 +547,6 @@ export async function runHeadless(
 
     if (t === 'process:completed') {
       textsProcessing.delete((event as { processEvent?: unknown }).processEvent);
-      eventsProcessing.delete((event as { processEvent?: unknown }).processEvent);
-    } else if (t === 'process:received') {
-      const processEvent = (event as { processEvent?: { type?: unknown } }).processEvent;
-      if (idleStopEnabled && typeof processEvent === 'object' && processEvent !== null && processEvent.type !== 'tool-result') {
-        eventsProcessing.add(processEvent);
-      }
     } else if (t === 'inference:started') {
       hadAtLeastOneInference = true;
       idleEmitted = false;
@@ -586,6 +579,7 @@ export async function runHeadless(
     }
   };
   let traced = app.framework;
+  let processing: ProcessingFollow | null = idleStopEnabled ? (app.bootTraces?.processing ?? followProcessing(traced)) : null;
   const forwarding = traceFollower(forwardTrace, { replay: true });
   const idling = traceFollower(idleTrace);
   // The hold stays subscribed to the boot framework, so its traces stop
@@ -602,7 +596,6 @@ export async function runHeadless(
       idleTrace(traceEvent);
     });
     bootDropped += lost;
-    if (lost > 0) eventsProcessing.clear();
     for (const start of lostStarts) idleTrace(start);
   } else {
     forwarding.follow(traced);
@@ -613,7 +606,8 @@ export async function runHeadless(
     if (app.framework === traced) return;
     traced = app.framework;
     idleStopQuietSince = 0;
-    eventsProcessing.clear();
+    processing?.stop();
+    processing = idleStopEnabled ? followProcessing(traced) : null;
     treeReducer.reset();
     seedTree();
     if (bootEvents) {
@@ -1098,7 +1092,8 @@ export async function runHeadless(
     if (!agents.some((agent) => agent.name === primaryAgentName)) return { result: 'refused', reason: 'no-resident' };
     if (agents.some((agent) => agent.state.status !== 'idle')) return busy('turn');
     if (textsProcessing.size > 0) return busy('text');
-    if (eventsProcessing.size > 0) return busy('processing');
+    const unfinished = processing?.blocker() ?? null;
+    if (unfinished !== null) return busy(unfinished);
     const notices = app.framework.getModule('notices');
     if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
     const ttsRelay = app.framework.getModule('tts-relay');

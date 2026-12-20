@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { fleetChildEnv } from '../src/modules/fleet-module.js';
-import { IDLE_STOP_ENV, frameworkIdleStopBlocker, readIdleStopRequest, type IdleStopFramework } from '../src/idle-stop.js';
+import { IDLE_STOP_ENV, followProcessing, frameworkIdleStopBlocker, readIdleStopRequest, type IdleStopFramework, type ProcessingTraceSource } from '../src/idle-stop.js';
+import { holdBootTraces } from '../src/boot-traces.js';
 
 test('a request is exactly {v: 1, id, op: "stop-if-idle"}; anything else is refused, with its id only when that is valid', () => {
   expect(readIdleStopRequest('{"v":1,"id":"j7","op":"stop-if-idle"}')).toEqual({ v: 1, id: 'j7', op: 'stop-if-idle' });
@@ -75,4 +76,70 @@ test('a fleet child never inherits the opt-in, from the parent\'s environment or
   const env = fleetChildEnv({ [IDLE_STOP_ENV]: '1', PATH: '/bin' }, { [IDLE_STOP_ENV]: '1' }, 'UTC', '/data');
   expect(env[IDLE_STOP_ENV]).toBeUndefined();
   expect(env.PATH).toBe('/bin');
+});
+
+function traced(early: Array<Record<string, unknown>> = [], queued: number | null = 0) {
+  let listeners: Array<(event: unknown) => void> = [];
+  const framework = {
+    onTrace(listener: (event: unknown) => void, options?: { replay?: boolean }) {
+      listeners.push(listener);
+      if (options?.replay) for (const event of early) listener(event);
+      return () => { listeners = listeners.filter((each) => each !== listener); };
+    },
+    ...(queued === null ? {} : { getQueueDepth: () => queued }),
+  };
+  return {
+    framework: framework as unknown as ProcessingTraceSource,
+    emit: (event: Record<string, unknown>) => { for (const listener of [...listeners]) listener(event); },
+    listeners: () => listeners.length,
+  };
+}
+const received = (processEvent: object) => ({ type: 'process:received', processEvent });
+const completed = (processEvent: object) => ({ type: 'process:completed', processEvent });
+const dropped = { type: 'dendrite:early-traces-dropped', dropped: 3 };
+
+test('an event is processing from its received trace to its completion, a tool result aside, and the boot hold\'s cap loses none', () => {
+  const fw = traced();
+  const hold = holdBootTraces(fw.framework, 1, { processing: true });
+  const noops = Array.from({ length: 5 }, () => ({ type: 'noop' }));
+  for (const noop of noops) { fw.emit(received(noop)); fw.emit(completed(noop)); }
+  const work = { type: 'work' };
+  fw.emit(received(work));
+  fw.emit(received({ type: 'tool-result', callId: 'c1' }));
+  expect(hold.handOver(() => {}).lost).toBeGreaterThan(0);
+  expect(hold.processing!.blocker()).toBe('processing');
+  fw.emit(completed(work));
+  expect(hold.processing!.blocker()).toBeNull();
+  expect(holdBootTraces(traced().framework, 1, { processing: false }).processing).toBeNull();
+
+  const replayed = { type: 'restored' };
+  const follow = followProcessing(traced([received(replayed)]).framework);
+  expect(follow.blocker()).toBe('processing');
+});
+
+test('when the framework\'s replay dropped traces while events were queued, processing is unseen until an event queued after it completes', () => {
+  for (const queued of [2, null]) {
+    const fw = traced([dropped], queued);
+    const follow = followProcessing(fw.framework);
+    expect(follow.blocker()).toBe('processing-unseen');
+    const message = { type: 'external-message' };
+    fw.emit(received(message));
+    expect(follow.blocker()).toBe('processing');
+    fw.emit(completed(message));
+    expect(follow.blocker()).toBe('processing-unseen');
+    fw.emit(completed({ type: 'coalesced' }));
+    expect(follow.blocker()).toBe('processing-unseen');
+    const later = { type: 'tool-result', callId: 'c2' };
+    fw.emit(received(later));
+    expect(follow.blocker()).toBe('processing-unseen');
+    fw.emit(completed(later));
+    expect(follow.blocker()).toBeNull();
+    follow.stop();
+    expect(fw.listeners()).toBe(0);
+  }
+  expect(followProcessing(traced([dropped], 0).framework).blocker()).toBeNull();
+  const live = traced([], 2);
+  const follow = followProcessing(live.framework);
+  live.emit(dropped);
+  expect(follow.blocker()).toBeNull();
 });

@@ -571,3 +571,28 @@ for (const gated of ['debounce', 'self-wake', 'judge'] as const) {
     }
   }, 30_000);
 }
+
+for (const boot of ['control', 'overflow'] as const) {
+  test.concurrent(`against a real agent-framework: an event still processing at the handover is busy, processing${boot === 'overflow' ? ', also after 510 events overran the boot hold' : ''}, and its turn runs`, async () => {
+    const host = start({ FIXTURE_BOOT: boot }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+    try {
+      await host.listening();
+      const heard = await askOnceQuiet(host);
+      expect(heard.reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+      expect(host.has('boot-work-done')).toBe(false);
+      expect(host.child.exitCode).toBeNull();
+      expect(host.log()).not.toContain('shutdown: stop-if-idle');
+      const ipc = await ipcClient(host);
+      await ipc.next((e) => e.phase === 'ready', 'ready');
+      if (boot === 'overflow') expect(Number((await ipc.next((e) => e.phase === 'replay-truncated', 'the replay\'s truncation')).dropped)).toBeGreaterThan(0);
+      await host.until(() => host.has('turn-started'), 'the turn the event asked for', 10_000);
+      await ipc.next((e) => e.phase === 'idle', 'lifecycle idle');
+      if (boot === 'control') expect(ipc.lines.some((e) => e.phase === 'replay-truncated')).toBe(false);
+      const after = await askOnceQuiet(host);
+      expect(after.reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+      expect(await host.closed).toEqual({ code: 0, signal: null });
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}

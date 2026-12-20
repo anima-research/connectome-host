@@ -1,5 +1,5 @@
 // https://github.com/anima-research/connectome-host/issues/827
-import type { ContextMaintenanceSnapshot, HostModeStatus } from '@animalabs/agent-framework';
+import type { AgentFramework, ContextMaintenanceSnapshot, HostModeStatus, TraceEvent } from '@animalabs/agent-framework';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { listenPrivately } from './private-socket.js';
@@ -29,7 +29,7 @@ export type IdleStopBusy =
   | 'not-yet-quiet' | 'turn' | 'text' | 'queue' | 'gated' | 'parked' | 'script' | 'subagent' | 'switch' | 'operator'
   | 'credential' | 'command' | 'quarantine-release' | 'restart-armed' | 'update' | 'quiesced' | 'deferred-writes'
   | 'pending-requests' | 'stream' | 'provider' | 'retry' | 'budget-hold' | 'gate' | 'context-maintenance' | 'processing'
-  | 'notices' | 'tts-relay';
+  | 'notices' | 'tts-relay' | 'processing-unseen';
 
 export type IdleStopRefusal =
   | 'malformed' | 'version' | 'op' | 'stopping' | 'exit-when-idle' | 'fleet' | 'notices-home' | 'web-ui' | 'extensions'
@@ -270,4 +270,52 @@ export function frameworkIdleStopBlocker(framework: IdleStopFramework): IdleStop
     if (record(each, 'maintenance agent').ready !== true) return 'context-maintenance';
   }
   return null;
+}
+
+export type ProcessingTraceSource = Pick<AgentFramework, 'onTrace'> & Partial<Pick<AgentFramework, 'getQueueDepth'>>;
+
+export interface ProcessingFollow {
+  blocker(): 'processing' | 'processing-unseen' | null;
+  stop(): void;
+}
+
+export function followProcessing(framework: ProcessingTraceSource): ProcessingFollow {
+  const open = new Set<object>();
+  const seenLive = new WeakSet<object>();
+  let unseen = false;
+  let queuedAtAttach: number | undefined;
+  try {
+    queuedAtAttach = framework.getQueueDepth?.();
+  } catch {
+    queuedAtAttach = undefined;
+  }
+  let replaying = true;
+  const listener = (trace: TraceEvent): void => {
+    const { type, processEvent } = trace as { type?: unknown; processEvent?: unknown };
+    if (type === 'dendrite:early-traces-dropped') {
+      if (replaying && queuedAtAttach !== 0) unseen = true;
+      return;
+    }
+    if (typeof processEvent !== 'object' || processEvent === null) return;
+    if (type === 'process:received') {
+      if (!replaying) seenLive.add(processEvent);
+      if ((processEvent as { type?: unknown }).type !== 'tool-result') open.add(processEvent);
+    } else if (type === 'process:completed') {
+      open.delete(processEvent);
+      if (seenLive.has(processEvent) && (processEvent as { type?: unknown }).type !== 'external-message') unseen = false;
+    }
+  };
+  let off: (() => void) | null = null;
+  try {
+    off = framework.onTrace(listener, { replay: true });
+  } finally {
+    replaying = false;
+  }
+  return {
+    blocker: () => (open.size > 0 ? 'processing' : unseen ? 'processing-unseen' : null),
+    stop: () => {
+      off?.();
+      off = null;
+    },
+  };
 }
