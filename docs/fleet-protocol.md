@@ -158,19 +158,47 @@ connection carries one request line and gets one answer line, then closes:
   `reason` `malformed`, `version` or `op`, and `id` only when the request's
   was valid. A line over 4 KiB is refused `malformed`; a connection that
   sends no line within 5 s is closed unanswered. Lines after the first are
-  not read.
+  not read. The client must keep its write side open until the answer has
+  come: the host closes a connection whose client has shut its write side
+  (`shutdown(SHUT_WR)`, a half-close), so such a client hears nothing, and
+  a stop it claimed goes on unanswered.
 - The host decides when it reads the request, and never later. `busy`
   (exit 3 from the command) names the first thing in flight: `turn`, `retry`,
   `text`, `command`, `queue`, `gated`, `parked`, `script`, `subagent`,
   `switch`, `operator`, `credential`, `quarantine-release`, `update`,
   `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
-  `stream`, `provider`, `budget-hold`, `gate`, `context-maintenance`, or
+  `stream`, `provider`, `budget-hold`, `gate`, `processing`, `notices`,
+  `tts-relay`, `context-maintenance`, or
   `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
   idle and nothing in flight, a background script included) since it last saw
   work: an inference start, a text, a command that isn't a read, a session
   switch's new framework, or a gap of over 300 ms between its samples. Quiet
   doesn't need a turn to have happened first. The host keeps serving and
   arms nothing.
+- `command` covers a line the current `ipc.sock` client has begun and not
+  yet ended with its newline, as well as a command being handled.
+  `processing` is an event the framework has taken from its queue and not
+  finished: from its `process:received` trace to its `process:completed`,
+  except a `tool-result`, which can end without the second. `notices` is a
+  post the notices module is making, and `tts-relay` an interruption the
+  voice relay is still handling.
+- `gate` is the event gate holding work. Beside what it is deciding now,
+  that is a wake it holds on a timer, as an agent's `healthSnapshot()`
+  `upcomingWakes` lists it: a `debounce` batch, a `judge-batch` in its
+  quiet period, a `self-wake` (`skip_reply`'s), and any other kind but
+  `heartbeat`, `reminder` and `sleep-end`. The heartbeat keeps its ticks and
+  reminders in its file, and they come after a restart. A `sleep-end` isn't
+  counted: a pending sleep, and the wake at its end, are lost by this stop
+  just as by a restart, and counting it would keep the host up for as long
+  as the agent sleeps. When the list can't say, the host answers `gate` too:
+  when the field is absent (an MCPL heartbeat server is configured, so its
+  next tick isn't known here, or the read failed), and when it holds 8
+  entries, its cap, so that more may have been cut. A host with an MCPL
+  heartbeat server therefore always answers `busy`.
+- A limit until agent-framework counts it: a `judge` rule's batch whose model
+  call is open is counted nowhere in agent-framework 0.37.2. So a host whose
+  gate has any `judge` rule in force answers `busy`, `gate`, whatever its
+  judge is doing; remove the rule, or stop that host the ordinary way.
 - `refused` names why this path doesn't apply: `stopping` (another stop
   started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
   `extensions`, `no-resident`, or `unreadable` when a count the host reads
@@ -180,7 +208,9 @@ connection carries one request line and gets one answer line, then closes:
   notices home drain of §1's shutdown. It then emits `lifecycle:exiting` with
   `reason: "stop-if-idle"`, refuses every later `ipc.sock` line but
   `subscribe` and `describe` (a `command` with a `corrId` hears
-  `command-done` with `refused: true`), and answers later requests
+  `command-done` with `refused: true`; a `text` is only logged, since the
+  protocol gives a text no answer, and its sender has `lifecycle:exiting`
+  first), and answers later requests
   `refused`, `stopping`. A SIGTERM, a `shutdown` or an update's stop in the
   meantime joins this stop rather than starting another.
 - Once `framework.stop()` has resolved, its store reads closed and no
