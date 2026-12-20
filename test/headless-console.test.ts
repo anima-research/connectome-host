@@ -11,18 +11,39 @@ function recorder(): { say: ConsoleAdapter; out: { stream: string; text: string 
 }
 
 describe('the headless console', () => {
-  test('renders each call once, in full: long strings, long arrays and deep objects are not cut', () => {
+  test("renders each call once, with Node's default limits as headless.log had them: a plain string argument is whole, what sits deeper in an object is cut (R1-1)", () => {
     const { say, all } = recorder();
     let deep: Record<string, unknown> = { bottom: 'reached' };
     for (let i = 0; i < 8; i++) deep = { down: deep };
-    say.log!('long', { text: 'x'.repeat(12_000), list: Array.from({ length: 150 }, (_, i) => i), deep });
+    say.log!('long', 'a'.repeat(50_000), { text: 'x'.repeat(12_000), list: Array.from({ length: 150 }, (_, i) => i), deep });
+    say.log!('%s', 'b'.repeat(20_000));
     const text = all();
-    expect(text).toContain(`'${'x'.repeat(12_000)}'`);
-    expect(text).toContain('149');
-    expect(text).not.toContain('more item');
-    expect(text).not.toContain('more character');
-    expect(text).toContain("bottom: 'reached'");
-    expect(text).not.toContain('[Object]');
+    expect(text).toContain(` ${'a'.repeat(50_000)} `);
+    expect(text).toContain(`${'b'.repeat(20_000)}\n`);
+    expect(text).toContain(`'${'x'.repeat(10_000)}'... 2000 more characters`);
+    expect(text).not.toContain('x'.repeat(10_001));
+    expect(text).toContain('... 50 more items');
+    expect(text).not.toContain(' 100,');
+    expect(text).toContain('deep: { down: { down: [Object] } }');
+    expect(text).not.toContain('reached');
+  });
+
+  test("an error that carries the request it failed on, as a provider's error does, is printed by its message and stack, not the request's conversation (R1-1)", () => {
+    const { say, all } = recorder();
+    const marker = 'CONVERSATION_TEXT_MARKER';
+    const err = Object.assign(new Error('400 Bad Request: prompt is invalid'), {
+      rawRequest: {
+        model: 'a-model',
+        messages: Array.from({ length: 2_000 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: `${marker} ${i}` }] })),
+        system: [{ type: 'text', text: `${marker} system` }],
+      },
+    });
+    say.error!('RetrievalModule: retrieval failed:', err);
+    const text = all();
+    expect(text).toContain('RetrievalModule: retrieval failed: Error: 400 Bad Request: prompt is invalid');
+    expect(text).toContain('rawRequest: {');
+    expect(text).not.toContain(marker);
+    expect(text.length).toBeLessThan(10_000);
   });
 
   test('says each method on the stream Bun says it on', () => {

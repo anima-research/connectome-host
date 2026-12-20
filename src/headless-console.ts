@@ -10,9 +10,7 @@ export interface ConsoleSaid { method: string; stream: ConsoleStream; text: stri
 export type ConsolePrint = (stream: ConsoleStream, said: string | Uint8Array, at: string) => void;
 
 export const CONSOLE_INSPECT: InspectOptions = {
-  depth: 10,
-  maxArrayLength: Infinity,
-  maxStringLength: Infinity,
+  depth: 2,
   colors: false,
 };
 

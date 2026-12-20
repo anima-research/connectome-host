@@ -94,6 +94,8 @@ const wait = setInterval(() => {
   console.log('[zz-late] in group');
   console.groupEnd();
   console.log({ zzLong: 'y'.repeat(10500) });
+  const conversation = Array.from({ length: 2000 }, (_, i) => ({ role: 'user', content: [{ type: 'text', text: 'ZZ_CONVERSATION_MARKER ' + i }] }));
+  console.error('[zz-late] retrieval failed:', Object.assign(new Error('400 the provider refused it'), { rawRequest: { model: 'm', messages: conversation } }));
   let renders = 0;
   console.error('[zz-late] rendered', { [Symbol.for('nodejs.util.inspect.custom')]: () => 'render ' + ++renders }, 'z'.repeat(12000));
   writeFileSync(process.env.DATA_DIR + '/said.txt', 'done');
@@ -150,7 +152,8 @@ test('a headless host puts the time on each console and stdio line, in headless.
     for (const said of [
       '[zz-boot] shared partial [zz-boot] said on stderr', '[zz-boot] shared rest', '[zz-boot] split stamp', "{ zzBoot: 'dir' }",
       "{ zzLate: 'dir' }", '[zz-late] trace', '│ 0 │ 1  │', '[zz-late] count: 1', '[zz-late] assert', '[zz-late] group',
-      '  [zz-late] in group', `  zzLong: '${'y'.repeat(10500)}'`, RENDERED,
+      '  [zz-late] in group', `  zzLong: '${'y'.repeat(10000)}'... 500 more characters`, RENDERED,
+      '[zz-late] retrieval failed: Error: 400 the provider refused it',
     ]) {
       expect([said, startupBody.filter((line) => line === said).length]).toEqual([said, 1]);
     }
@@ -158,6 +161,7 @@ test('a headless host puts the time on each console and stdio line, in headless.
     expect(startupBody[traced + 1]).toContain('ext.mjs');
     expect(startup).not.toContain('src/headless-console.ts');
     expect(startup).not.toContain('render 2');
+    expect(startup).not.toContain('ZZ_CONVERSATION_MARKER');
     for (const said of [
       '[zz-boot] console.log', '[zz-boot] console.info', '[zz-boot] console.debug', '[zz-boot] console.warn',
       '[zz-boot] console.error first', 'second line', '[zz-boot] stdout partial continued', '[zz-boot] already stamped',
@@ -178,11 +182,13 @@ test('a headless host puts the time on each console and stdio line, in headless.
       '[zz-boot] console.warn', '[zz-boot] console.error first', 'second line',
       '[zz-late] console.warn', '[zz-late] console.error first',
       '[zz-late] stdout partial continued', '[zz-late] stderr one', '[zz-late] stderr two', '[zz-late] already stamped',
-      '[zz-late] split stamp', RENDERED,
+      '[zz-late] split stamp', RENDERED, '[zz-late] retrieval failed: Error: 400 the provider refused it',
     ]) {
       expect(body).toContain(said);
     }
     expect(session).not.toContain('render 2');
+    expect(session).not.toContain('ZZ_CONVERSATION_MARKER');
+    expect(session).toContain('... 1900 more items');
     const renderedAt = (text: string[]) => text.find((line) => line.endsWith(RENDERED))!.slice(0, 26);
     expect(renderedAt(lines)).toBe(renderedAt(startupLines));
     const timeOf = (said: string) => Date.parse(lines[body.findIndex((line) => line.startsWith(said))]!.slice(1, 25));

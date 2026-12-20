@@ -71,28 +71,23 @@ function run(dir: string, mode: string, plain = false): string {
   return readFileSync(path, 'utf8');
 }
 
-test('the headless console prints each call once, in full, with one time at the start of each line, stdout and stderr sharing one file (#836)', () => {
+test('the headless console prints each call once, with one time at the start of each line, stdout and stderr sharing one file (#836)', () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-stamp-')));
   try {
     const stamped = run(dir, 'corpus');
     const lines = stamped.split('\n');
     for (const line of lines) expect(line).toMatch(STAMPED);
     const said = lines.map((line) => line.replace(STAMPED, '')).join('\n').replace(/^\[\d+\.\d{2}ms\] timed$/m, '[N.NNms] timed');
-    const list = Array.from({ length: 150 }, (_, i) => String(i).padStart(3));
-    const rows = Array.from({ length: 13 }, (_, r) => `    ${list.slice(r * 12, r * 12 + 12).join(', ')}${r < 12 ? ',' : ''}`);
+    const list = Array.from({ length: 100 }, (_, i) => String(i).padStart(2));
+    const rows = Array.from({ length: 9 }, (_, r) => `    ${list.slice(r * 12, r * 12 + 12).join(', ')},`);
     expect(said).toBe([
       'object with a long string {',
-      `  text: '${'x'.repeat(12_000)}',`,
+      `  text: '${'x'.repeat(10_000)}'... 2000 more characters,`,
       '  list: [',
       ...rows,
+      '    ... 50 more items',
       '  ],',
-      '  deep: {',
-      '    down: {',
-      '      down: {',
-      "        down: { down: { down: { bottom: 'reached' } } }",
-      '      }',
-      '    }',
-      '  }',
+      '  deep: { down: { down: [Object] } }',
       '}',
       'Error: an error',
       `    at ${CORPUS}:35:21`,
