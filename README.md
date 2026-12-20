@@ -1071,9 +1071,10 @@ analogue) in a workspace mount and injects it into every agent's context on
 every turn — the resident agent and all ephemeral subagents. Edits take effect
 on the next turn; nothing is persisted to history. Defaults: path
 `instructions/AGENTS.md`, `position: "system"`, 32 KiB cap (content past it is
-cut, with a notice before the text and a marker after it, and one log line and
-one `instructions-truncated` ops alert for each file size until the file fits
-again, which `instructions-truncated-clear` stands down); a missing or unreadable file is fail-open: no injection,
+cut, with a notice naming the file before the text and a marker after it, and
+one log line and one `instructions-truncated` ops alert in a session until the
+file fits again, which `instructions-truncated-clear` stands down); a missing or
+unreadable file is fail-open: no injection,
 and one log line and one `instructions-unavailable` ops alert for each reason
 in a session until the file loads again, which `instructions-unavailable-clear`
 stands down. A path naming a nonexistent mount fails at recipe load — including

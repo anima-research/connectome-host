@@ -39,7 +39,7 @@ function settledByTest() {
 const readOf = (text: string) => ({ bytes: Buffer.from(text), size: Buffer.byteLength(text), truncated: false });
 const missing = () => new WorkspaceReadError('not_found', 'File not found: instructions/AGENTS.md', 'lstat', 'ENOENT');
 const noticeOf = (kept: number, size: number) =>
-  `[truncated: only the first ${kept} of this document's ${size} bytes follow; the rest is not in your context]\n\n`;
+  `[truncated: only the first ${kept} of the ${size} bytes of "instructions/AGENTS.md" follow; the rest is not in your context]\n\n`;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 class QuickInstructionsModule extends InstructionsModule {
@@ -272,12 +272,12 @@ describe('InstructionsModule', () => {
     const mod = await moduleOver(workspaceOver('instructions'), { maxBytes: 10 });
 
     const text = textOf(await mod.gatherContext('a'));
-    expect(text.startsWith(`${DEFAULT_INSTRUCTIONS_HEADER}\n\n[truncated: only the first 10 of this document's 100 bytes follow;`)).toBe(true);
+    expect(text.startsWith(`${DEFAULT_INSTRUCTIONS_HEADER}\n\n[truncated: only the first 10 of the 100 bytes of "instructions/AGENTS.md" follow;`)).toBe(true);
     expect(text.indexOf('[truncated: only')).toBeLessThan(text.indexOf('b'));
     expect(text.endsWith('[truncated: first 10 of 100 bytes]')).toBe(true);
   });
 
-  test('a truncated read logs and alerts once per file size, and the alert stands down once the file fits', async () => {
+  test('a truncated read logs and alerts once until the file fits, however its size changes, and the alert stands down once it fits', async () => {
     const file = join(dir, 'AGENTS.md');
     writeFileSync(file, 'a'.repeat(100));
     const mod = await moduleOver(workspaceOver('instructions'), { maxBytes: 10 });
@@ -293,15 +293,16 @@ describe('InstructionsModule', () => {
     expect(alerts).toEqual([{ kind: 'instructions-truncated', agent: 'resident', message: truncatedMessage(100) }]);
 
     writeFileSync(file, 'a'.repeat(120));
+    expect(textOf(await mod.gatherContext('resident'))).toContain(noticeOf(10, 120));
+    writeFileSync(file, 'a'.repeat(121));
     await mod.gatherContext('resident');
-    await mod.gatherContext('resident');
-    expect(warnSpy).toHaveBeenCalledTimes(2);
-    expect(alerts.map((a) => a.message)).toEqual([truncatedMessage(100), truncatedMessage(120)]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(alerts.map((a) => a.message)).toEqual([truncatedMessage(100)]);
 
     writeFileSync(file, 'short');
     expect(textOf(await mod.gatherContext('resident'))).toBe(`${DEFAULT_INSTRUCTIONS_HEADER}\n\nshort`);
     await mod.gatherContext('resident');
-    expect(alerts.slice(2)).toEqual([{
+    expect(alerts.slice(1)).toEqual([{
       kind: 'instructions-truncated-clear',
       agent: 'resident',
       message: '"instructions/AGENTS.md" fits in maxBytes again; agents have all of it',
@@ -310,9 +311,9 @@ describe('InstructionsModule', () => {
     writeFileSync(file, 'a'.repeat(100));
     await mod.gatherContext('resident');
     expect(alerts.map((a) => a.kind)).toEqual([
-      'instructions-truncated', 'instructions-truncated', 'instructions-truncated-clear', 'instructions-truncated',
+      'instructions-truncated', 'instructions-truncated-clear', 'instructions-truncated',
     ]);
-    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 
   test('a truncated read stands an unavailable alert down and raises its own, which an unreadable file leaves up', async () => {
@@ -346,6 +347,27 @@ describe('InstructionsModule', () => {
 
     expect(alerts.map((a) => a.kind)).toEqual(['instructions-truncated']);
     expect(nextAlerts.map((a) => a.kind)).toEqual(['instructions-truncated']);
+  });
+
+  test("a truncation up at a session switch is stood down by the next session's first read of the file", async () => {
+    const file = join(dir, 'AGENTS.md');
+    writeFileSync(file, 'a'.repeat(100));
+    const mod = await moduleOver(workspaceOver('instructions'), { maxBytes: 10 });
+    await mod.gatherContext('resident');
+
+    await mod.stop();
+    writeFileSync(file, 'fits now');
+    const nextAlerts: Alert[] = [];
+    await mod.start(contextFor(nextAlerts));
+    mod.setWorkspace(workspaceOver('instructions'));
+    expect(textOf(await mod.gatherContext('resident'))).toBe(`${DEFAULT_INSTRUCTIONS_HEADER}\n\nfits now`);
+
+    expect(alerts.map((a) => a.kind)).toEqual(['instructions-truncated']);
+    expect(nextAlerts).toEqual([{
+      kind: 'instructions-truncated-clear',
+      agent: 'resident',
+      message: '"instructions/AGENTS.md" fits in maxBytes again; agents have all of it',
+    }]);
   });
 
   test('reads at most maxBytes from an oversized file', async () => {

@@ -64,7 +64,7 @@ export class InstructionsModule implements Module {
 
   private warned = new Set<string>();
   private alerted = false;
-  private truncatedSizes = new Set<number>();
+  private truncationWarned = false;
   private truncationAlerted = false;
   private pending: PendingRead | null = null;
   private generation = 0;
@@ -90,7 +90,7 @@ export class InstructionsModule implements Module {
     this.pending = null;
     this.workspace = null;
     this.warned.clear();
-    this.truncatedSizes.clear();
+    this.truncationWarned = false;
     this.ctx = null;
   }
 
@@ -167,7 +167,7 @@ export class InstructionsModule implements Module {
         if (expected > trailing + 1) cut = lead;
       }
       notice =
-        `[truncated: only the first ${cut} of this document's ${size} bytes follow; ` +
+        `[truncated: only the first ${cut} of the ${size} bytes of "${this.path}" follow; ` +
         'the rest is not in your context]\n\n';
       content =
         bytes.subarray(0, cut).toString('utf-8') +
@@ -175,7 +175,7 @@ export class InstructionsModule implements Module {
       this.truncated(cut, size);
     } else {
       content = bytes.toString('utf-8');
-      this.truncatedSizes.clear();
+      this.truncationWarned = false;
       if (this.truncationAlerted) {
         this.truncationAlerted = false;
         this.notifyOps('instructions-truncated-clear', `"${this.path}" fits in maxBytes again; agents have all of it`);
@@ -263,8 +263,8 @@ export class InstructionsModule implements Module {
   }
 
   private truncated(kept: number, size: number): void {
-    if (this.truncatedSizes.has(size)) return;
-    this.truncatedSizes.add(size);
+    if (this.truncationWarned) return;
+    this.truncationWarned = true;
     const reason =
       `"${this.path}" is ${size} bytes, over maxBytes (${this.maxBytes}): agents get only its first ${kept} bytes; ` +
       'shorten the file or raise modules.instructions.maxBytes';

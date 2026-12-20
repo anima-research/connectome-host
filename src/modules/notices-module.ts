@@ -171,7 +171,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'context-maintenance-failed': "its context maintenance didn't finish; failures.log says why",
   'compression-quarantine': "part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held",
   'instructions-unavailable': "its instructions couldn't be loaded, so none are injected; failures.log says why",
-  'instructions-truncated': "its instructions are longer than their cap, so only their start is injected; the host's log says how long",
+  'instructions-truncated': "its instructions are longer than their cap, so only their start is injected; failures.log says how long",
 });
 
 const UNTIL_WORDS: Readonly<Record<string, string>> = Object.freeze({
