@@ -268,8 +268,11 @@ describe('a host started from an install', () => {
     expect(log).toMatchObject({ v: 1, release: '9.9.9', mark: 'm-1' });
     expect(log!.lines.length).toBeGreaterThan(0);
     expect(log!.lines.length).toBeLessThanOrEqual(TRIAL_LOG_LINES);
-    expect(log!.lines.some((line) => line.startsWith("The MCPL server lost wasn't connected when this release went to commit"))).toBe(true);
-    expect(log!.lines.filter((line) => line.startsWith('Fatal error') || /^\s+at /.test(line))).toEqual([]);
+    // A headless trial keeps each line with the time it was written (R1-4).
+    for (const line of log!.lines) expect(unstamped(line)).not.toBe(line);
+    const kept = log!.lines.map(unstamped);
+    expect(kept.some((line) => line.startsWith("The MCPL server lost wasn't connected when this release went to commit"))).toBe(true);
+    expect(kept.filter((line) => line.startsWith('Fatal error') || /^\s+at /.test(line))).toEqual([]);
     expect(stderr()).not.toContain('Fatal error');
     expect(lineAfter(stderr(), "The MCPL server lost wasn't connected")).not.toMatch(/^\s+at /);
     expect(statSync(installPaths(root).trialLog).mode & 0o777).toBe(0o600);
