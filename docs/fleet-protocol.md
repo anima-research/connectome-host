@@ -167,8 +167,8 @@ connection carries one request line and gets one answer line, then closes:
   `text`, `command`, `queue`, `gated`, `parked`, `script`, `subagent`,
   `switch`, `operator`, `credential`, `quarantine-release`, `update`,
   `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
-  `stream`, `provider`, `budget-hold`, `gate`, `processing`, `notices`,
-  `tts-relay`, `context-maintenance`, or
+  `stream`, `provider`, `budget-hold`, `gate`, `processing`,
+  `processing-unseen`, `notices`, `tts-relay`, `context-maintenance`, or
   `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
   idle and nothing in flight, a background script included) since it last saw
   work: an inference start, a text, a command that isn't a read, a session
@@ -179,7 +179,18 @@ connection carries one request line and gets one answer line, then closes:
   yet ended with its newline, as well as a command being handled.
   `processing` is an event the framework has taken from its queue and not
   finished: from its `process:received` trace to its `process:completed`,
-  except a `tool-result`, which can end without the second. `notices` is a
+  except a `tool-result`, which can end without the second. The host follows
+  these traces from before the framework starts, apart from the boot replay
+  it keeps for its first client, so a replay cut at its cap loses none.
+  `processing-unseen` is the one case where that history can't say:
+  agent-framework replays only the first 1,000 traces `create()` emitted,
+  and when it says it dropped some while events were already queued, one of
+  those events may have lost its `process:received`. The host then answers
+  `processing-unseen` until the framework has completed an event queued
+  after `create()` returned that isn't an `external-message`: the queue
+  takes everything queued before such an event first, while an
+  `external-message` can go ahead of older events. Until such an event
+  comes, the host stays busy; stop it the ordinary way. `notices` is a
   post the notices module is making, and `tts-relay` an interruption the
   voice relay is still handling.
 - `gate` is the event gate holding work. Beside what it is deciding now,

@@ -155,7 +155,10 @@ supervisor. The host refuses this path when it runs with `--exit-when-idle`,
 a fleet, the Web UI, a notices home or recipe extensions; stop those the
 ordinary way. A host whose wake rules include a `judge` rule, or that runs an
 MCPL heartbeat server, always answers `busy` (docs/fleet-protocol.md §1.2). A
-pending `sleep` isn't counted: it is lost by this stop, as by a restart.
+host whose framework, while it was created, emitted more traces than it keeps
+for replay and queued events answers `busy` (`processing-unseen`) until it has
+processed an event queued after that. A pending `sleep` isn't counted: it is
+lost by this stop, as by a restart.
 
 Under the service that `connectome service install` writes, exit 0 means the
 service stays down (`Restart=on-failure`; launchd's `SuccessfulExit` false),
