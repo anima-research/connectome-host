@@ -28,7 +28,8 @@ export function idleStopSocketOf(dataDir: string): string {
 export type IdleStopBusy =
   | 'not-yet-quiet' | 'turn' | 'text' | 'queue' | 'gated' | 'parked' | 'script' | 'subagent' | 'switch' | 'operator'
   | 'credential' | 'command' | 'quarantine-release' | 'restart-armed' | 'update' | 'quiesced' | 'deferred-writes'
-  | 'pending-requests' | 'stream' | 'provider' | 'retry' | 'budget-hold' | 'gate' | 'context-maintenance';
+  | 'pending-requests' | 'stream' | 'provider' | 'retry' | 'budget-hold' | 'gate' | 'context-maintenance' | 'processing'
+  | 'notices' | 'tts-relay';
 
 export type IdleStopRefusal =
   | 'malformed' | 'version' | 'op' | 'stopping' | 'exit-when-idle' | 'fleet' | 'notices-home' | 'web-ui' | 'extensions'
@@ -200,7 +201,11 @@ export interface IdleStopFramework {
   getQueueDepth(): number;
   healthSnapshot(): Record<string, unknown>;
   getContextMaintenanceSnapshot(): ContextMaintenanceSnapshot;
+  readonly eventGate?: unknown;
 }
+
+export const HEALTH_UPCOMING_WAKES_SHOWN = 8;
+const WAKES_THAT_DONT_BLOCK = new Set<unknown>(['heartbeat', 'reminder', 'sleep-end']);
 
 class UnreadableState extends Error {}
 
@@ -237,6 +242,12 @@ export function frameworkIdleStopBlocker(framework: IdleStopFramework): IdleStop
     const gate = record(health.gate, 'gate');
     if (list(gate.inferring, 'gate.inferring').length > 0 || count(gate.bufferedEvents, 'gate.bufferedEvents') > 0 ||
       count(gate.judgeHeldEvents, 'gate.judgeHeldEvents') > 0) return 'gate';
+    const eventGate = record(framework.eventGate, 'the event gate');
+    if (typeof eventGate.policiesInForce !== 'function') throw new UnreadableState('the gate\'s rules can\'t be read');
+    for (const each of list(eventGate.policiesInForce(), 'the gate\'s rules')) {
+      const behavior = record(each, 'a gate rule').behavior;
+      if (typeof behavior === 'object' && behavior !== null && 'judge' in behavior) return 'gate';
+    }
   }
   for (const each of list(health.agents, 'health agents')) {
     const agent = record(each, 'health agent');
@@ -247,6 +258,10 @@ export function frameworkIdleStopBlocker(framework: IdleStopFramework): IdleStop
     if (admission.primaryActive !== false || admission.primaryPending !== false ||
       count(admission.auxiliaryInFlight, 'auxiliaryInFlight') > 0 || count(admission.auxiliaryDeferred, 'auxiliaryDeferred') > 0 ||
       count(admission.heldRequests, 'heldRequests') > 0) return 'provider';
+    if (agent.upcomingWakes === undefined) return 'gate';
+    const wakes = list(agent.upcomingWakes, 'upcomingWakes');
+    if (wakes.length >= HEALTH_UPCOMING_WAKES_SHOWN) return 'gate';
+    if (wakes.some((wake) => !WAKES_THAT_DONT_BLOCK.has(record(wake, 'an upcoming wake').kind))) return 'gate';
   }
 
   const maintenance = record(framework.getContextMaintenanceSnapshot(), 'context maintenance snapshot');

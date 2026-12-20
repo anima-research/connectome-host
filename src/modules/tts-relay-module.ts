@@ -225,8 +225,17 @@ export class TtsRelayModule implements Module {
   /** Orders the announced activations. */
   private order = 0;
   private unvoicedServers = new Set<string>();
+  private interruptionsOpen = 0;
 
   constructor(private readonly config: TtsRelayModuleConfig) {}
+
+  interruptionsUnderWay(): number { return this.interruptionsOpen; }
+
+  private interrupted(ev: InterruptionEvent): void {
+    this.interruptionsOpen += 1;
+    void this.handleInterruption(ev).catch((err) => console.error('[tts-relay] interruption handling failed:', err))
+      .finally(() => { this.interruptionsOpen -= 1; });
+  }
 
   async start(ctx: ModuleContext): Promise<void> {
     this.ctx = ctx;
@@ -238,10 +247,7 @@ export class TtsRelayModule implements Module {
       botId,
       this.config.reconnectIntervalMs ?? 5000,
     );
-    this.client.onInterruption((ev) => {
-      void this.handleInterruption(ev).catch((err) =>
-        console.error('[tts-relay] interruption handling failed:', err));
-    });
+    this.client.onInterruption((ev) => this.interrupted(ev));
     this.client.connect();
 
     this.offTrace = ctx.onTrace((event) => {

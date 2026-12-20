@@ -748,3 +748,23 @@ describe('the texts kept to match an interruption', () => {
     });
   });
 });
+
+test('an interruption is counted under way from its arrival until its note is written', async () => {
+  let answer!: (result: Record<string, unknown>) => void;
+  const notes: string[] = [];
+  const module = new TtsRelayModule({ url: 'ws://127.0.0.1:1/bot', token: 't' });
+  const inner = module as unknown as { ctx: ModuleContext; onTraceEvent(event: Record<string, unknown>): void; interrupted(ev: Interruption): void };
+  inner.ctx = {
+    callTool: () => new Promise((resolve) => { answer = resolve; }),
+    addMessage: (_role: string, content: Array<{ text: string }>) => { notes.push(content.map((b) => b.text).join('')); },
+    getAgents: () => [{ name: 'fable' }],
+  } as unknown as ModuleContext;
+  inner.onTraceEvent({ timestamp: 1, type: 'inference:published', agentName: 'fable', serverId: 'discord', channelId: 'discord:42', inferenceId: 'i1', index: 0, text: 'The ferry leaves at noon.', messageId: 'm-1' });
+  expect(module.interruptionsUnderWay()).toBe(0);
+  inner.interrupted({ channelId: '42', spokenText: 'The ferry', reason: 'user_speech', timestamp: 2 });
+  expect(module.interruptionsUnderWay()).toBe(1);
+  answer({ success: true });
+  for (let i = 0; i < 20 && module.interruptionsUnderWay() > 0; i++) await Bun.sleep(1);
+  expect(module.interruptionsUnderWay()).toBe(0);
+  expect(notes).toHaveLength(1);
+});

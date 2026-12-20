@@ -27,8 +27,10 @@ const quiet = (): IdleStopFramework => ({
     agents: [{
       turnAlive: false, retrying: null, budgetHold: null,
       providerAdmission: { primaryActive: false, primaryPending: false, auxiliaryInFlight: 0, auxiliaryDeferred: 0, heldRequests: 0 },
+      upcomingWakes: [],
     }],
   }),
+  eventGate: { policiesInForce: () => [{ name: 'quiet', match: {}, behavior: { debounce: 1000 } }] },
   getContextMaintenanceSnapshot: () => ({ intervalMs: 1, ticksPerPass: 1, current: null, history: [], agents: [{ agentName: 'a', ready: true }] }),
 });
 
@@ -44,6 +46,29 @@ test('the framework reads quiet only when each count it reads is there and zero;
   const [agent] = quiet().healthSnapshot().agents as Array<Record<string, unknown>>;
   expect(frameworkIdleStopBlocker(health({ agents: [{ ...agent, turnAlive: undefined }] }))).toBe('turn');
   expect(frameworkIdleStopBlocker(health({ agents: [{ ...agent, retrying: { attempt: 2 } }] }))).toBe('retry');
+});
+
+test('a wake the gate holds, an upcoming-wake list that can\'t say, and a judge rule read busy, gate; a sleep\'s end doesn\'t', () => {
+  const [agent] = quiet().healthSnapshot().agents as Array<Record<string, unknown>>;
+  const wakes = (upcomingWakes: unknown): IdleStopFramework => ({
+    ...quiet(), healthSnapshot: () => ({ ...quiet().healthSnapshot(), agents: [{ ...agent, upcomingWakes }] }),
+  });
+  const wake = (kind: string) => ({ at: 1, kind, certain: true });
+  expect(frameworkIdleStopBlocker(wakes([wake('heartbeat'), wake('reminder'), wake('sleep-end')]))).toBeNull();
+  for (const kind of ['debounce', 'judge-batch', 'self-wake', 'queued', 'provider-hold', 'a-kind-from-a-later-release']) {
+    expect(frameworkIdleStopBlocker(wakes([wake('heartbeat'), wake(kind)])), kind).toBe('gate');
+  }
+  expect(frameworkIdleStopBlocker(wakes([{ certain: false, what: 'no kind' }]))).toBe('gate');
+  expect(frameworkIdleStopBlocker(wakes(undefined))).toBe('gate');
+  expect(frameworkIdleStopBlocker(wakes(Array.from({ length: 7 }, () => wake('reminder'))))).toBeNull();
+  expect(frameworkIdleStopBlocker(wakes(Array.from({ length: 8 }, () => wake('reminder'))))).toBe('gate');
+  expect(() => frameworkIdleStopBlocker(wakes('soon'))).toThrow('upcomingWakes isn\'t a list');
+  const rules = (policies: unknown[]): IdleStopFramework => ({ ...quiet(), eventGate: { policiesInForce: () => policies } });
+  expect(frameworkIdleStopBlocker(rules([{ name: 'j', match: {}, behavior: { judge: { debounceMs: 1000 } } }]))).toBe('gate');
+  expect(frameworkIdleStopBlocker(rules([{ name: 'a', match: {}, behavior: 'always' }]))).toBeNull();
+  expect(() => frameworkIdleStopBlocker({ ...quiet(), eventGate: undefined })).toThrow('the event gate isn\'t an object');
+  expect(() => frameworkIdleStopBlocker({ ...quiet(), eventGate: {} })).toThrow('the gate\'s rules can\'t be read');
+  expect(frameworkIdleStopBlocker({ ...quiet(), eventGate: undefined, healthSnapshot: () => ({ ...quiet().healthSnapshot(), gate: null }) })).toBeNull();
 });
 
 test('a fleet child never inherits the opt-in, from the parent\'s environment or its own entry', () => {

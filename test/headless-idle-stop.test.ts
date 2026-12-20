@@ -105,6 +105,7 @@ async function ipcClient(host: Host) {
   return {
     lines, next, closed: () => closed,
     send: (message: object) => socket.write(`${JSON.stringify(message)}\n`),
+    write: (raw: string) => socket.write(raw),
     close: () => socket.destroy(),
   };
 }
@@ -155,6 +156,8 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
       ['queue', 'queue'], ['gated', 'gated'], ['parked', 'parked'], ['quiesced', 'quiesced'], ['deferred', 'deferred-writes'],
       ['pending', 'pending-requests'], ['stream', 'stream'], ['gate', 'gate'], ['provider', 'provider'], ['budget', 'budget-hold'],
       ['maintenance', 'context-maintenance'], ['not-ready', 'context-maintenance'], ['update', 'update'], ['switching', 'switch'],
+      ['wake-debounce', 'gate'], ['wake-judge-batch', 'gate'], ['wake-self-wake', 'gate'], ['wake-queued', 'gate'],
+      ['wake-provider-hold', 'gate'], ['wakes-unknown', 'gate'], ['wakes-eight', 'gate'], ['judge-rule', 'gate'],
     ] as const) {
       host.hold(kind);
       expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason });
@@ -172,6 +175,7 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
     }
     expect(host.stopCalls()).toBe(0);
     expect(host.child.exitCode).toBeNull();
+    host.hold('wake-sleep-end');
     expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
     expect(await host.closed).toEqual({ code: 0, signal: null });
     expect(host.stopCalls()).toBe(1);
@@ -179,6 +183,63 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
     await host.finish();
   }
 }, 30_000);
+
+test.concurrent('an event is busy from its process:received to its process:completed; a tool result\'s missing completion isn\'t', async () => {
+  const host = start();
+  try {
+    await host.listening();
+    host.write('receive-event');
+    await host.until(() => host.has('event-received'), 'the received event');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+    host.write('complete-event');
+    await host.until(() => host.has('event-completed'), 'the completed event');
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a notices post or a tts-relay interruption under way is busy', async () => {
+  const host = start({ FIXTURE_CONFIG: 'busy-modules' });
+  try {
+    await host.listening();
+    await Bun.sleep(700);
+    for (const [kind, reason] of [['notices-post', 'notices'], ['tts-interruption', 'tts-relay']] as const) {
+      host.hold(kind);
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason });
+      host.release(kind);
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a line still arriving on ipc.sock is busy, command; once it is whole the text goes through', async () => {
+  const host = start();
+  try {
+    await host.listening();
+    const ipc = await ipcClient(host);
+    await ipc.next((e) => e.phase === 'ready', 'ready');
+    await Bun.sleep(700);
+    const line = `${JSON.stringify({ type: 'text', content: `late ${'x'.repeat(200_000)}` })}\n`;
+    ipc.write(line.slice(0, 100_000));
+    await Bun.sleep(200);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'command' });
+    ipc.write(line.slice(100_000));
+    await host.until(() => host.has('pushes') && readFileSync(join(host.dir, 'pushes'), 'utf8').startsWith('late '), 'the whole text');
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
 
 test.concurrent('an armed self-restart is busy for stop-if-idle, and the restart keeps its own exit', async () => {
   const host = start();
@@ -487,3 +548,26 @@ test.concurrent('against a real agent-framework: busy while a text is processed,
     await host.finish();
   }
 }, 30_000);
+
+for (const gated of ['debounce', 'self-wake', 'judge'] as const) {
+  test.concurrent(`against a real agent-framework: a ${gated === 'debounce' ? 'text a debounce rule holds' : gated === 'self-wake' ? 'self-wake armed for 120 s' : 'gate with a judge rule'} is busy, gate, and no stop starts`, async () => {
+    const host = start({ FIXTURE_GATE: gated }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+    try {
+      await host.listening();
+      const ipc = await ipcClient(host);
+      await ipc.next((e) => e.phase === 'ready', 'ready');
+      if (gated === 'debounce') {
+        ipc.send({ type: 'text', content: 'hello' });
+        await host.until(() => host.has('processed-at'), 'the text\'s processing');
+      }
+      const heard = await askOnceQuiet(host);
+      expect(heard.reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'gate' });
+      expect(host.has('turn-started')).toBe(false);
+      expect(host.child.exitCode).toBeNull();
+      expect(host.log()).not.toContain('shutdown: stop-if-idle');
+      ipc.close();
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}

@@ -61,6 +61,7 @@ import {
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
+import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { StartRefusal } from './update/host.js';
 
 interface HeadlessOptions {
@@ -465,6 +466,8 @@ export async function runHeadless(
   let idleStopClaimed = false;
   let storeHeldLostWhileStopping = false;
   let commandsInFlight = 0;
+  const eventsProcessing = new Set<unknown>();
+  const unreadInbound = new WeakMap<Socket, () => string>();
 
   const FILTER_EXEMPT = new Set<string>([
     'snapshot',
@@ -545,6 +548,10 @@ export async function runHeadless(
 
     if (t === 'process:completed') {
       textsProcessing.delete((event as { processEvent?: unknown }).processEvent);
+      eventsProcessing.delete((event as { processEvent?: unknown }).processEvent);
+    } else if (t === 'process:received') {
+      const processEvent = (event as { processEvent?: { type?: unknown } }).processEvent;
+      if (idleStopEnabled && processEvent?.type !== 'tool-result') eventsProcessing.add(processEvent);
     } else if (t === 'inference:started') {
       hadAtLeastOneInference = true;
       idleEmitted = false;
@@ -593,6 +600,7 @@ export async function runHeadless(
       idleTrace(traceEvent);
     });
     bootDropped += lost;
+    if (lost > 0) eventsProcessing.clear();
     for (const start of lostStarts) idleTrace(start);
   } else {
     forwarding.follow(traced);
@@ -603,6 +611,7 @@ export async function runHeadless(
     if (app.framework === traced) return;
     traced = app.framework;
     idleStopQuietSince = 0;
+    eventsProcessing.clear();
     treeReducer.reset();
     seedTree();
     if (bootEvents) {
@@ -951,6 +960,7 @@ export async function runHeadless(
 
     socket.setEncoding('utf8');
     let buffer = '';
+    unreadInbound.set(socket, () => buffer);
     socket.on('data', (chunk: string) => {
       buffer += chunk;
       let nlIdx: number;
@@ -1076,6 +1086,7 @@ export async function runHeadless(
     if (hostUpdate.installOrSwitchUnderWayOrArmed()) return busy('update');
     if (releasesSettled(app) !== null) return busy('quarantine-release');
     if (commandsInFlight > 0) return busy('command');
+    if (currentClient !== null && (unreadInbound.get(currentClient)?.() ?? '').trim() !== '') return busy('command');
     if (app.switching) return busy('switch');
     if (operatorWorkRunning(app)) return busy('operator');
     if (app.credentials?.actionInFlight() === true) return busy('credential');
@@ -1085,6 +1096,11 @@ export async function runHeadless(
     if (!agents.some((agent) => agent.name === primaryAgentName)) return { result: 'refused', reason: 'no-resident' };
     if (agents.some((agent) => agent.state.status !== 'idle')) return busy('turn');
     if (textsProcessing.size > 0) return busy('text');
+    if (eventsProcessing.size > 0) return busy('processing');
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
+    const ttsRelay = app.framework.getModule('tts-relay');
+    if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
     const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
     if (inFramework !== null) return busy(inFramework);
     const now = performance.now();

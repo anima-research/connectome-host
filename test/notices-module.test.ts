@@ -1825,3 +1825,17 @@ describe("an alert's message stays with the operator", () => {
     expect(h.markers).toEqual([`[host-notice] While you could not respond (hard-down), the host posted this in zulip:dev: "${reply}"`]);
   });
 });
+
+test('a post is counted under way until its publish answers', async () => {
+  const h = await started({ statusChannels: ['zulip:ops'] });
+  const release = h.hold('zulip:ops');
+  expect(h.module.postsUnderWay()).toBe(0);
+  h.alert('auth-expiring', 'anthropic credential expires in ~30 min');
+  await h.settle();
+  expect(h.module.postsUnderWay()).toBe(1);
+  release();
+  await h.settle();
+  await h.settle();
+  expect(h.posts).toHaveLength(1);
+  expect(h.module.postsUnderWay()).toBe(0);
+});

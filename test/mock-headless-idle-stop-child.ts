@@ -1,6 +1,7 @@
 import { runHeadless } from '../src/headless.ts';
 import type { AppContext } from '../src/index.ts';
 import { NoticesModule } from '../src/modules/notices-module.ts';
+import { TtsRelayModule } from '../src/modules/tts-relay-module.ts';
 import { selfRestart } from '../src/self-restart.ts';
 import { trackOperatorWork } from '../src/session-switch.ts';
 import { hostUpdate } from '../src/update/update.ts';
@@ -46,6 +47,17 @@ whenWritten('start-operator-work', () => {
   mark('operator-work-started');
 });
 
+const channelMessage = { type: 'mcpl:channel-incoming', channelId: 'fixture:1' };
+whenWritten('receive-event', () => {
+  trace({ type: 'process:received', processEvent: { type: 'tool-result', callId: 'c1' } });
+  trace({ type: 'process:received', processEvent: channelMessage });
+  mark('event-received');
+});
+whenWritten('complete-event', () => {
+  trace({ type: 'process:completed', processEvent: channelMessage });
+  mark('event-completed');
+});
+
 let storeClosed = false;
 const pushEvent = (event: { content?: string }): void => {
   appendFileSync(at('pushes'), `${event.content}\n`);
@@ -64,10 +76,36 @@ const modules: Record<string, unknown> = {
   webui: config === 'webui' ? { name: 'webui' } : null,
   notices: config === 'notices-home'
     ? Object.create(NoticesModule.prototype, { homeState: { value: () => ({ state: 'idle' }) } })
+    : config === 'busy-modules'
+      ? Object.create(NoticesModule.prototype, {
+        homeState: { value: () => null }, postsUnderWay: { value: () => (held('notices-post') ? 1 : 0) },
+      })
+      : null,
+  'tts-relay': config === 'busy-modules'
+    ? Object.create(TtsRelayModule.prototype, { interruptionsUnderWay: { value: () => (held('tts-interruption') ? 1 : 0) } })
     : null,
 };
 
+const upcomingWakes = (): Array<{ at?: number; kind: string; certain: boolean }> => {
+  const due = Date.now() + 60_000;
+  if (held('wakes-eight')) {
+    return Array.from({ length: 8 }, (_, i) => ({ at: due + i, kind: i % 2 === 0 ? 'reminder' : 'heartbeat', certain: true }));
+  }
+  return [
+    { at: due, kind: 'heartbeat', certain: true },
+    { at: due + 1, kind: 'reminder', certain: true },
+    ...(['debounce', 'judge-batch', 'self-wake', 'sleep-end', 'queued', 'provider-hold'] as const)
+      .filter((kind) => held(`wake-${kind}`)).map((kind) => ({ at: due + 2, kind, certain: kind !== 'judge-batch' })),
+  ];
+};
+
 const framework = {
+  eventGate: {
+    policiesInForce: () => [
+      { name: 'quiet', match: {}, behavior: { debounce: 1000 } },
+      ...(held('judge-rule') ? [{ name: 'judged', match: {}, behavior: { judge: { debounceMs: 1000 } } }] : []),
+    ],
+  },
   getAllAgents: () => {
     if (held('no-resident')) return [];
     resident.state.status = held('status') ? 'inferring' : 'idle';
@@ -104,6 +142,7 @@ const framework = {
           primaryActive: false, primaryPending: false, auxiliaryInFlight: held('provider') ? 1 : 0, auxiliaryDeferred: 0,
           heldRequests: 0,
         },
+        ...(held('wakes-unknown') ? {} : { upcomingWakes: upcomingWakes() }),
       }],
     };
   },
