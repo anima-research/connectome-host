@@ -198,7 +198,9 @@ connection carries one request line and gets one answer line, then closes:
 - A limit until agent-framework counts it: a `judge` rule's batch whose model
   call is open is counted nowhere in agent-framework 0.37.2. So a host whose
   gate has any `judge` rule in force answers `busy`, `gate`, whatever its
-  judge is doing; remove the rule, or stop that host the ordinary way.
+  judge is doing; remove the rule, or stop that host the ordinary way. A
+  call still open from a rule removed just before the request isn't seen:
+  removing a rule doesn't end its judge's call.
 - `refused` names why this path doesn't apply: `stopping` (another stop
   started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
   `extensions`, `no-resident`, or `unreadable` when a count the host reads
