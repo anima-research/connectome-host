@@ -1,9 +1,9 @@
 import { describe, test, expect } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, constants, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LineStamper, LINE_STAMP, couldOpenStamp } from '../src/headless-stamp.js';
+import { LineStamper, LINE_STAMP, couldOpenStamp, droppedWrites, writeAll } from '../src/headless-stamp.js';
 
 const AT = '2026-12-18T13:37:14.123Z';
 const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('utf8');
@@ -172,3 +172,50 @@ test('a time split over two writes a moment apart (shorter than the hold) is kep
   }
 }, 10_000);
 
+function drain(fd: number): string {
+  const buf = Buffer.alloc(1 << 16);
+  let read = '';
+  for (;;) {
+    try {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) return read;
+      read += buf.toString('utf8', 0, n);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EAGAIN') return read;
+      throw err;
+    }
+  }
+}
+
+test('a descriptor that takes nothing for the whole wait: the write is counted as dropped, later writes skip the wait until one goes through, and that one is preceded by a line saying how many were dropped (R1-2)', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-stamp-')));
+  const fifo = join(dir, 'fifo');
+  expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+  const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+  const writer = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+  try {
+    const WAIT_MS = 50;
+    const line = (n: number) => Buffer.from(`line ${String(n).padStart(4, '0')} ${'x'.repeat(980)}\n`);
+    let n = 0;
+    while (droppedWrites(writer) === 0 && n < 1_000) writeAll(writer, line(++n), false, WAIT_MS);
+    const firstDropped = n;
+    expect(firstDropped).toBeGreaterThan(1);
+    expect(firstDropped).toBeLessThan(1_000);
+    const before = performance.now();
+    for (let i = 0; i < 20; i++) writeAll(writer, line(++n), false, WAIT_MS);
+    expect(performance.now() - before).toBeLessThan(WAIT_MS);
+    expect(droppedWrites(writer)).toBe(21);
+    const kept = drain(reader);
+    writeAll(writer, Buffer.from('\nresumed after the reader came back\n'), true, WAIT_MS);
+    expect(droppedWrites(writer)).toBe(0);
+    const after = drain(reader);
+    expect(kept).toBe(Array.from({ length: firstDropped - 1 }, (_, i) => line(i + 1).toString()).join(''));
+    expect(after).toMatch(new RegExp(`^\\n\\[\\d{4}-[^\\]]*Z\\] 21 console writes were dropped or cut short here: descriptor ${writer} took nothing for 0\\.05 s\\nresumed after the reader came back\\n$`));
+    writeAll(writer, Buffer.from('next\n'), false, WAIT_MS);
+    expect(drain(reader)).toBe('next\n');
+  } finally {
+    closeSync(writer);
+    closeSync(reader);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

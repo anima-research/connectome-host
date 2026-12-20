@@ -99,20 +99,52 @@ const EMPTY = Buffer.alloc(0);
 
 export const HOLD_MS = 250;
 
+export const STALL_WAIT_MS = 10_000;
+
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
-export function writeAll(fd: number, bytes: Uint8Array): void {
+const dropped = new Map<number, number>();
+
+function writeOut(fd: number, bytes: Uint8Array, firstWaitMs: number, waitMs: number): number {
   let from = 0;
   let waited = 0;
   while (from < bytes.byteLength) {
     try {
-      from += writeSync(fd, bytes, from, bytes.byteLength - from);
+      const wrote = writeSync(fd, bytes, from, bytes.byteLength - from);
+      if (wrote > 0) waited = 0;
+      from += wrote;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EAGAIN' || waited >= 10_000) return;
+      if ((err as NodeJS.ErrnoException).code !== 'EAGAIN') return bytes.byteLength;
+      if (waited >= (from === 0 ? firstWaitMs : waitMs)) return from;
       Atomics.wait(pause, 0, 0, 1);
       waited++;
     }
   }
+  return from;
+}
+
+export function droppedWrites(fd: number): number {
+  return dropped.get(fd) ?? 0;
+}
+
+export function droppedNotice(count: number, fd: number, waitMs: number, at: string = new Date().toISOString()): string {
+  const name = fd === 1 ? 'stdout' : fd === 2 ? 'stderr' : `descriptor ${fd}`;
+  return `[${at}] ${count} console write${count === 1 ? ' was' : 's were'} dropped or cut short here: ${name} took nothing for ${waitMs / 1000} s\n`;
+}
+
+export function writeAll(fd: number, bytes: Uint8Array, midLine = false, waitMs = STALL_WAIT_MS): void {
+  const lost = dropped.get(fd) ?? 0;
+  if (lost === 0) {
+    if (writeOut(fd, bytes, waitMs, waitMs) < bytes.byteLength) dropped.set(fd, 1);
+    return;
+  }
+  const notice = Buffer.from(`${midLine ? '\n' : ''}${droppedNotice(lost, fd, waitMs)}`);
+  const own = midLine && bytes[0] === 0x0a ? bytes.subarray(1) : bytes;
+  const told = Buffer.concat([notice, own]);
+  const wrote = writeOut(fd, told, 0, waitMs);
+  if (wrote < notice.byteLength) dropped.set(fd, lost + 1);
+  else if (wrote < told.byteLength) dropped.set(fd, 1);
+  else dropped.delete(fd);
 }
 
 interface Line { stamper: LineStamper; timer: ReturnType<typeof setTimeout> | null; fd: number }
@@ -129,8 +161,9 @@ function sameFile(a: number, b: number): boolean {
 
 function flushLine(line: Line): void {
   if (line.timer) { clearTimeout(line.timer); line.timer = null; }
+  const midLine = line.stamper.midLine;
   const held = line.stamper.flush();
-  if (held.length > 0) writeAll(line.fd, held);
+  if (held.length > 0) writeAll(line.fd, held, midLine);
 }
 
 function scheduleFlush(line: Line): void {
@@ -192,8 +225,9 @@ export function stampHeadlessOutput(): void {
   process.once('exit', () => { flushLine(lines.stdout); flushLine(lines.stderr); });
 
   const adapter = consoleAdapter((name, said, at, whole) => {
+    const midLine = lines[name].stamper.midLine;
     const stamped = put(name, toBytes(said), at, whole);
-    writeAll(fdOf[name], stamped);
+    writeAll(fdOf[name], stamped, midLine);
     return stamped.byteLength;
   });
   const methods = console as unknown as Record<string, unknown>;
