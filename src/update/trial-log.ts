@@ -5,24 +5,31 @@
  * before its commit wrote.
  *
  * While a host runs on trial, armTrialLog keeps the end of what it writes
- * through console's log, info, warn, error and debug and through
- * process.stdout's and process.stderr's write, each passed on unchanged.
- * Bun's console writes to the descriptors itself, past those write methods,
- * so both are wrapped, and a console call is kept as node:util's format
- * renders its arguments, which lays out an object on fewer lines than Bun's
- * console does.
+ * through the console and through process.stdout's and process.stderr's
+ * write, each passed on unchanged.
  *
- * What doesn't pass through those isn't kept: console's other methods, such
- * as dir, table and trace; Bun's own report of an error nothing caught,
- * which its printer writes past console; everything, if a signal ends the
- * process, such as a stop's SIGTERM or the OOM killer's SIGKILL, since a
- * signal nothing handles runs no exit handler; and what a child process
- * writes to the descriptors it inherits, such as an MCPL server's stderr.
- * Only the service's log, or the terminal the host was started in, has
- * those.
+ * A headless host's console is its own (headless-console.ts): each call is
+ * rendered once and printed with the time it was said. The trial log takes
+ * that printed text and time from watchConsole, for every console method,
+ * and keeps each line with its time as the descriptors got it, so a call is
+ * never rendered a second time here. A host in a terminal has Bun's
+ * console, which writes to the descriptors itself, past those write
+ * methods: there console's log, info, warn, error and debug are wrapped and
+ * a call is kept as node:util's format renders its arguments, untimed.
+ *
+ * What doesn't pass through those isn't kept: in a terminal, console's
+ * other methods, such as dir, table and trace; Bun's own report of an error
+ * nothing caught, which its printer writes past console; everything, if a
+ * signal ends the process, such as a stop's SIGTERM or the OOM killer's
+ * SIGKILL, since a signal nothing handles runs no exit handler; and what a
+ * child process writes to the descriptors it inherits, such as an MCPL
+ * server's stderr. Only the service's log, or the terminal the host was
+ * started in, has those.
  */
 import { writeSync } from 'node:fs';
 import { format } from 'node:util';
+import { watchConsole } from '../headless-console.js';
+import { LINE_STAMP, LineStamper, stamping, toBytes } from '../headless-stamp.js';
 import {
   installPaths, readCurrent, readJournal, readRecord, unfinishedTrial, writeJsonAtomic, type JournalLine,
 } from './contract.js';
@@ -40,10 +47,16 @@ export interface TrialLog {
 
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
-let armed: { root: string; release: string; mark: string; tail: string } | null = null;
+let armed: { root: string; release: string; mark: string; tail: string; line: LineStamper | null } | null = null;
 
 function keep(text: string): void {
   if (armed !== null) armed.tail = (armed.tail + text).slice(-TRIAL_LOG_CHARS);
+}
+
+function bytesOf(chunk: unknown, encoding?: unknown): Buffer {
+  return typeof chunk === 'string' || chunk instanceof Uint8Array
+    ? toBytes(chunk, typeof encoding === 'string' ? encoding : undefined)
+    : Buffer.from(String(chunk), 'utf-8');
 }
 
 export function armTrialLog(here: ReleaseHere): void {
@@ -54,24 +67,30 @@ export function armTrialLog(here: ReleaseHere): void {
     return;
   }
   if (trial === null || trial.to !== here.release || typeof trial.mark !== 'string') return;
-  armed = { root: here.root, release: here.release, mark: trial.mark, tail: '' };
-  for (const method of CONSOLE_METHODS) {
-    const original = console[method];
-    console[method] = function (this: unknown, ...args: unknown[]): void {
-      if (armed !== null) {
-        const onItsOwnLine = `\n${format(...args)}\n`;
-        keep(onItsOwnLine);
-      }
-      original.apply(this, args);
-    };
+  const line = stamping() ? new LineStamper() : null;
+  armed = { root: here.root, release: here.release, mark: trial.mark, tail: '', line };
+  if (line !== null) {
+    watchConsole(({ text, at }) => {
+      if (armed !== null) keep(line.takeLines(Buffer.from(text, 'utf-8'), at).toString('utf-8'));
+    });
+  } else {
+    for (const method of CONSOLE_METHODS) {
+      const original = console[method];
+      console[method] = function (this: unknown, ...args: unknown[]): void {
+        if (armed !== null) {
+          const onItsOwnLine = `\n${format(...args)}\n`;
+          keep(onItsOwnLine);
+        }
+        original.apply(this, args);
+      };
+    }
   }
   for (const stream of [process.stdout, process.stderr]) {
     const original = stream.write as (...args: unknown[]) => boolean;
     stream.write = function (this: unknown, chunk: unknown, ...rest: unknown[]): boolean {
       if (armed !== null) {
-        keep(typeof chunk === 'string' ? chunk
-          : chunk instanceof Uint8Array ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf-8')
-          : String(chunk));
+        keep(line !== null ? line.take(bytesOf(chunk, rest[0])).toString('utf-8')
+          : typeof chunk === 'string' ? chunk : bytesOf(chunk).toString('utf-8'));
       }
       return original.call(this, chunk, ...rest);
     } as typeof stream.write;
@@ -86,7 +105,8 @@ export function disarmTrialLog(): void {
 function writeTrialLog(): void {
   const state = armed;
   if (state === null) return;
-  const lines = state.tail.split('\n').filter((line) => line.trim() !== '').slice(-TRIAL_LOG_LINES);
+  if (state.line !== null) keep(state.line.flush().toString('utf-8'));
+  const lines = state.tail.split('\n').filter((line) => line.replace(LINE_STAMP, '').trim() !== '').slice(-TRIAL_LOG_LINES);
   const log: TrialLog = { v: 1, release: state.release, mark: state.mark, lines };
   try {
     writeJsonAtomic(installPaths(state.root).trialLog, log, 0o600);
