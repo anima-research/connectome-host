@@ -127,7 +127,7 @@ export const COMMANDS: CliCommand[] = [
       'ipc.sock, so it closes no other client\'s connection.',
     words: [
       '--data-dir <absolute path>: the host\'s data directory. An install\'s own command uses the one in its record ' +
-        'and refuses another; the package\'s connectome-host needs it, and then looks for no install.',
+        'and refuses another; the package\'s connectome-host needs it, and never looks for an install.',
     ],
     run: (ctx) => stopIfIdle(ctx),
   },
@@ -178,7 +178,7 @@ function usage(print: (line: string) => void): void {
 
 async function fromPackage(argv: string[]): Promise<number> {
   const [word] = argv;
-  if (word === 'stop-if-idle' && argv.includes('--data-dir')) return stopIfIdle({ root: null, argv: argv.slice(1), ...io });
+  if (word === 'stop-if-idle') return stopIfIdle({ root: null, argv: argv.slice(1), ...io });
   const root = word === 'setup' ? join(setupDirectory(process.cwd(), process.env.HOME), ROOT_IN_WORKDIR)
     : resolve(ROOT_IN_WORKDIR);
   const command = join(root, INSTALL_COMMAND);

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -182,6 +182,28 @@ test('the package\'s connectome-host takes stop-if-idle --data-dir with no insta
   }
   expect(status).toBe(3);
   expect(JSON.parse(written.join(''))).toEqual({ op: 'stop-if-idle', result: 'busy', reason: 'script' });
+});
+
+test('the package\'s connectome-host never hands stop-if-idle to an install in the directory: without --data-dir it exits 2', async () => {
+  const { root, data } = install();
+  writeFileSync(join(root, 'connectome'), `require('node:fs').writeFileSync(${JSON.stringify(join(data, 'forwarded'))}, '');\n`);
+  const asked = await fakeHost(data, () => ({ result: 'busy', reason: 'script' }));
+  const errors: string[] = [];
+  const errWrite = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { errors.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  const cwd = process.cwd();
+  let status: number;
+  try {
+    process.chdir(join(root, '..'));
+    status = await main(null, ['stop-if-idle']);
+  } finally {
+    process.chdir(cwd);
+    process.stderr.write = errWrite;
+  }
+  expect(status).toBe(2);
+  expect(errors.join('')).toContain('connectome-host looks for no install, so name the host\'s data directory with --data-dir');
+  expect(existsSync(join(data, 'forwarded'))).toBe(false);
+  expect(asked).toEqual([]);
 });
 
 test('end to end: against a headless host started with CONNECTOME_IDLE_STOP=1, the command exits 0 once the host has exited 0', async () => {

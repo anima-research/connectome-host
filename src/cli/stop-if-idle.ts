@@ -37,7 +37,7 @@ export async function stopIfIdle(ctx: CliContext, waitMs = STOP_IF_IDLE_WAIT_MS)
   const typed = ctx.root === null ? 'connectome-host' : installCommandAt(ctx.root);
   const asked = parse(ctx.argv);
   if (typeof asked === 'string' || (ctx.root === null && asked.dataDir === undefined)) {
-    const why = typeof asked === 'string' ? asked : 'outside an install, name the host\'s data directory with --data-dir';
+    const why = typeof asked === 'string' ? asked : 'the package\'s connectome-host looks for no install, so name the host\'s data directory with --data-dir';
     ctx.err(`connectome: ${why}. usage: ${STOP_IF_IDLE_USAGE.replace(/^connectome/, () => typed)}`);
     return STOP_IF_IDLE_EXIT.usage;
   }
