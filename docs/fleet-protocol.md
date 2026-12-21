@@ -180,7 +180,11 @@ connection carries one request line and gets one answer line, then closes:
   `processing` is an event queued through `pushEvent` and not yet finished:
   from its `process:received` trace, which agent-framework emits as the event
   is queued, to its `process:completed`, except a `tool-result`, which can end
-  without the second. The host follows these traces
+  without the second. An event whose handling threw never has the second
+  either, so it also ends when a later event that isn't an `external-message`
+  completes: the queue handles one event at a time and only an
+  `external-message` goes ahead of older ones, so such a completion means
+  everything queued before it has finished. The host follows these traces
   from before the framework starts, apart from the boot replay it keeps for
   its first client, so a replay cut at its cap loses none. This covers only
   what `pushEvent` queues: a coalesced delivery, below, is never traced as

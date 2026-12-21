@@ -38,13 +38,33 @@ const framework = await AgentFramework.create({
 });
 const boot = process.env.FIXTURE_BOOT;
 const bootTraces = boot ? holdBootTraces(framework) : undefined;
+if (boot === 'throws' || boot === 'throws-then-later') {
+  // Handling an event can throw past the module dispatch, on a store error for one; agent-framework's run loop
+  // catches it and goes on, and that event's process:completed never comes.
+  const inner = framework as unknown as { handleProcessEvent(event: { type: string }): Promise<void> };
+  const handle = inner.handleProcessEvent.bind(framework);
+  inner.handleProcessEvent = async (event) => {
+    if (event.type === 'boot-throws') {
+      writeFileSync(join(dataDir, 'boot-threw'), '');
+      throw new Error('the store refused the event');
+    }
+    return handle(event);
+  };
+}
 framework.start();
 let completed = 0;
 framework.onTrace((event) => {
   if ((event as { type?: string }).type === 'inference:started') writeFileSync(join(dataDir, 'turn-started'), '');
   if ((event as { type?: string }).type === 'process:completed') completed++;
 });
-if (boot) {
+if (boot === 'throws' || boot === 'throws-then-later') {
+  framework.pushEvent({ type: 'boot-throws' } as never);
+  while (!existsSync(join(dataDir, 'boot-threw'))) await Bun.sleep(5);
+  if (boot === 'throws-then-later') {
+    framework.pushEvent({ type: 'boot-noop' } as never);
+    while (completed < 1) await Bun.sleep(5);
+  }
+} else if (boot) {
   const before = boot === 'overflow' ? 510 : 0;
   for (let i = 0; i < before; i++) framework.pushEvent({ type: 'boot-noop' } as never);
   while (completed < before) await Bun.sleep(5);

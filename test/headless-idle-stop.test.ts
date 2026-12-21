@@ -597,3 +597,24 @@ for (const boot of ['control', 'overflow'] as const) {
     }
   }, 30_000);
 }
+
+for (const boot of ['throws', 'throws-then-later'] as const) {
+  test.concurrent(`against a real agent-framework: an event whose handling threw is busy, processing, ${boot === 'throws' ? 'while nothing after it has completed' : 'until a later event completes, then closed'}`, async () => {
+    const host = start({ FIXTURE_BOOT: boot }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+    try {
+      await host.listening();
+      const heard = await askOnceQuiet(host);
+      expect(host.output()).toContain('the store refused the event');
+      if (boot === 'throws') {
+        expect(heard.reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+        expect(host.child.exitCode).toBeNull();
+        expect(host.log()).not.toContain('shutdown: stop-if-idle');
+      } else {
+        expect(heard.reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+        expect(await host.closed).toEqual({ code: 0, signal: null });
+      }
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}

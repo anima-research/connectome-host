@@ -301,6 +301,12 @@ export function followProcessing(framework: ProcessingTraceSource): ProcessingFo
       if (!replaying) seenLive.add(processEvent);
       if ((processEvent as { type?: unknown }).type !== 'tool-result') open.add(processEvent);
     } else if (type === 'process:completed') {
+      if (open.has(processEvent) && (processEvent as { type?: unknown }).type !== 'external-message') {
+        for (const earlier of open) {
+          open.delete(earlier);
+          if (earlier === processEvent) break;
+        }
+      }
       open.delete(processEvent);
       if (seenLive.has(processEvent) && (processEvent as { type?: unknown }).type !== 'external-message') unseen = false;
     }

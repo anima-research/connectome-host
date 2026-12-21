@@ -117,6 +117,30 @@ test('an event is processing from its received trace to its completion, a tool r
   expect(follow.blocker()).toBe('processing');
 });
 
+test('an event that completes, other than an external message, ends every event received before it, one whose handling threw included', () => {
+  const fw = traced();
+  const follow = followProcessing(fw.framework);
+  const threw = { type: 'mcpl:channel-incoming' };
+  const message = { type: 'external-message' };
+  const later = { type: 'mcpl:push-event' };
+  const last = { type: 'timer' };
+  fw.emit(received(threw));
+  fw.emit(received(message));
+  fw.emit(received(later));
+  fw.emit(received(last));
+  fw.emit(completed(message));
+  expect(follow.blocker()).toBe('processing');
+  fw.emit(completed({ type: 'coalesced' }));
+  fw.emit(completed({ type: 'tool-result', callId: 'c3' }));
+  expect(follow.blocker()).toBe('processing');
+  fw.emit(completed(later));
+  expect(follow.blocker()).toBe('processing');
+  fw.emit(completed(last));
+  expect(follow.blocker()).toBeNull();
+  fw.emit(completed(later));
+  expect(follow.blocker()).toBeNull();
+});
+
 test('when the framework\'s replay dropped traces while events were queued, processing is unseen until an event queued after it completes', () => {
   for (const queued of [2, null]) {
     const fw = traced([dropped], queued);
