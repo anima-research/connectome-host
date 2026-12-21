@@ -12,7 +12,6 @@ import { installCommandAt } from '../update/install-command-name.js';
 
 export const STOP_IF_IDLE_USAGE = 'connectome stop-if-idle [--data-dir <absolute path>]';
 
-/** The package's connectome-host looks for no install, so --data-dir isn't optional there. */
 export const STOP_IF_IDLE_PACKAGE_USAGE = 'connectome-host stop-if-idle --data-dir <absolute path>';
 
 export const STOP_IF_IDLE_EXIT = { stopped: 0, other: 1, usage: 2, busy: 3 } as const;

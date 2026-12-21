@@ -39,8 +39,6 @@ const framework = await AgentFramework.create({
 const boot = process.env.FIXTURE_BOOT;
 const bootTraces = boot ? holdBootTraces(framework) : undefined;
 if (boot === 'throws' || boot === 'throws-then-later') {
-  // Handling an event can throw past the module dispatch, on a store error for one; agent-framework's run loop
-  // catches it and goes on, and that event's process:completed never comes.
   const inner = framework as unknown as { handleProcessEvent(event: { type: string }): Promise<void> };
   const handle = inner.handleProcessEvent.bind(framework);
   inner.handleProcessEvent = async (event) => {
