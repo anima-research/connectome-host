@@ -179,6 +179,7 @@ export function stampHeadlessOutput(): void {
   const put = (name: ConsoleStream, bytes: Buffer, at: string, whole: boolean): Buffer => {
     const line = lines[name];
     line.fd = fdOf[name];
+    if (line.timer) { clearTimeout(line.timer); line.timer = null; }
     const stamped = whole ? line.stamper.takeLines(bytes, at) : line.stamper.take(bytes, at);
     scheduleFlush(line);
     printed(line, stamped);

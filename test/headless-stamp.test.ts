@@ -263,3 +263,16 @@ test('a descriptor that takes no more: writeAll waits for the reader and, once i
     rmSync(kept, { recursive: true, force: true });
   }
 });
+
+const TIME = String.raw`\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] `;
+
+for (const [between, first] of [
+  ['console', String.raw`${TIME}\[2026-\n${TIME}between\n`],
+  ['raw', String.raw`${TIME}\[2026-x\] between\n`],
+] as const) {
+  test(`two held line starts, a ${between} line resolving the first: the second is held for its own 250 ms, not what was left of the first one's, and its line keeps its one time (R2-2)`, () => {
+    const r = spawnSync(process.execPath, [join(import.meta.dir, 'two-holds-child.ts'), between], { stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout.toString('utf8')).toMatch(new RegExp(`^${first}\\[2026-12-18T13:00:00\\.000Z\\] second, continued 150 ms later\\n$`));
+  }, 30_000);
+}
