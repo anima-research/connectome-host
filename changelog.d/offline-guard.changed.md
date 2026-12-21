@@ -1,0 +1,1 @@
+- Where directory locking works, Linux hosts and manual audits refuse a busy data directory. Pending restores block both even without locking.
