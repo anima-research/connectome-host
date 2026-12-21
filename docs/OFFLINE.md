@@ -69,3 +69,74 @@ or a cleanup warning, inspect leftover private staging directories and
 discard them once maintenance has stopped. Keep the generation
 private: it can contain credentials and Git history. Hashes neither encrypt
 nor authenticate it; keep the digest independently.
+
+## Backup when idle
+
+Run the install's own `connectome backup --to /vault/r-17`, or from the
+matching standalone package `connectome-host backup --data-dir /srv/r/data
+--to /vault/r-17`. Use canonical absolute paths and a **new** name beneath a
+private directory. A managed host requires its installed command. Expect
+one JSON result: exit 0 for a published backup, 2 for usage, 1 for refusal,
+failure or uncertain publication. Never reuse a name after uncertainty.
+The JSON reason distinguishes a busy owner, a pending restore, stale
+layout, runtime artifacts, vault permissions and destination conflicts.
+Read the remedy on stderr. Without an explicit data directory the package
+may delegate `backup` to a local install; older releases may not know this
+command. In contrast, the package's `stop-if-idle` never looks for an install
+and always needs `--data-dir`.
+
+Backup doesn't stop, start, contact the host, or prove that the last stop
+was clean. After an independent clean stop you can use it directly. For a
+scheduled cut, enable `CONNECTOME_IDLE_STOP=1` on a supporting headless
+host. Use one job outside the service group, as the same owner. Prevent
+competing starts, updates, editors, Git writers, shell jobs and separate
+daemons. Check the actual supervisor policy: a successful exit must stay
+down. Inhibit always-restart **without stopping the host** first, or skip
+the job. Keep maintenance exclusive until copying and verification finish.
+
+Check [DEPLOYMENTS](./DEPLOYMENTS.md) and [the idle-stop protocol,
+§1.2](./fleet-protocol.md#12-idle-stop-socket) before scheduling. For
+example, `conversations` is refused; a judge rule or MCPL heartbeat server
+can keep a host busy indefinitely. A clean stop doesn't guarantee delivery
+of every event. Use an independently supervised clean stop where needed.
+
+Only `stop-if-idle` returns 3 for `busy` (still serving). It returns 2 for
+usage, 1 for refusal, failure or unknown outcome, and 0 only after a
+`closed` reply and process disappearance. A backup refused because another
+process holds the lock returns **1**, with reason `busy`, not 3.
+
+For example, the job's three actions could be:
+
+    /srv/r/connectome-host/connectome stop-if-idle
+    /srv/r/connectome-host/connectome backup --to /vault/r-17
+    systemctl --user start connectome-r.service
+
+Don't chain these with &&. This shell sketch needs site-specific checks:
+`confirmed_clean` matches the stop receipt to the original invocation,
+now inactive with normal status 0 and no replacement. `safe_to_start`
+confirms the copier ended, originals, storage and ownership are safe, no
+restore is pending and no replacement won. `start_service` uses the
+supervisor once and checks readiness, expected session and serving mode.
+
+```sh
+scheduled_cut() {
+    receipt=$("$command" stop-if-idle) || return "$?"
+    confirmed_clean "$receipt" || return 1
+    copied=0
+    "$command" backup --to "$new" || copied=$?
+    started=1
+    if safe_to_start; then
+        started=0
+        start_service || started=$?
+    fi
+    printf 'backup=%s restart=%s\n' "$copied" "$started" >&2
+    test "$copied" = 0 && test "$started" = 0
+}
+```
+
+Busy (3) means skip, no forced stop. On a lost reply, failed stop or
+uncertain exit reconcile the process and supervisor; never retry blindly.
+After a confirmed stop, restart safe unchanged originals even if backup
+failed. Otherwise stay down and alert. Restore supervisor policy when safe.
+Monitor the job itself: interruption can strand the service. This backs up
+restart state, not process memory or a guarantee every input became a turn.

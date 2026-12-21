@@ -1,0 +1,111 @@
+import { test, expect } from 'bun:test';
+import { chmodSync, cpSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fixture } from './backup-fixture';
+import { lockData } from '../src/backup/guard';
+import { installPaths } from '../src/update/contract';
+import { RELEASE_HOST, machineOps, releaseLock, takeLock } from '../src/update/launcher';
+import { writeInstallCommand } from '../src/cli/install-command';
+
+const cli = resolve('src/cli/connectome.ts');
+function run(cwd: string, entry: string, ...args: string[]) {
+  const result = Bun.spawnSync([process.execPath, entry, 'backup', ...args], { cwd });
+  return { status: result.exitCode, stderr: result.stderr.toString(), json: JSON.parse(result.stdout.toString()) };
+}
+
+test('package backup parses before lookup, refuses a racing start and never overwrites', () => {
+  const { data, cwd, destination } = fixture();
+  const backup = (...args: string[]) => run(cwd, cli, '--data-dir', data, ...args);
+  for (const args of [[], ['--to', '.'], ['--to', destination, '--force'], ['--to', destination, '--to', destination]]) {
+    expect(backup(...args).status).toBe(2);
+  }
+  const unlock = lockData(data);
+  try {
+    expect(backup('--to', destination)).toMatchObject({ status: 1, json: { result: 'refused', reason: 'busy' } });
+  } finally { unlock(); }
+  const result = backup('--to', destination);
+  expect(result.status).toBe(0);
+  expect(result.json.digest).toBe(readFileSync(join(destination, 'COMPLETE'), 'utf8'));
+  expect(backup('--to', destination)).toMatchObject({ status: 1, json: { result: 'refused', reason: 'destination' } });
+}, 30000);
+
+test('the installed wrapper binds its current release and data; bare access and update marks refuse', () => {
+  const { data, cwd, env, recipe, destination, vault } = fixture(false);
+  const root = join(cwd, 'install');
+  const release = join(root, 'releases/0.32.0');
+  const host = join(release, RELEASE_HOST);
+  mkdirSync(host, { recursive: true });
+  cpSync('src', join(host, 'src'), { recursive: true });
+  cpSync('package.json', join(host, 'package.json'));
+  symlinkSync(resolve('node_modules'), join(host, 'node_modules'));
+  symlinkSync(release, join(root, 'current'));
+  writeFileSync(join(root, 'install.json'), JSON.stringify({ v: 1, dataDir: data, extraState: [join(cwd, 'extra')] }));
+  writeFileSync(join(cwd, 'extra'), 'also state');
+  const command = writeInstallCommand(root).path;
+  const script = join(root, 'start.ts');
+  writeFileSync(script,
+    `import {launch} from '${host}/src/update/launcher.ts'; await launch('${root}', ['${recipe}'])`);
+  const start = Bun.spawnSync([process.execPath, script],
+    { cwd, env, stdin: Buffer.from('installed\n'), timeout: 15000 });
+  if (start.exitCode !== 0) throw new Error(start.stderr.toString());
+  expect(run(cwd, command, '--data-dir', cwd, '--to', destination).status).toBe(1);
+  expect(run(cwd, cli, '--data-dir', data, '--to', destination).json.reason).toBe('installation');
+  expect(run(cwd, command, '--to', destination).status).toBe(0);
+  expect(readFileSync(join(destination, 'items/1'), 'utf8')).toBe('also state');
+  const { mark, journal } = installPaths(root);
+  const attempt = () => run(cwd, command, '--to', join(vault, 'another')).json.reason;
+  takeLock(root, machineOps());
+  try { expect(attempt()).toBe('busy'); } finally { releaseLock(root); }
+  writeFileSync(mark, '{}');
+  expect(attempt()).toBe('update');
+  unlinkSync(mark);
+  for (const step of ['trial-start', 'go-back']) {
+    writeFileSync(journal, JSON.stringify({ v: 1, at: new Date().toISOString(), step, to: '0.33.0', outcome: 'ok' }) + '\n');
+    expect(attempt()).toBe('update');
+  }
+  writeFileSync(journal, '{');
+  expect(attempt()).toBe('update');
+}, 40000);
+
+test('the scheduling example skips busy and separates copy and start failures', () => {
+  const script = readFileSync('docs/OFFLINE.md', 'utf8').split('```sh\n')[1]!.split('```')[0]!;
+  const run = (stop: number, copy: number, safe: number, start: number) => Bun.spawnSync(['sh', '-c', script + `
+    command=fake
+    fake() { if test "$1" = stop-if-idle; then return ${stop}; fi; echo copy; return ${copy}; }
+    confirmed_clean() { return 0; }
+    safe_to_start() { return ${safe}; }
+    start_service() { echo start; return ${start}; }
+    scheduled_cut
+  `]);
+  for (const [stop, copy, safe, start, status] of [[3,0,0,0,3], [2,0,0,0,2], [1,0,0,0,1], [0,1,0,0,1], [0,0,1,0,1], [0,0,0,1,1], [0,0,0,0,0]]) {
+    expect(run(stop, copy, safe, start).exitCode).toBe(status);
+  }
+  expect(run(3, 0, 0, 0).stdout.toString()).toBe('');
+  expect(run(2, 0, 0, 0).stdout.toString()).toBe('');
+  expect(run(1, 0, 0, 0).stdout.toString()).toBe('');
+  expect(run(0, 1, 0, 0).stdout.toString()).toBe('copy\nstart\n');
+  expect(run(0, 0, 1, 0).stdout.toString()).toBe('copy\n');
+  expect(run(0, 0, 0, 1).stderr.toString()).toContain('backup=0 restart=1');
+});
+
+test('refusals give distinct remedies without printing untrusted contents', () => {
+  const { data, cwd, vault, destination } = fixture(false);
+  const check = (reason: string, remedy: string) => {
+    const result = run(cwd, cli, '--data-dir', data, '--to', destination);
+    expect(result).toMatchObject({ status: 1, json: { result: 'refused', reason } });
+    expect(result.stderr).toContain(remedy);
+    expect(JSON.stringify(result)).not.toContain('private marker');
+  };
+  chmodSync(vault, 0o755);
+  check('permissions', '0700');
+  chmodSync(vault, 0o700);
+  for (const [name, reason, remedy] of [
+    ['headless.pid', 'runtime', 'clean exit'],
+    ['.host-backup/stale', 'stale-layout', 'Start normally'],
+    ['.host-backup/pending.json', 'pending', 'Keep stopped'],
+  ]) {
+    writeFileSync(join(data, name), 'private marker');
+    check(reason, remedy);
+    unlinkSync(join(data, name));
+  }
+}, 30000);

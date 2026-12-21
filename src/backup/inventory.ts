@@ -2,7 +2,7 @@ import { constants, closeSync, lstatSync, openSync, readdirSync, readFileSync } 
 import { join } from 'node:path';
 import { dlopen } from 'bun:ffi';
 import type { Layout } from './layout.js';
-import { component, present, requireSafe, stream } from './files.js';
+import { component, present, requireSafe, SafetyError, stream } from './files.js';
 import { CONTROL, linuxLock } from './guard.js';
 
 const libc = dlopen('libc.so.6', { llistxattr: { args: ['cstring', 'ptr', 'usize'], returns: 'i64' } });
@@ -48,7 +48,7 @@ export function inventory(layout: Layout, items?: string): Entry[] {
       }
       entries.push({ ...info, type: 'directory' });
       for (const name of names(file)) {
-        if (!path && name === '.connectome-update') throw new Error('update scratch');
+        if (!path && name === '.connectome-update') throw new SafetyError('update scratch');
         if (!path && slot === 0) {
           if (!items && name === CONTROL) continue;
           requireSafe(![CONTROL, 'self-restart.json', 'headless.pid', 'fleet-children.json', 'ipc.sock',
