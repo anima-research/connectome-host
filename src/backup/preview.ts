@@ -31,7 +31,7 @@ export function differences(layout: Layout, before: Entry[], after: Entry[]) {
   return { changes, changed };
 }
 
-export function preflight(layout: Layout, before: Entry[], after: Entry[], vault: string) {
+export function preflight(layout: Layout, before: Entry[], after: Entry[], vault: string | null) {
   const { changes, changed } = differences(layout, before, after);
   const writable = (dir: string) => accessSync(dir, constants.W_OK | constants.X_OK);
   const devices = new Map<bigint, { path: string; entries: Entry[] }>();
@@ -41,9 +41,12 @@ export function preflight(layout: Layout, before: Entry[], after: Entry[], vault
     for (const entry of entries) need.entries.push(entry);
     devices.set(dev, need);
   }
-  writable(vault);
-  reserve(vault, before);
-  reserve(vault, after);
+  if (vault !== null) {
+    writable(vault);
+    reserve(vault, before);
+    reserve(vault, after);
+  }
+  const local = new Map(before.map(e => [key(e), e]));
   for (const slot of changed) {
     const { path, tree } = layout.slots[slot]!;
     const parent = tree ? path : dirname(path);
@@ -55,7 +58,8 @@ export function preflight(layout: Layout, before: Entry[], after: Entry[], vault
     for (const entry of before) {
       if (entry.slot === slot && entry.type === 'directory') writable(join(path, entry.path));
     }
-    reserve(parent, target);
+    const needed = vault === null ? target.filter(e => !isDeepStrictEqual(local.get(key(e)), e)) : target;
+    if (needed.length) reserve(parent, needed);
   }
   for (const { path, entries } of devices.values()) space(path, entries);
   return changes;

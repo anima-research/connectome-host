@@ -161,3 +161,33 @@ scratch beside the generation; no target contents are changed. A changed
 tree must be writable, even for an agent's read-only mount. This includes
 every directory in that tree, not just parents of changed files. Capacity
 checks are estimates, not reservations.
+
+## Apply or recover
+
+After reviewing the preview, still stopped, run
+`connectome restore --from /vault/r-17 --apply`. This repeats verification
+and replaces the selected contents **including deletions**. No root
+directory is moved. Matching files stay in place, but changed files can
+get new inodes. Don't use individually bound files. Keep exclusive ownership
+and all roots, configuration and the vault available throughout.
+
+Apply first saves all current contents, even damaged stores, in a private
+`preimage-*` sibling of the generation and reports the path. This is rollback
+evidence, not a selectable backup. Keep it until you have accepted the
+restart. The host syncs a pending record before changing targets. This is
+recoverable across roots, **not atomic**. Exit 0 with `restored` means the
+installed contents and fresh store probes checked out and intent cleared.
+Inspect them before starting the service yourself.
+
+On interruption or failure, keep starts inhibited. If
+`.host-backup/pending.json` exists, check storage and ownership, then use
+`connectome restore --rollback` without a generation. It verifies the bound
+preimage and restores all original contents in place. Rollback only reads
+the vault. It checks space on target devices for changed entries, not
+another preimage or probe copies. Actual write or sync failures can still
+require operator intervention. Resolve storage problems and retry this
+same command after an interrupted rollback. Exit 0 with `rolled-back` does not
+mean those originals are bootable. If evidence is missing, a root changed,
+sync failed or commit is uncertain, reconcile both inventories and the
+actual record before acting. Never delete the guard or select another
+generation to finish a partial restore. No restore command starts a service.

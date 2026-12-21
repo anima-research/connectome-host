@@ -1,0 +1,1 @@
+- Added in-place `restore --apply` and repeatable `restore --rollback` with a verified preimage and durable startup guard.

@@ -1,0 +1,165 @@
+import { test, expect, spyOn } from 'bun:test';
+import fs, {
+  chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync,
+} from 'node:fs';
+import { join, resolve } from 'node:path';
+import { JsStore } from '@animalabs/chronicle';
+import { fixture, restore } from './backup-fixture';
+import { plan } from '../src/backup/layout';
+import { capture } from '../src/backup/generation';
+import { inventory } from '../src/backup/inventory';
+import { digest } from '../src/backup/files';
+import { SessionManager } from '../src/session-manager';
+
+test('in-place restore rewinds messages and dirty files together across a mock reboot', () => {
+  const { cwd, data, destination, work, boot } = fixture();
+  const manager = new SessionManager(data);
+  const id = manager.getActiveSession()!.id;
+  const path = manager.getStorePath(id);
+  const store = JsStore.open({ path });
+  const blob = store.storeBlob(Buffer.from('known'), 'text/plain');
+  const messages = store.getStateJson('messages');
+  const settings = store.getStateJson('modules/settings/state');
+  const branch = store.currentBranch().id;
+  store.close();
+  expect(JSON.stringify(messages)).toContain('turn N');
+  mkdirSync(join(work, '.git'));
+  writeFileSync(join(work, '.git/HEAD'), 'ref: refs/heads/main\n');
+  writeFileSync(join(work, 'dirty'), 'N', { mode: 0o640 });
+  const layout = plan(null, data, destination);
+  const { manifest } = capture(layout, destination);
+  boot('turn N+1');
+  writeFileSync(join(work, 'dirty'), 'N+1');
+  writeFileSync(join(work, '.git/HEAD'), 'changed');
+  writeFileSync(join(work, 'later'), 'remove');
+  writeFileSync(join(cwd, 'mcpl-servers.agent.json'), '{}');
+  const handles = [data, work].map(dir => openSync(dir, 'r'));
+  try {
+    const { json } = restore(cwd, data, '--apply', '--from', destination);
+    expect(json.result).toBe('restored');
+    expect(existsSync(json.preimage)).toBe(true);
+    expect(restore(cwd, data, '--from', json.preimage).status).toBe(1);
+    expect(restore(cwd, data, '--rollback').status).toBe(1);
+    expect(handles.map(fd => fstatSync(fd).ino)).toEqual([data, work].map(dir => statSync(dir).ino));
+  } finally { handles.forEach(fd => closeSync(fd)); }
+  expect(inventory(layout)).toEqual(manifest.entries);
+  expect(readFileSync(join(work, 'dirty'), 'utf8')).toBe('N');
+  boot('after recovery');
+  expect(manager.getActiveSession()!.id).toBe(id);
+  const check = JsStore.open({ path });
+  try {
+    expect(check.currentBranch().id).toBe(branch);
+    const now = check.getStateJson('messages');
+    expect(JSON.stringify(now)).not.toContain('turn N+1');
+    expect(digest(JSON.stringify(now.slice(0, messages.length)))).toBe(digest(JSON.stringify(messages)));
+    expect(check.getStateJson('modules/settings/state')).toEqual(settings);
+    expect(check.getBlob(blob)?.toString()).toBe('known');
+  } finally { check.close(); }
+}, 60000);
+
+for (const step of ['delete', 'root', 'post-check']) {
+  test('SIGKILL at ' + step + ' inhibits boot and interrupted rollback can be repeated', () => {
+    const { data, work, destination, cwd, boot } = fixture();
+    const layout = plan(null, data, destination);
+    writeFileSync(join(work, 'dirty'), 'N');
+    capture(layout, destination);
+    writeFileSync(join(work, 'dirty'), 'N+1');
+    writeFileSync(join(data, 'later'), 'later');
+    writeFileSync(join(data, 'sessions.json'), '{');
+    const before = inventory(layout);
+    const interrupt = (action: 'apply' | 'rollback', at: string) => {
+      const result = Bun.spawnSync([process.execPath, '-e', `
+        import {apply,rollback} from '${resolve('src/backup/restore.ts')}';
+        import {offline} from '${resolve('src/backup/offline.ts')}';
+        import {plan} from '${resolve('src/backup/layout.ts')}';
+        const stop = step => { if (step === '${at}') process.kill(process.pid, 'SIGKILL'); };
+        offline(null, '${data}', () => ${action === 'apply'
+          ? `apply(plan(null, '${data}', '${destination}', true), '${destination}', stop)`
+          : `rollback(null, '${data}', stop)`}, ${action === 'rollback'});
+      `]);
+      expect(result.signalCode).toBe('SIGKILL');
+    };
+    interrupt('apply', step);
+    expect(() => boot()).toThrow('restore pending');
+    expect(restore(cwd, data, '--from', destination).status).toBe(1);
+    interrupt('rollback', 'root');
+    expect(() => boot()).toThrow('restore pending');
+    expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
+    expect(inventory(layout)).toEqual(before);
+    expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
+  }, 60000);
+}
+
+test('a damaged preimage keeps the guard and refuses rollback before further changes', async () => {
+  const { data, work, destination, cwd } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  writeFileSync(join(work, 'after'), 'N+1');
+  const { apply } = await import('../src/backup/restore');
+  const { offline } = await import('../src/backup/offline');
+  expect(() => offline(null, data, () => apply(layout, destination, step => {
+    if (step === 'post-check') throw new Error('injected');
+  }))).toThrow('injected');
+  const pending = join(data, '.host-backup/pending.json');
+  const { preimage } = JSON.parse(readFileSync(pending, 'utf8'));
+  writeFileSync(join(preimage, 'items/1/after'), 'broken');
+  const partial = inventory(layout);
+  expect(restore(cwd, data, '--rollback').status).toBe(1);
+  expect(inventory(layout)).toEqual(partial);
+  expect(existsSync(pending)).toBe(true);
+  for (const args of [['--apply'], ['--rollback', '--from', destination], ['--rollback', '--apply']]) {
+    expect(restore(cwd, data, ...args).status).toBe(2);
+  }
+}, 30000);
+
+test('after preimage publication rollback needs target space but no writable vault or second preimage', async () => {
+  const { data, work, destination, vault, boot } = fixture();
+  const { apply, rollback } = await import('../src/backup/restore');
+  const { offline } = await import('../src/backup/offline');
+  const { preflight } = await import('../src/backup/preview');
+  const layout = plan(null, data, destination);
+  const file = join(work, 'large');
+  writeFileSync(file, Buffer.alloc(8 * 1024 * 1024, 1));
+  capture(layout, destination);
+  writeFileSync(file, Buffer.alloc(8 * 1024 * 1024, 2));
+  const before = inventory(layout);
+  const pending = join(data, '.host-backup/pending.json');
+  const stats = fs.statfsSync(vault, { bigint: true });
+  const blocks = before.reduce((n, e) => n + 1n + (e.type === 'file' ? BigInt(e.size) / stats.bsize : 0n), 0n);
+  const real = fs.statfsSync;
+  let free = 3n * blocks + 128n;
+  const stat = spyOn(fs, 'statfsSync').mockImplementation((path, options) =>
+    options?.bigint ? { ...stats, bavail: free } : real(path));
+  let reported = '';
+  try {
+    expect(() => offline(null, data, () => apply(layout, destination, step => {
+      if (step === 'post-check') throw new Error('injected');
+    }, path => { reported = path; free -= blocks; }))).toThrow('injected');
+    const { preimage, id } = JSON.parse(readFileSync(pending, 'utf8'));
+    expect(reported).toBe(preimage);
+    expect(() => boot()).toThrow('restore pending');
+    expect(() => preflight(layout, inventory(layout), before, vault)).toThrow('insufficient space');
+    chmodSync(vault, 0o500);
+    writeFileSync(join(work, '.restore-' + id + '-1'), 'partial');
+    offline(null, data, () => rollback(null, data), true);
+    expect(inventory(layout)).toEqual(before);
+    expect(existsSync(pending)).toBe(false);
+  } finally {
+    stat.mockRestore();
+    chmodSync(vault, 0o700);
+  }
+}, 30000);
+
+test('an unwritable incoming directory refuses apply before intent', () => {
+  const { cwd, data, work, destination } = fixture();
+  const layout = plan(null, data, destination);
+  mkdirSync(join(work, 'ro'), { mode: 0o555 });
+  capture(layout, destination);
+  writeFileSync(join(work, 'later'), 'untouched');
+  const before = inventory(layout);
+  expect(restore(cwd, data, '--apply', '--from', destination)).toMatchObject({
+    status: 1, json: { result: 'refused', reason: 'permissions' },
+  });
+  expect(inventory(layout)).toEqual(before);
+  expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
+}, 30000);

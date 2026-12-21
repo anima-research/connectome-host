@@ -6,22 +6,30 @@ import { offline } from '../backup/offline.js';
 
 export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
 
-export const RESTORE_USAGE = 'connectome restore [--data-dir D] --from GENERATION';
+export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--apply] | --rollback)';
 
 type Operation = 'backup' | 'restore';
 
 function parse(op: Operation, argv: string[]) {
   const option = op === 'backup' ? '--to' : '--from';
   const values = new Map<string, string>();
-  for (let i = 0; i < argv.length; i += 2) {
+  let apply = false;
+  let rollback = false;
+  for (let i = 0; i < argv.length; i++) {
     const key = argv[i]!;
-    const path = argv[i + 1];
+    if (op === 'restore' && !apply && !rollback && ['--apply', '--rollback'].includes(key)) {
+      apply = key === '--apply';
+      rollback = key === '--rollback';
+      continue;
+    }
+    const path = argv[++i];
     if (!['--data-dir', option].includes(key) || values.has(key) || !path ||
         !isAbsolute(path) || path !== resolve(path) || path === '/') return null;
     values.set(key, path);
   }
   const path = values.get(option);
-  return path ? { path, data: values.get('--data-dir') } : null;
+  if (rollback === Boolean(path)) return null;
+  return { path, data: values.get('--data-dir'), apply, rollback };
 }
 
 export const backup = (ctx: CliContext) => maintenance('backup', ctx);
@@ -46,22 +54,36 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     const { plan } = await import('../backup/layout.js');
     const { capture, PublicationUnknown } = await import('../backup/generation.js');
     const { preview } = await import('../backup/preview.js');
+    const { apply, rollback, CommitUnknown } = await import('../backup/restore.js');
     phase = 'exclusion';
     try {
       return offline(ctx.root, data, () => {
+        if (args.rollback) {
+          phase = 'rollback';
+          return print(0, 'rolled-back', rollback(ctx.root, data));
+        }
         phase = 'layout';
-        const layout = plan(ctx.root, data, args.path, op === 'restore');
+        const layout = plan(ctx.root, data, args.path!, op === 'restore');
         if (op === 'restore') {
           phase = 'verification';
-          return print(0, 'checked', preview(layout, args.path));
+          if (args.apply) {
+            return print(0, 'restored', apply(layout, args.path!, step => {
+              if (step === 'preimage') phase = 'apply';
+            }, path => ctx.err('Preimage: ' + path)));
+          }
+          return print(0, 'checked', preview(layout, args.path!));
         }
         phase = 'capture';
-        const { manifest, hash } = capture(layout, args.path);
+        const { manifest, hash } = capture(layout, args.path!);
         return print(0, 'backed-up', {
           generation: manifest.generation, digest: hash, sessions: manifest.index.ids.length, entries: manifest.entries.length,
         });
-      });
+      }, args.rollback);
     } catch (error) {
+      if (error instanceof CommitUnknown) {
+        ctx.err('Restore commit uncertain. Keep stopped and reconcile the intent and both inventories.');
+        return print(1, 'unknown', { reason: 'commit' });
+      }
       if (error instanceof PublicationUnknown) {
         ctx.err('Publication uncertain. Check the destination and storage before use.');
         return print(1, 'unknown', { reason: 'publication' });
@@ -71,7 +93,9 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
   } catch (error) {
     const { reason, remedy } = maintenanceError(error, phase);
     ctx.err(remedy);
-    const failed = phase === 'capture' && ['capture', 'verification', 'space', 'permissions'].includes(reason);
+    if (op === 'restore') ctx.err('Keep stopped. If restore is pending, verify storage and use restore --rollback.');
+    const failed = phase === 'apply' || phase === 'rollback' ||
+      (phase === 'capture' && ['capture', 'verification', 'space', 'permissions'].includes(reason));
     return print(1, failed ? 'failed' : 'refused', { reason });
   }
 }

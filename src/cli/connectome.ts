@@ -126,7 +126,7 @@ export const COMMANDS: CliCommand[] = [
   {
     name: 'restore',
     usage: RESTORE_USAGE,
-    summary: 'Verifies a generation and previews changes to a stopped host, including deletions.',
+    summary: 'Previews changes including deletions. --apply restores in place; --rollback recovers a pending restore. Keep stopped.',
     run: restore,
   },
   {

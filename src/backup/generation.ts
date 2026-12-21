@@ -9,6 +9,7 @@ import { inventory, metadata, names, sessions, type Entry } from './inventory.js
 import { plan, type Layout } from './layout.js';
 import { CONTROL } from './guard.js';
 
+type Kind = 'backup' | 'preimage';
 const staging = '.connectome-part-';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
@@ -72,7 +73,7 @@ export function inspect(layout: Layout, entries: Entry[], data: string, parent: 
   return { index, probes };
 }
 
-function manifest(layout: Layout, items: string, parent: string, generation: string, started: string, ended: string) {
+function manifest(layout: Layout, items: string, parent: string, generation: string, started: string, ended: string, kind: Kind) {
   requireSafe(typeof generation === 'string' && uuid.test(generation) && new Date(started).toISOString() === started &&
     new Date(ended).toISOString() === ended && started <= ended, 'invalid generation');
   identity(items, true);
@@ -81,8 +82,9 @@ function manifest(layout: Layout, items: string, parent: string, generation: str
   match(names(items), roots.sort());
   const absent = layout.slots.map((_, i) => i).filter(i => !roots.includes(String(i)));
   const excluded = [CONTROL, 'headless.pid', '.connectome-update', ...layout.sockets];
-  const checked = inspect(layout, entries, join(items, '0'), parent);
-  return { v: 1, kind: 'backup', generation, started, ended, layout, absent, excluded, entries, ...checked };
+  const checked = kind === 'backup' ? inspect(layout, entries, join(items, '0'), parent)
+    : { index: { ids: [], active: '' }, probes: [] };
+  return { v: 1, kind, generation, started, ended, layout, absent, excluded, entries, ...checked };
 }
 
 function privateFile(path: string) {
@@ -91,35 +93,36 @@ function privateFile(path: string) {
   return readFileSync(path);
 }
 
-function check(layout: Layout, dir: string) {
+function check(layout: Layout, dir: string, kind: Kind) {
   identity(dir, true);
   match(names(dir), ['COMPLETE', 'items', 'manifest.json']);
   const bytes = privateFile(join(dir, 'manifest.json'));
   const hash = digest(bytes);
   match(privateFile(join(dir, 'COMPLETE')).toString(), hash);
   const record = JSON.parse(bytes.toString());
+  match(record.kind, kind);
   match(record.layout, layout);
-  const actual = manifest(layout, join(dir, 'items'), dirname(dir), record.generation, record.started, record.ended);
+  const actual = manifest(layout, join(dir, 'items'), dirname(dir), record.generation, record.started, record.ended, kind);
   match(bytes, Buffer.from(JSON.stringify(actual)));
   return { manifest: actual, hash };
 }
 
-export function verify(layout: Layout, dir: string) {
+export function verify(layout: Layout, dir: string, kind: Kind = 'backup') {
   requireSafe(!basename(dir).startsWith(staging), 'incomplete generation');
   match(plan(layout.root, layout.data, dir, true), layout);
-  const result = check(layout, dir);
+  const result = check(layout, dir, kind);
   match(inventory(layout, join(dir, 'items')), result.manifest.entries);
   return result;
 }
 
-export function capture(layout: Layout, destination: string) {
+export function capture(layout: Layout, destination: string, kind: Kind = 'backup') {
   requireSafe(!basename(destination).startsWith(staging) && !present(destination), 'destination exists or reserved');
-  match(plan(layout.root, layout.data, destination), layout);
+  match(plan(layout.root, layout.data, destination, kind === 'preimage'), layout);
   return withRoots(layout, roots => {
     const parent = dirname(destination);
     const started = new Date().toISOString();
     const entries = inventory(layout);
-    sessions(layout.data);
+    if (kind === 'backup') sessions(layout.data);
     space(parent, entries, 2);
     const stage = mkdtempSync(join(parent, staging));
     let published = false;
@@ -128,7 +131,7 @@ export function capture(layout: Layout, destination: string) {
       mkdirSync(items, { mode: 0o700 });
       copyEntries(entries, e => join(roots[e.slot]!, e.path), e => join(items, String(e.slot), e.path));
       sync(items);
-      const record = manifest(layout, items, parent, randomUUID(), started, new Date().toISOString());
+      const record = manifest(layout, items, parent, randomUUID(), started, new Date().toISOString(), kind);
       match(record.entries, entries);
       const bytes = JSON.stringify(record);
       for (const [file, value] of [['manifest.json', bytes], ['COMPLETE', digest(bytes)]] as const) {
@@ -137,8 +140,8 @@ export function capture(layout: Layout, destination: string) {
         sync(path);
       }
       sync(stage);
-      const result = check(layout, stage);
-      match(plan(layout.root, layout.data, destination), layout);
+      const result = check(layout, stage, kind);
+      match(plan(layout.root, layout.data, destination, kind === 'preimage'), layout);
       match(inventory(layout), entries);
       publish(stage, destination);
       published = true;
