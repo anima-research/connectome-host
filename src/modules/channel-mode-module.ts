@@ -199,6 +199,18 @@ export class ChannelModeModule implements Module {
         isError: true,
       };
     }
+    // The steps below run as this module's calls, which agent-framework
+    // doesn't hold to the calling agent's deny list (agent-framework#1124).
+    const caller = call.callerAgentName === undefined ? null : this.framework.getAgent(call.callerAgentName);
+    const refused = [mode === 'debounced' ? 'channel_open' : 'channel_close', this.pinTool()]
+      .find((tool) => tool !== null && caller?.deniesAtDispatch(tool));
+    if (refused) {
+      return {
+        success: false,
+        error: `Nothing changed: ${mode} mode calls ${refused}, which is not available to ${call.callerAgentName}.`,
+        isError: true,
+      };
+    }
     if (this.inFlight.has(channelId)) {
       return {
         success: false,
@@ -332,9 +344,15 @@ export class ChannelModeModule implements Module {
     return steps;
   }
 
+  /** The tool that pins a channel open, or null where this host has no module for it. */
+  private pinTool(): string | null {
+    if (!this.gcModuleNamed && this.ctx?.getModule(this.gcModuleName) === null) return null;
+    return `${this.gcModuleName}--pin_channel_idle_limit`;
+  }
+
   private async pinStep(step: 'gc-pin' | 'gc-unpin', channelId: string, pinned: boolean): Promise<StepResult[]> {
-    if (!this.gcModuleNamed && this.ctx !== null && this.ctx.getModule(this.gcModuleName) === null) return [];
-    return [await this.callToolStep(step, `${this.gcModuleName}--pin_channel_idle_limit`, { channelId, pinned })];
+    const tool = this.pinTool();
+    return tool === null ? [] : [await this.callToolStep(step, tool, { channelId, pinned })];
   }
 
   private async callToolStep(

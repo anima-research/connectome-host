@@ -837,6 +837,12 @@ const agentShape = {
    * This configures tool visibility; dispatch enforcement belongs to the framework. */
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
+  /** Tools this agent and its subagents and forks are refused at dispatch
+   *  (agent-framework `denyToolsAtDispatch`). They stay listed, so the
+   *  request's tool block, and the prefix forks share, doesn't change. The
+   *  framework compares whole names, so a pattern or a joined list would refuse nothing. */
+  denyTools: listOf(textWhere('the full name of one tool, with no space, comma or "*"', (s) => /^[^\s*,]+$/.test(s)),
+    'a list of tool names').optional(),
   /** The reply's max_tokens. When unset, 32,000 on a model that binds its
    *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
    *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a

@@ -15,8 +15,8 @@ import type { StoredMessage } from '@animalabs/context-manager';
 import { Membrane, NativeFormatter } from '@animalabs/membrane';
 import type { ProviderAdapter, ProviderRequest, ProviderResponse, StreamCallbacks } from '@animalabs/membrane';
 
-/** One answer from a script: plain text, or a call of `gate--wait` that waits on the named gate. */
-export type Reply = { text: string } | { wait: string };
+/** One answer from a script: plain text, a call of `gate--wait` that waits on the named gate, or a call of the named tool. */
+export type Reply = { text: string } | { wait: string } | { call: string };
 
 /** The model each agent runs on, so the provider can tell whose call it is. */
 export const modelOf = (agent: string): string => `model-${agent}`;
@@ -57,11 +57,13 @@ export class ScriptedAdapter implements ProviderAdapter {
     const next = this.scripts.get(agent)?.shift() ?? { text: `${agent} reply ${n}` };
     const content = 'wait' in next
       ? [{ type: 'tool_use', id: `call-${agent}-${n}`, name: 'gate--wait', input: { gate: next.wait } }]
-      : [{ type: 'text', text: next.text }];
+      : 'call' in next
+        ? [{ type: 'tool_use', id: `call-${agent}-${n}`, name: next.call, input: {} }]
+        : [{ type: 'text', text: next.text }];
     if ('text' in next) callbacks.onChunk(next.text);
     return {
       content,
-      stopReason: 'wait' in next ? 'tool_use' : 'end_turn',
+      stopReason: 'text' in next ? 'end_turn' : 'tool_use',
       usage: { inputTokens: 10, outputTokens: 5 },
       model: request.model,
       rawRequest: request,
