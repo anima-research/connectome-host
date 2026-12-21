@@ -156,8 +156,10 @@ a fleet, the Web UI, a notices home, recipe extensions or `conversations`;
 stop those the ordinary way. A host whose wake rules include a `judge` rule, or that runs an
 MCPL heartbeat server, always answers `busy` (docs/fleet-protocol.md §1.2). A
 host whose framework, while it was created, emitted more traces than it keeps
-for replay and queued events answers `busy` (`processing-unseen`) until it has
-processed an event queued after that. A pending `sleep` isn't counted: it is
+for replay and queued events answers `busy` (`processing-unseen`) until the
+framework has completed an event that isn't an `external-message` and was
+queued after `create()` returned, so that the host saw its `process:received`
+(a `tool-result` counts). A pending `sleep` isn't counted: it is
 lost by this stop, as by a restart. Two short windows aren't seen yet, as
 §1.2 says: a coalesced message or push the modules are still handling, and
 the 2 s a mention in a tuned-out channel waits before the subconscious's
