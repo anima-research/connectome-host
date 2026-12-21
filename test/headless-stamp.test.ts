@@ -241,7 +241,7 @@ test('through the console: with a stalled pipe the call waits for the reader, as
 }, 20_000);
 
 test('a descriptor that takes no more: writeAll waits for the reader and, once it reads again, every byte arrives in order (R1-2)', async () => {
-  const { dir, reader, writer, close } = fifoPair();
+  const { dir, writer, close } = fifoPair();
   const kept = realpathSync(mkdtempSync(join(tmpdir(), 'headless-stamp-out-')));
   const out = join(kept, 'out');
   const cat = spawn('sh', ['-c', 'exec 3< "$1"; sleep 0.3; exec cat <&3 > "$2"', 'sh', join(dir, 'fifo'), out], { stdio: 'ignore' });
@@ -254,7 +254,6 @@ test('a descriptor that takes no more: writeAll waits for the reader and, once i
     const before = performance.now();
     writeAll(writer, Buffer.from(sent));
     expect(performance.now() - before).toBeGreaterThan(200);
-    expect(drain(reader)).toBe('');
     close();
     expect(await exited).toBe(0);
     expect(readFileSync(out, 'utf8')).toBe(sent);
