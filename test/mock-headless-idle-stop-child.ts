@@ -179,7 +179,8 @@ const framework = {
 };
 
 const app = {
-  recipe: { name: 'Idle stop test', agent: { name: 'fixture' }, ...(config === 'extensions' ? { extensions: { x: {} } } : {}) },
+  recipe: { name: 'Idle stop test', agent: { name: 'fixture' }, ...(config === 'extensions' ? { extensions: { x: {} } } : {}),
+    ...(config === 'conversations' ? { conversations: {} } : {}) },
   agentName: 'fixture',
   framework,
   credentials: null,

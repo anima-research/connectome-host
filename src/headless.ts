@@ -1073,6 +1073,7 @@ export async function runHeadless(
     const notices = app.framework.getModule('notices');
     if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
     if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
+    if (app.recipe.conversations !== undefined) return 'conversations';
     return null;
   };
 

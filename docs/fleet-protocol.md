@@ -177,11 +177,14 @@ connection carries one request line and gets one answer line, then closes:
   arms nothing.
 - `command` covers a line the current `ipc.sock` client has begun and not
   yet ended with its newline, as well as a command being handled.
-  `processing` is an event the framework has taken from its queue and not
-  finished: from its `process:received` trace to its `process:completed`,
-  except a `tool-result`, which can end without the second. The host follows
-  these traces from before the framework starts, apart from the boot replay
-  it keeps for its first client, so a replay cut at its cap loses none.
+  `processing` is an event queued through `pushEvent` and not yet finished:
+  from its `process:received` trace, which agent-framework emits as the event
+  is queued, to its `process:completed`, except a `tool-result`, which can end
+  without the second. The host follows these traces
+  from before the framework starts, apart from the boot replay it keeps for
+  its first client, so a replay cut at its cap loses none. This covers only
+  what `pushEvent` queues: a coalesced delivery, below, is never traced as
+  received.
   `processing-unseen` is the one case where that history can't say:
   agent-framework replays only the first 1,000 traces `create()` emitted,
   and when it says it dropped some while events were already queued, one of
@@ -212,9 +215,30 @@ connection carries one request line and gets one answer line, then closes:
   judge is doing; remove the rule, or stop that host the ordinary way. A
   call still open from a rule removed just before the request isn't seen:
   removing a rule doesn't end its judge's call.
+- A limit until agent-framework traces it: a coalesced delivery, a channel
+  message or push that carries `coalesce` (the host offers coalescing to every
+  MCPL server, and discord-mcpl uses it for new messages), doesn't go through
+  the queue. agent-framework 0.37.2 hands it to the modules directly, emitting
+  its `process:completed` but no `process:received`, and no status field
+  counts it. So a request that comes while the modules are still handling one
+  can answer `closed`, and what they were doing is cut off: a module's
+  `onProcess` that would ask for inference, so no turn runs, or
+  `subscriptionGc` (on by default) between resetting a channel's counter and
+  closing its subscription, which stays open. The channel message itself is
+  not lost: its wake is queued before the modules run. A recipe that sets
+  `conversations` (deprecated) is refused, since there a coalesced message is
+  lost whole, neither stored nor acknowledged, while its fork is spawned.
+- A limit until agent-framework reports it: with a subconscious, a mention
+  of the agent in a tuned-out channel starts a 2 s timer that gathers further
+  mentions before the reader's turn starts. No status field shows that
+  timer, and the stop clears it, so a request within those 2 s can answer
+  `closed`: the reader's turn doesn't run, and the message stays stored but
+  unread. After a restart, agent-framework 0.37.2 arms no cadence timer for
+  a channel registered after boot (agent-framework#900), so the reader may
+  not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
   started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
-  `extensions`, `no-resident`, or `unreadable` when a count the host reads
+  `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
   can't be read.
 - Otherwise, in the same synchronous step, the host marks itself stopping
   and calls `framework.stop()`, without the 50 ms `exiting` wait or the

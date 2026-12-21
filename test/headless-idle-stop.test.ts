@@ -451,6 +451,7 @@ for (const [env, reason] of [
   [{ FIXTURE_CONFIG: 'webui' }, 'web-ui'],
   [{ FIXTURE_CONFIG: 'notices-home' }, 'notices-home'],
   [{ FIXTURE_CONFIG: 'extensions' }, 'extensions'],
+  [{ FIXTURE_CONFIG: 'conversations' }, 'conversations'],
 ] as const) {
   test.concurrent(`a host whose configuration this path doesn't cover (${reason}) refuses, and keeps serving`, async () => {
     const host = start(env);
