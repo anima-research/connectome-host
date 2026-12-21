@@ -31,7 +31,7 @@ import { CHILD_AGENT_OVERLAY_FILE_NAME, seedChildAgentOverlay } from '../child-a
 import { unknownToolResult } from './unknown-tool.js';
 import { INSTALL_ROOT_ENV, isChildEntry, readRecord, writeJsonAtomic, type ChildrenFile } from '../update/contract.js';
 import { PRIVATE_DIR_MODE } from '../update/data-swap.js';
-import { FLEET_BEGIN_ENV } from '../fleet-begin.js';
+import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV } from '../fleet-begin.js';
 import { IDLE_STOP_ENV } from '../idle-stop.js';
 import { socketRefusesConnection } from './fleet-socket-probe.js';
 
@@ -222,6 +222,7 @@ export function fleetChildEnv(
 ): NodeJS.ProcessEnv {
   const childsEnv: NodeJS.ProcessEnv = {
     ...env, ...childEnv, AGENT_TIMEZONE: timeZone, DATA_DIR: dataDir, CONNECTOME_UPDATE_CHECK: '0',
+    [FLEET_CHILD_ENV]: '1',
     [AGENT_OVERLAY_FILE_ENV]: join(dataDir, CHILD_AGENT_OVERLAY_FILE_NAME),
   };
   delete childsEnv[INSTALL_ROOT_ENV];

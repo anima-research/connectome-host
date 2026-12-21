@@ -1,0 +1,1 @@
+- Linux starts expire the prior backup layout before startup writes. Framework initialization records the new scope or warns why backup is unavailable.

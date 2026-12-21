@@ -1,0 +1,34 @@
+import { afterEach } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '${WORK}', backend: 'direct', mode: 'read-write' }] }) {
+  const disk = [tmpdir(), '/tmp', '/var/tmp'].find(dir => [0xef53, 0x58465342, 0x9123683e].includes(statfsSync(dir).type >>> 0));
+  if (!disk) throw new Error('Offline fixtures need an ext4, XFS or Btrfs temporary directory');
+  const cwd = mkdtempSync(join(disk, 'offline-'));
+  dirs.push(cwd);
+  const data = join(cwd, 'data');
+  const work = join(cwd, 'work');
+  const vault = join(cwd, 'vault');
+  const recipe = join(cwd, 'recipe.json');
+  for (const dir of [data, work, vault, join(cwd, 'input'), join(cwd, 'output')]) mkdirSync(dir, { mode: 0o700 });
+  const doc = JSON.parse(readFileSync('recipes/mock-test.json', 'utf8'));
+  doc.modules.workspace = workspace;
+  delete doc.modules.webui;
+  writeFileSync(recipe, JSON.stringify(doc));
+  const env: NodeJS.ProcessEnv = { ...process.env, DATA_DIR: data, WORK: work, HOME: cwd };
+  delete env.CODEX_HOME;
+  const boot = (message = 'turn N', source = recipe) => {
+    const result = Bun.spawnSync([process.execPath, resolve('src/index.ts'), source], {
+      env, cwd, stdin: Buffer.from(message + '\n'), timeout: 15000,
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString();
+  };
+  boot();
+  return { cwd, data, work, vault, recipe, env, boot, destination: join(vault, 'one') };
+}

@@ -28,6 +28,8 @@
 // First, so its warning about an old Bun prints before the modules below run.
 import './bun-floor-check.js';
 import { lockData } from './backup/guard.js';
+import { SafetyError } from './backup/files.js';
+import { expireLayout, recordLayout } from './backup/layout.js';
 import { hostMembraneRetry } from './membrane-retry.js';
 import { captureBootConsole } from './headless-boot-console.js';
 import { frameworkErrorPolicy } from './framework-error-policy.js';
@@ -49,7 +51,7 @@ import { LoggingProviderAdapter } from './logging-provider-wrapper.js';
 import { mockAdapterConfig } from './mock-provider.js';
 import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-telemetry.js';
 import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
-import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin } from './codex-subscription-adapter.js';
+import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin, resolveCodexHome } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
 import { SettingsModule } from './modules/settings-module.js';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
@@ -65,7 +67,7 @@ import { FetchModule, fetchModuleConfig } from './modules/fetch-module.js';
 import { TuiModule } from './modules/tui-module.js';
 import { TimeModule } from './modules/time-module.js';
 import { AboutModule } from './modules/about-module.js';
-import { waitToBeListed } from './fleet-begin.js';
+import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV, waitToBeListed } from './fleet-begin.js';
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
@@ -162,6 +164,7 @@ const config = {
   // used in its place, since the recipe names the endpoint.
   openaiCompatibleApiKey: process.env.OPENAI_COMPATIBLE_API_KEY,
   codexBinary: process.env.CODEX_BINARY,
+  codexHome: resolveCodexHome(),
   codexRequireExistingLogin: parseCodexRequireExistingLogin(process.env.CODEX_REQUIRE_EXISTING_LOGIN),
   model: process.env.MODEL,
   dataDir: process.env.DATA_DIR || './data',
@@ -953,6 +956,7 @@ async function main() {
     process.exit(await auditStoresFromEntry(process.argv.slice(3)));
   }
   startedWith = readHostVersions();
+  const child = process.env[FLEET_CHILD_ENV] === '1' || process.env[FLEET_BEGIN_ENV] !== undefined;
   await waitToBeListed();
   installHere = releaseHere();
   if (installHere !== null) armTrialLog(installHere);
@@ -969,6 +973,13 @@ async function main() {
     lockData(config.dataDir);
   } catch (error) {
     throw new StartRefusal(`Cannot start with ${resolve(config.dataDir)}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (process.platform === 'linux') {
+    try {
+      expireLayout(config.dataDir);
+    } catch {
+      throw new StartRefusal(`Cannot expire the backup layout in ${resolve(config.dataDir)}. Check .host-backup ownership, mode (0700) and free space before retrying.`);
+    }
   }
   // From here to runHeadless, console.error and console.warn lines (an MCPL
   // server that fails to connect, an update audit) would reach the
@@ -1095,6 +1106,7 @@ async function main() {
   const codexAdapter = provider === 'openai-codex'
     ? new CodexSubscriptionAdapter({
         codexBinary: config.codexBinary,
+        codexHome: config.codexHome,
         requireExistingLogin: config.codexRequireExistingLogin,
         fastMode: recipe.agent.codex?.fastMode ?? false,
         onLoginRequired: ({ verificationUrl, userCode }) => {
@@ -1404,6 +1416,19 @@ async function main() {
     extensions,
     places: () => placesForTrial ?? (installHere === null ? null : trialPlaces(installHere.root)),
   });
+  if (process.platform === 'linux') {
+    try {
+      recordLayout({
+        data: config.dataDir, root: installHere?.root ?? null, recipe, agent: agentName, store: storePath, child,
+        codexHome: config.codexHome,
+        source: parseRecipeArg(process.argv).source ?? undefined,
+        socket: headless ? (await import('./headless.js')).parseHeadlessArgs(process.argv.slice(2)).socketPath : undefined,
+      });
+    } catch (error) {
+      const reason = error instanceof SafetyError ? error.message : 'layout read or write failed';
+      console.warn(`Offline backup unavailable: ${reason}. See docs/OFFLINE.md.`);
+    }
+  }
   const moved = own.moveFile();
   if (moved !== null) console.log(moved);
   setupSynesthete(app);
