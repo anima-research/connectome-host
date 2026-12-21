@@ -228,6 +228,17 @@ test('all observed alert kinds including refusal/unknown get generic incidents; 
   expect((await journal(h.dir)).active.map((a: any) => a.kind)).toEqual(['unknown-alert-kind']);
 });
 
+test('a truncated instructions document is an incident of its own kind, and its clear closes it', async () => {
+  const h = await harness();
+  h.alert('instructions-truncated', 'instructions truncated', 101); await h.settle();
+  let j = await journal(h.dir);
+  expect(j.active.map((a: any) => a.kind)).toEqual(['instructions-truncated']);
+  h.alert('instructions-truncated-clear', 'fits again', 102); await h.settle();
+  j = await journal(h.dir);
+  expect(observed(j, 102)).toMatchObject({ phase: 'recovery-observed', incidentId: observed(j, 101).incidentId });
+  expect(j.active).toEqual([]);
+});
+
 const statusPosts = (calls: ToolCall[]) => calls.map(c => JSON.stringify(c)).filter(c => c.includes('Tracked incidents:'));
 
 test('superseding clear is journal-only; the successor closes the old incident with one status, no recovery post', async () => {

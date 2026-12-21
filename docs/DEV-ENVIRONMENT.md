@@ -199,9 +199,10 @@ SESSION_SERVER_TOKEN=<same token the shell daemon was started with>
 HEARTBEAT_CONFIG_FILE=<abs>/data/heartbeat-config.json
 ```
 
-The host reads `.env`, but a stdio MCPL server sees only what its entry maps
-in `env`, e.g. `"DISCORD_GUILD_ID": "${DISCORD_GUILD_ID}"`, plus a small
-system allowlist, the host's `AGENT_TIMEZONE`, and agent-framework's default
+The host reads `.env`, but a stdio MCPL server, or a `url` server's
+`tokenCommand`, sees only what its entry maps in `env`, e.g.
+`"DISCORD_GUILD_ID": "${DISCORD_GUILD_ID}"`, plus a small system allowlist and
+the host's `AGENT_TIMEZONE`. A stdio server also gets agent-framework's default
 `DISCORD_SUPPRESSED_REACTIONS_BASELINE` unless the entry sets one with tokens
 (with `inheritEnv: true`, one in the host's own environment counts too). For
 a server defined in `mcpl-servers.json`, that is the file's `env`: a recipe
@@ -210,8 +211,8 @@ the server, unless its entry (in the recipe or `mcpl-servers.json`) sets
 `inheritEnv: true`, which passes the host's whole environment, `.env` and
 every secret in it included, so prefer mapping the variables a server needs.
 An agent's own overlay can't set `inheritEnv`, `allowHostCommands`,
-`enabledCapabilities` or `toolLifecycle`: the boot leaves them out and
-the startup warnings say so, with where the operator sets each. Only a
+`enabledCapabilities`, `toolLifecycle` or `tokenCommand`: the boot leaves
+them out and the startup warnings say so, with where the operator sets each. Only a
 server the recipe defines itself, under an id `mcpl-servers.json` doesn't
 define, carries `allowHostCommands` or `enabledCapabilities`.
 

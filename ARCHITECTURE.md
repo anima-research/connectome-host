@@ -267,8 +267,8 @@ it off).
   it loads only when the recipe names its id under `mcpServers`. The file
   supplies the command, args and env; the recipe entry may be id-only or
   override policy (`channelSubscription`, `toolPrefix`, feature sets,
-  enabled/disabled tools, reconnect, transport, `access`, `toolLifecycle`,
-  `inheritEnv`).
+  enabled/disabled tools, reconnect, transport, `access`, `tokenCommand`,
+  `toolLifecycle`, `inheritEnv`).
   An id-only entry the file doesn't define is a startup error. A recipe may
   also define servers the file doesn't have. `/mcp add|remove|env` edits the
   file; changes apply on restart.
@@ -282,8 +282,8 @@ it off).
   `mcpl-servers.agent.child.json` in its data directory) holds servers the
   agent deployed for itself (`mcplAdmin`); they load unconditionally, and tombstones in it
   suppress servers the agent unloaded. The overlay can never grant
-  `enabledCapabilities`, `toolLifecycle`, `inheritEnv` or
-  `allowHostCommands`: the boot leaves them out of every overlay entry.
+  `enabledCapabilities`, `toolLifecycle`, `inheritEnv`, `allowHostCommands`
+  or `tokenCommand`: the boot leaves them out of every overlay entry.
 - **Child env.** Stdio servers get agent-framework's allowlist of host
   variables (`CHILD_ENV_ALLOWLIST`: path, home, locale, temp dirs, TLS CA and
   proxy settings), then the entry's `env` and the host's `AGENT_TIMEZONE`

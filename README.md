@@ -377,7 +377,7 @@ an id from **`mcpl-servers.json`** — a registry in the working directory
 loads only when a recipe names its id. For a named id the registry supplies
 the command, args and env, and the recipe entry may carry only policy fields —
 no `command` or `url` needed: `channelSubscription`, `toolPrefix`, feature-set
-and tool toggles, reconnect settings, WebSocket transport, `access`,
+and tool toggles, reconnect settings, WebSocket transport, `access`, `tokenCommand`,
 `toolLifecycle`, `toolHints`, `presentation` and `inheritEnv` (`RECIPE_OVERRIDABLE_SERVER_FIELDS` in
 `src/mcpl-config.ts`).
 An id-only entry the registry doesn't define is a startup error. Changes take
@@ -392,9 +392,27 @@ the recipe. Their relative `./` args resolve against the working directory.
 Per server, `requestTimeoutMs` raises the framework's JSON-RPC timeout (60 s
 by default) for slow tools. For provider failures, see [`agent.retry`](#provider-retries-agentretry).
 
+`tokenCommand` gives a `url` server a token made when it's needed, such as a single-use one. Only the recipe can set it.
+
+```json
+"mail": {
+  "url": "wss://mail.example/mcpl",
+  "tokenCommand": ["/usr/local/bin/mint-token", "agent"],
+  "tokenTransport": "header",
+  "env": { "SIGNING_KEY_FILE": "/etc/agent/mail.key" }
+}
+```
+
+- **When it runs.** For every connection to a ws(s) server; for an http(s) server at first use and again after a 401. While it fails and no `token` is set, an http(s) request that the server refuses with a 401 runs it up to three times, so one that hangs can hold a request up for as long as 45 s.
+- **How it runs.** Without a shell, in the host's working directory, with no input and the environment a stdio server would get (below). Give it secrets through `env`: other users of the machine can read arguments.
+- **What it prints.** The token, as one line of printable ASCII, within 15 s. Once it exits or runs out of time, whatever it started is ended too, except a process that made a process group of its own. A command still running when the host stops is ended with it, but not when a signal ends the host at once, as one can during its start.
+- **When it fails.** The log says why, without its output, and the connection goes on with `token`, or with no credential. On a ws(s) server, `credentialRequired: true` fails the connection instead, and `reconnect: true` tries again.
+
+Servers connect one after another at start, so a slow command delays the start.
+
 Stdio servers do **not** inherit the host environment. A child gets agent-framework's allowlist (`CHILD_ENV_ALLOWLIST`: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `LANG`, `LC_*`, `TZ`, temp and XDG dirs, `DISPLAY`/`WAYLAND_DISPLAY`, TLS CA bundles, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` in either case, and the Windows system variables), then the entry's `env`, then the host's `AGENT_TIMEZONE`. agent-framework then adds its derived `DISCORD_SUPPRESSED_REACTIONS_BASELINE` when the child spawns, unless the entry's `env` sets one with tokens, or, for an `inheritEnv` entry, the host's own environment does. A server that needs a value from `.env` must declare it, e.g. `"DISCORD_GUILD_ID": "${DISCORD_GUILD_ID}"`; a variable left only in `.env` is unset for the server.
 
-Operator-owned recipe/file entries can set `inheritEnv: true` to pass the full host environment, including credentials. Prefer explicit `env` entries for needed variables. Explicit recipe `false` overrides file `true`; omission preserves the file's policy. Agent-owned `mcpl-servers.agent.json` overlays strip `inheritEnv`, including when replacing an operator-defined server, as they strip `allowHostCommands`, `enabledCapabilities` and `toolLifecycle`, and the startup warnings name each one an overlay entry sets. Put `inheritEnv` or `toolLifecycle` in the recipe, or in `mcpl-servers.json` for a server the recipe names, instead, and `allowHostCommands` or `enabledCapabilities` in a server the recipe defines itself, with its own command or url and an id `mcpl-servers.json` doesn't define, since neither `mcpl-servers.json` nor a recipe's override of a server from it passes those two on.
+Operator-owned recipe/file entries can set `inheritEnv: true` to pass the full host environment, including credentials. Prefer explicit `env` entries for needed variables. Explicit recipe `false` overrides file `true`; omission preserves the file's policy. Agent-owned `mcpl-servers.agent.json` overlays strip `inheritEnv`, including when replacing an operator-defined server, as they strip `allowHostCommands`, `enabledCapabilities`, `toolLifecycle` and `tokenCommand`, and the startup warnings name each one an overlay entry sets. Put `tokenCommand` in the recipe, `inheritEnv` or `toolLifecycle` in the recipe, or in `mcpl-servers.json` for a server the recipe names, instead, and `allowHostCommands` or `enabledCapabilities` in a server the recipe defines itself, with its own command or url and an id `mcpl-servers.json` doesn't define, since neither `mcpl-servers.json` nor a recipe's override of a server from it passes those two on.
 
 Check legacy configuration variables before enabling full inheritance. For Discord MCPL, an inherited `DISCORD_SUPPRESS_REACTION_EMOJIS=""` seeds an explicit empty suppression list when its configured filters file does not yet exist; that durable file then overrides the protective baseline. Remove an unintended stale variable before the first startup, or configure the intended suppression in the filters file. Likewise, a `DISCORD_SUPPRESSED_REACTIONS_BASELINE` with tokens in the host's environment becomes an inheriting child's whole baseline, in place of agent-framework's protective default. The framework logs when it does.
 
@@ -476,6 +494,36 @@ patterns elsewhere in a recipe match that model-facing form, so
 `mcpl--blender--*`, not `blender--*`. Host module tools are
 `<module>--<tool>` (`fleet--send`). `enabledTools` and `disabledTools` are
 the exception: they take bare names, as the server exports them.
+
+### Refusing an agent tools (`agent.denyTools`)
+
+`agent.denyTools` lists tools that the agent is refused when it calls them. The
+same goes for its forks, its subagents and the agents that `conversations`
+starts. The tools stay listed. An entry is a tool's whole model-facing name,
+letter case included, never a pattern. The start warns of an entry that matches
+no tool the host lists. A server's dynamic (toolset) tool gets that warning too,
+and is refused all the same.
+
+The list refuses calls by name. It doesn't cover:
+
+- **Other hosts.** A fleet child follows its own recipe: give each child recipe
+  the same `denyTools`, or deny `fleet--launch`, `fleet--send` and
+  `fleet--command` too (`fleet--command` can run `/puppet` in a child).
+- **New names.** With `modules.mcplAdmin` on, `mcpl-admin--mcpl_deploy` can run
+  a server again under another prefix, so deny it too.
+- **Extensions.** A call that a module makes itself isn't checked, and an agent
+  that an extension creates with `createEphemeralAgent` has only the list the
+  extension gives it. An entry that an extension adds to an agent it derives
+  passes to that agent's subagents only if the tool is in the tool list when
+  they start. A server's dynamic (toolset) tools, and the tools of a server that
+  connects later, aren't.
+- **Other ways to the same thing.** `fetch--fetch` with `local: true` reads
+  workspace files even where `workspace--read` is denied, and
+  `channel-mode--set_channel_mode` adds and removes its own wake rule even where
+  `wake_add_rule` and `wake_remove_rule` are.
+
+For an MCPL server's tool, `disabledTools` on the server's entry is stronger: it
+takes the tool away from every agent.
 
 ### Tool lifecycle and tool classes (MCPL RFC-007 / RFC-008)
 
@@ -1071,7 +1119,10 @@ analogue) in a workspace mount and injects it into every agent's context on
 every turn — the resident agent and all ephemeral subagents. Edits take effect
 on the next turn; nothing is persisted to history. Defaults: path
 `instructions/AGENTS.md`, `position: "system"`, 32 KiB cap (content past it is
-cut, with a marker); a missing or unreadable file is fail-open: no injection,
+cut, with a notice naming the file before the text and a marker after it, and
+one log line and one `instructions-truncated` ops alert in a session until the
+file fits again, which `instructions-truncated-clear` stands down); a missing or
+unreadable file is fail-open: no injection,
 and one log line and one `instructions-unavailable` ops alert for each reason
 in a session until the file loads again, which `instructions-unavailable-clear`
 stands down. A path naming a nonexistent mount fails at recipe load — including
