@@ -43,6 +43,10 @@ export function inventory(layout: Layout, items?: string): Entry[] {
       const info = { slot, path, mode, uid, gid };
       if (!dir) {
         requireSafe(!/(^|\/)\.git$|(^|\/)objects\/info\/alternates$|(^|\/)commondir$/.test(path), 'external Git state');
+        if (slot === 0 && /^sessions\/[^/]+\/LOCK$/.test(path)) {
+          const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+          try { linuxLock(fd); } finally { closeSync(fd); }
+        }
         entries.push({ ...info, type: 'file', size, mtime, hash: stream(file) });
         return;
       }
@@ -80,12 +84,6 @@ export function sessions(data: string) {
       typeof meta.createdAt === 'string' && typeof meta.lastAccessedAt === 'string', 'invalid session');
     requireSafe(lstatSync(join(dir, id), { throwIfNoEntry: false })?.isDirectory() &&
       lstatSync(join(dir, id, 'MANIFEST'), { throwIfNoEntry: false })?.isFile(), 'missing store');
-    const lock = join(dir, id, 'LOCK');
-    if (present(lock)) {
-      requireSafe(lstatSync(lock).isFile(), 'invalid store lock');
-      const fd = openSync(lock, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { linuxLock(fd); } finally { closeSync(fd); }
-    }
   }
   for (const name of names(dir)) {
     if (ids.includes(name)) continue;

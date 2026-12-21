@@ -34,7 +34,7 @@ function safetyReason(message: string) {
     case 'missing layout': return 'missing-layout';
     case 'launch recipe changed': case 'saved recipe changed': return 'recipe';
     case 'runtime artifact': case 'reserved entry': case 'reserved socket': return 'runtime';
-    case 'unsafe directory': case 'unsafe layout': return 'permissions';
+    case 'directory not writable': case 'unsafe directory': case 'unsafe layout': return 'permissions';
     case 'unsupported filesystem': case 'bind mount': case 'nested mount': return 'filesystem';
     case 'unsafe scope': case 'overlapping roots': case 'changed root': return 'scope';
     case 'unsupported entry': case 'extended attributes': case 'symbolic link':

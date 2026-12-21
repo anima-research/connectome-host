@@ -81,7 +81,7 @@ failure or uncertain publication. Never reuse a name after uncertainty.
 The JSON reason distinguishes a busy owner, a pending restore, stale
 layout, runtime artifacts, vault permissions and destination conflicts.
 Read the remedy on stderr. Without an explicit data directory the package
-may delegate `backup` to a local install; older releases may not know this
+may delegate `backup` or `restore` to a local install; older releases may not know either
 command. In contrast, the package's `stop-if-idle` never looks for an install
 and always needs `--data-dir`.
 
@@ -140,3 +140,24 @@ After a confirmed stop, restart safe unchanged originals even if backup
 failed. Otherwise stay down and alert. Restore supervisor policy when safe.
 Monitor the job itself: interruption can strand the service. This backs up
 restart state, not process memory or a guarantee every input became a turn.
+
+## Preview a restore
+
+Keep all writers and the supervisor stopped. Run
+`connectome restore --from /vault/r-17` (standalone: add `--data-dir D`).
+Exit 0 with `checked` means verification succeeded, **nothing restored**.
+Like `backup`, `restore` exits 2 for usage and 1 for other non-success
+outcomes, including a busy lock.
+Review the generation digest, active session, destination roots and all
+additions, replacements and deletions. Treat the output as private. Even
+later sessions and untracked files can disappear in a restore.
+
+Only the original installation and unchanged root bindings are eligible.
+The recorded host and dependency versions and recipe hashes must match;
+upgrading or changing the launch recipe can rule out older generations.
+A damaged current session index doesn't prevent preview. The incoming
+index and every incoming store must pass. Verification needs writable
+scratch beside the generation; no target contents are changed. A changed
+tree must be writable, even for an agent's read-only mount. This includes
+every directory in that tree, not just parents of changed files. Capacity
+checks are estimates, not reservations.

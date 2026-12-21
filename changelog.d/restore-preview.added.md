@@ -1,0 +1,1 @@
+- Added `connectome restore --from GENERATION` to verify backups and preview additions, replacements and deletions offline.
