@@ -23,10 +23,11 @@
  * leaves such thinking out as before.
  */
 
+import { modelFacts } from './model-facts.js';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { ContentBlock, Membrane, NormalizedMessage, NormalizedResponse } from '@animalabs/membrane';
 import {
-  accountBinding, accountBindingKey, isBindingRefusal, modelAcceptsAdaptiveThinking, modelThinking, recordAccountBinding,
+  accountBinding, accountBindingKey, isBindingRefusal, modelAcceptsAdaptiveThinking, modelThinking, recordAccountBinding, sendsDropControl,
   type AccountBinding,
 } from './logging-adapter.js';
 
@@ -72,7 +73,14 @@ export async function probeThinkingBinding(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const options = { signal: controller.signal };
   const adaptive = modelAcceptsAdaptiveThinking(model);
-  const thinking = adaptive ? { enabled: true, type: 'adaptive' as const } : { enabled: true, budgetTokens: 1024 };
+  const read = modelFacts(model);
+  const noType = !adaptive && read?.thinking?.enabled === false;
+  if (noType && !modelThinking(model).thinksWithoutConfig) {
+    clearTimeout(timer);
+    return { model, detail: `not probed: Anthropic's Models API lists neither an adaptive nor an enabled thinking type for it (read ${read!.readAt}), so there is no thinking to bind` };
+  }
+  // A model that thinks with no config is probed with none, where the API lists no type to ask for.
+  const thinking = noType ? undefined : adaptive ? { enabled: true, type: 'adaptive' as const } : { enabled: true, budgetTokens: 1024 };
   // Membrane sends an explicit budget of at most maxTokens - 1024.
   const replyTokens = adaptive ? 256 : 2048;
   try {
@@ -84,7 +92,7 @@ export async function probeThinkingBinding(
         minted = await membrane.complete({
           system: HEAD_MINTED,
           messages: [{ participant: 'user', content: [{ type: 'text', text: QUESTION }] }],
-          config: { model, maxTokens: 4096, thinking },
+          config: { model, maxTokens: 4096, ...(thinking ? { thinking } : {}) },
         }, options);
       } catch (error) {
         return { model, detail: `the first request failed: ${describe(error)}` };
@@ -102,7 +110,7 @@ export async function probeThinkingBinding(
     const replay = (system: string, reply: ContentBlock[]) => membrane.complete({
       system,
       messages: conversation(reply),
-      config: { model, maxTokens: replyTokens, thinking },
+      config: { model, maxTokens: replyTokens, ...(thinking ? { thinking } : {}) },
     }, options);
     const [sameWith, sameWithout, changedWith, changedWithout] = await Promise.allSettled([
       replay(HEAD_MINTED, withBlock),
@@ -176,7 +184,7 @@ export async function probeAccountBinding(membrane: Completer, options: AccountB
   const saved = readSaved(options.stateFile);
   const entry = (model: string) => `${options.route ?? options.provider ?? ''}|${accountBindingKey(model)}`;
   let changed = false;
-  const fallsBack = (model: string) => options.provider === 'anthropic' && modelThinking(model).dropBlock;
+  const fallsBack = (model: string) => options.provider === 'anthropic' && sendsDropControl(model);
   for (const result of results) {
     const last = result.binding ? undefined : saved[entry(result.model)];
     const binding = result.binding ?? last?.binding;

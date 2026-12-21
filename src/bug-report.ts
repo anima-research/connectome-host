@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { applyAgentOverlay, loadMcplServers, mergeRecipeServers } from './mcpl-config.js';
 import { CALL_LOG_READ_BUDGET, readLinesFromEnd } from './call-log-tail.js';
-import { SESSION_MARKER } from './session-marker.js';
+import { SESSION_MARKER, ROLLOVER_NOTICE, reopenedLive } from './session-marker.js';
 
 export const BUG_REPORT_REPO = 'anima-research/connectome-host';
 /** The issue form the link fills (.github/ISSUE_TEMPLATE/bug_report.yml). */
@@ -86,12 +86,12 @@ const MODEL_FAMILY: Record<string, (first: string) => boolean> = {
 const BUILT_IN_MODULES = [
   'subagents', 'lessons', 'retrieval', 'wake', 'workspace', 'instructions', 'activity', 'notices',
   'mcplAdmin', 'history', 'identity', 'fleet', 'webui', 'ttsRelay', 'subscriptionGc', 'channelMode',
-  'selfRestart',
+  'selfRestart', 'setup', 'fetch', 'selfUpdate',
 ];
 const LIVE_MODULE_NAMES = new Set([
-  'activity', 'api', 'channel-mode', 'discord', 'fleet', 'health', 'history', 'identity', 'instructions',
-  'lessons', 'lifecycle', 'mcpl-admin', 'notices', 'observers', 'openai-codex', 'retrieval', 'settings', 'subagent',
-  'subscription-gc', 'time', 'tts-relay', 'tui', 'webui', 'workspace',
+  'about', 'activity', 'api', 'channel-mode', 'discord', 'fetch', 'fleet', 'health', 'history', 'identity', 'instructions',
+  'lessons', 'lifecycle', 'mcpl-admin', 'notices', 'observers', 'openai-codex', 'retrieval', 'settings', 'setup',
+  'subagent', 'subscription-gc', 'time', 'tts-relay', 'tui', 'webui', 'workspace',
 ]);
 
 const FORMATTERS = new Set(['native', 'anthropic-xml']);
@@ -132,17 +132,17 @@ export const HOST_LOG_TAGS = new Set([
   'credential', 'credential-monitor', 'deprecated', 'diagnostics', 'discord', 'discord-awareness', 'echo',
   'estimator-calibration', 'fit', 'fleet', 'framework', 'gate', 'gate-telemetry', 'heartbeat', 'host', 'host-command',
   'host-mode', 'host-notice', 'identity', 'image', 'inference-dropped', 'inference-failed',
-  'inference-hard-down', 'inference-refusal', 'inference-rewind', 'inference-stale', 'interrupt',
+  'inference-hard-down', 'inference-refusal', 'inference-rewind', 'inference-stale', 'inference-timeout', 'interrupt',
   'kv-continuity-relaxation', 'kv-diag', 'kv-escalation', 'kv-overlap', 'kv-timing', 'kv-unified',
   'lessons', 'liveness-watchdog', 'llm-calls', 'mcp', 'mcpl', 'membrane', 'membrane-oversize', 'membrane:bedrock',
   'membrane:content', 'membrane:cost', 'membrane:gemini', 'membrane:normalize-tool-pairs',
   'membrane:openrouter', 'membrane:usage', 'merge-quarantine', 'merge-topology', 'message-store',
-  'mint-preimage', 'notices', 'nudge', 'openai-codex', 'operator', 'operator-log', 'ops-alert',
+  'mint-preimage', 'model-facts', 'notices', 'notices:home', 'nudge', 'openai-codex', 'operator', 'operator-log', 'ops-alert', 'own-settings',
   'picker-config-drift', 'picker-dead-ids', 'picker-unrealizable', 'pins', 'prose', 'provider-admission',
   'provider-cooldown', 'puppet', 'push-event-rejected', 'reasoning', 'reasoning-effort', 'refusal-retry',
   'refusal-rewind', 'rfc005', 'routespeech', 'routing', 'section', 'self-restart', 'self-wake', 'settings', 'shutdown',
   'sleep', 'spill', 'store-topology', 'subagent', 'subscription-gc', 'thinking', 'thinking-binding', 'tool', 'tool-boundary',
-  'tool-result-guard', 'tool_result', 'tools', 'tts-relay', 'unstick', 'update', 'voice', 'webui', 'webui-observers',
+  'tool-result-guard', 'tool_result', 'tools', 'tts-relay', 'turn', 'unstick', 'update', 'voice', 'webui', 'webui-observers',
   'windowed-passthrough', 'workspace',
 ]);
 
@@ -151,11 +151,14 @@ const OUR_PACKAGES = ['agent-framework', 'membrane', 'context-manager', 'mcpl-co
 
 export type RuntimeMode = 'tui' | 'headless' | 'readline' | 'batch';
 
-export interface BugReportFacts {
-  now: Date;
-  mode: RuntimeMode;
+export interface HostVersions {
   host: { version: string | null; commit: { sha: string; modified: boolean | null } | null };
   packages: Array<{ name: string; version: string | null }>;
+}
+
+export interface BugReportFacts extends HostVersions {
+  now: Date;
+  mode: RuntimeMode;
   runtime: { os: string; release: string | null; arch: string; bun: string | null; node: string | null };
   setup: {
     provider: string | null;
@@ -213,7 +216,7 @@ export interface HostErrorShape {
 }
 
 export interface HostErrorSummary {
-  log: 'tui-error.log' | 'headless.log' | 'readline-error.log';
+  log: 'tui-error.log' | 'headless.log' | 'headless.log.1 + headless.log' | 'readline-error.log';
   readable: boolean;
   truncated: boolean;
   tags: Array<[string, number]>;
@@ -534,6 +537,12 @@ export function ourFrame(path: string, line: string, scope: FrameScope): string 
   return `${located}:${line}`;
 }
 
+/** A headless.log session that opened at a live rollover: its first lines
+ *  after the marker carry the notice headless.ts writes there. */
+export function rolledOverLive(session: string): boolean {
+  return session.split('\n', 3).some((line) => ROLLOVER_NOTICE.test(line.trim()));
+}
+
 export function currentSession(text: string): string {
   const lines = text.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -628,11 +637,8 @@ export function formatBugReport(text: string, facts: BugReportFacts, detail: Det
   lines.push('This part was assembled by /bug. "What happened" is the reporter\'s own words.');
   lines.push('');
   lines.push('Environment');
-  const commit = facts.host.commit
-    ? ` (commit ${facts.host.commit.sha.slice(0, 12)}, modified: ${facts.host.commit.modified === null ? 'unknown' : facts.host.commit.modified ? 'yes' : 'no'})`
-    : '';
-  lines.push(`  connectome-host ${facts.host.version ?? 'unknown'}${commit} · mode: ${facts.mode}`);
-  lines.push(`  ${facts.packages.map((p) => `${p.name.replace('@animalabs/', '')} ${p.version ?? 'unknown'}`).join(' · ')}`);
+  lines.push(`  ${hostVersionLine(facts.host)} · mode: ${facts.mode}`);
+  lines.push(`  ${packageVersionsLine(facts.packages)}`);
   const rt = facts.runtime;
   lines.push(`  ${rt.bun ? `bun ${rt.bun}` : 'no bun'}${rt.node ? ` (node ${rt.node})` : ''} · ${rt.os}${rt.release ? ` ${rt.release}` : ''} ${rt.arch}`);
   lines.push('');
@@ -782,6 +788,26 @@ function dependencyVersion(name: string, from: string): string | null {
   return root ? version(readJson(join(root, 'package.json'))?.version) : null;
 }
 
+const STACK_PACKAGES = ['@animalabs/agent-framework', '@animalabs/membrane', '@animalabs/context-manager', '@animalabs/chronicle'];
+
+export function readHostVersions(root: string = ROOT): HostVersions {
+  return {
+    host: { version: version(readJson(join(root, 'package.json'))?.version), commit: hostCommit(root) },
+    packages: STACK_PACKAGES.map((name) => ({ name, version: dependencyVersion(name, root) })),
+  };
+}
+
+export function hostVersionLine(host: HostVersions['host']): string {
+  const commit = host.commit
+    ? ` (commit ${host.commit.sha.slice(0, 12)}, modified: ${host.commit.modified === null ? 'unknown' : host.commit.modified ? 'yes' : 'no'})`
+    : '';
+  return `connectome-host ${host.version ?? 'unknown'}${commit}`;
+}
+
+export function packageVersionsLine(packages: HostVersions['packages']): string {
+  return packages.map((p) => `${p.name.replace('@animalabs/', '')} ${p.version ?? 'unknown'}`).join(' · ');
+}
+
 function hostCommit(root: string): BugReportFacts['host']['commit'] {
   if (!existsSync(join(root, '.git'))) return null;
   const head = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 1000 });
@@ -827,9 +853,7 @@ export interface GatherOptions {
 export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
   const now = opts.now ?? new Date();
   const root = opts.root ?? ROOT;
-  const pkg = readJson(join(root, 'package.json'));
-  const packages = ['@animalabs/agent-framework', '@animalabs/membrane', '@animalabs/context-manager', '@animalabs/chronicle']
-    .map((name) => ({ name, version: dependencyVersion(name, root) }));
+  const versions = readHostVersions(root);
   const setup = setupFacts(opts.recipe, opts.live);
   const callLog = opts.callLog === undefined ? callLogPath : opts.callLog;
   let providerCalls: ProviderCallSummary | null = null;
@@ -855,11 +879,39 @@ export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
   let hostErrors: HostErrorSummary | null = null;
   if (errorLogName) {
     const read = tailLines(join(opts.dataDir, errorLogName), LOG_WINDOW);
-    const parsed = parseErrorLog(currentSession((read?.lines ?? []).join('\n')), frameScope(root));
+    let session = currentSession((read?.lines ?? []).join('\n'));
+    let log: HostErrorSummary['log'] = errorLogName;
+    let truncated = read ? read.truncated : false;
+    // A headless.log rolled over live opens its session with a notice: the
+    // run's earlier lines (its boot lines among them) are in headless.log.1,
+    // back to that file's own marker, so they are read too, within the same
+    // window, or the report would say little of a run that just rolled over.
+    if (errorLogName === 'headless.log' && read && rolledOverLive(session)) {
+      const earlier = tailLines(join(opts.dataDir, 'headless.log.1'), Math.max(0, LOG_WINDOW - Buffer.byteLength(session)));
+      if (earlier?.readable) {
+        session = `${currentSession(earlier.lines.join('\n'))}\n${session}`;
+        log = 'headless.log.1 + headless.log';
+        // Cut short where the run's part of headless.log.1 outran the window:
+        // its tail then holds no marker, and the report says so, as it does
+        // for headless.log alone.
+        if (earlier.truncated && !earlier.lines.some((line) => SESSION_MARKER.test(line))) truncated = true;
+      } else {
+        // The notice says the run's earlier lines are in headless.log.1, and
+        // that file can't be read (gone, or unreadable): the report holds the
+        // part after the rollover alone, and says it is cut (R4-5).
+        truncated = true;
+      }
+    } else if (errorLogName === 'headless.log' && read && reopenedLive(session)) {
+      // The session opened after a reopen with no rollover: the run's earlier
+      // lines were in a file something else moved, or went to stderr. This
+      // file holds the part after the reopen alone, and the report says so (R5-4).
+      truncated = true;
+    }
+    const parsed = parseErrorLog(session, frameScope(root));
     hostErrors = {
-      log: errorLogName,
+      log,
       readable: read ? read.readable : true,
-      truncated: read ? read.truncated : false,
+      truncated,
       tags: [...parsed.tags.entries()].sort((a, b) => b[1] - a[1]),
       otherTags: parsed.otherTags,
       errors: parsed.errors,
@@ -868,8 +920,7 @@ export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
   return {
     now,
     mode: opts.mode,
-    host: { version: version(pkg?.version), commit: hostCommit(root) },
-    packages,
+    ...versions,
     runtime: {
       os: platform(),
       release: version(release()),

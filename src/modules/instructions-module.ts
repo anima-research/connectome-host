@@ -64,6 +64,8 @@ export class InstructionsModule implements Module {
 
   private warned = new Set<string>();
   private alerted = false;
+  private truncationWarned = false;
+  private truncationAlerted = false;
   private pending: PendingRead | null = null;
   private generation = 0;
 
@@ -88,6 +90,7 @@ export class InstructionsModule implements Module {
     this.pending = null;
     this.workspace = null;
     this.warned.clear();
+    this.truncationWarned = false;
     this.ctx = null;
   }
 
@@ -139,6 +142,7 @@ export class InstructionsModule implements Module {
     const { bytes, size, truncated: over } = outcome.read;
 
     let content: string;
+    let notice = '';
     if (over) {
       // Back the cut up to a UTF-8 sequence boundary so a multibyte
       // character split at the cap never decodes to U+FFFD right before
@@ -162,11 +166,20 @@ export class InstructionsModule implements Module {
           : 1;
         if (expected > trailing + 1) cut = lead;
       }
+      notice =
+        `[truncated: only the first ${cut} of the ${size} bytes of "${this.path}" follow; ` +
+        'the rest is not in your context]\n\n';
       content =
         bytes.subarray(0, cut).toString('utf-8') +
         `\n\n[truncated: first ${cut} of ${size} bytes]`;
+      this.truncated(cut, size);
     } else {
       content = bytes.toString('utf-8');
+      this.truncationWarned = false;
+      if (this.truncationAlerted) {
+        this.truncationAlerted = false;
+        this.notifyOps('instructions-truncated-clear', `"${this.path}" fits in maxBytes again; agents have all of it`);
+      }
     }
 
     this.warned.clear();
@@ -177,7 +190,7 @@ export class InstructionsModule implements Module {
     const injection: ModuleContextInjection = {
       namespace: 'instructions',
       position: this.position,
-      content: [{ type: 'text', text: `${this.header}\n\n${content}` }],
+      content: [{ type: 'text', text: `${this.header}\n\n${notice}${content}` }],
     };
     if (this.position !== 'system') injection.placedEachCompile = true;
     return [injection];
@@ -247,6 +260,17 @@ export class InstructionsModule implements Module {
     console.error(`InstructionsModule: no instructions injected: ${reason}`);
     this.alerted = true;
     this.notifyOps('instructions-unavailable', `no instructions injected: ${reason}`);
+  }
+
+  private truncated(kept: number, size: number): void {
+    if (this.truncationWarned) return;
+    this.truncationWarned = true;
+    const reason =
+      `"${this.path}" is ${size} bytes, over maxBytes (${this.maxBytes}): agents get only its first ${kept} bytes; ` +
+      'shorten the file or raise modules.instructions.maxBytes';
+    console.error(`InstructionsModule: instructions truncated: ${reason}`);
+    this.truncationAlerted = true;
+    this.notifyOps('instructions-truncated', `instructions truncated: ${reason}`);
   }
 
   /** Called on the context object: the real ModuleContext's notifyOps reads

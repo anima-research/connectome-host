@@ -199,9 +199,10 @@ SESSION_SERVER_TOKEN=<same token the shell daemon was started with>
 HEARTBEAT_CONFIG_FILE=<abs>/data/heartbeat-config.json
 ```
 
-The host reads `.env`, but a stdio MCPL server sees only what its entry maps
-in `env`, e.g. `"DISCORD_GUILD_ID": "${DISCORD_GUILD_ID}"`, plus a small
-system allowlist, the host's `AGENT_TIMEZONE`, and agent-framework's default
+The host reads `.env`, but a stdio MCPL server, or a `url` server's
+`tokenCommand`, sees only what its entry maps in `env`, e.g.
+`"DISCORD_GUILD_ID": "${DISCORD_GUILD_ID}"`, plus a small system allowlist and
+the host's `AGENT_TIMEZONE`. A stdio server also gets agent-framework's default
 `DISCORD_SUPPRESSED_REACTIONS_BASELINE` unless the entry sets one with tokens
 (with `inheritEnv: true`, one in the host's own environment counts too). For
 a server defined in `mcpl-servers.json`, that is the file's `env`: a recipe
@@ -210,8 +211,8 @@ the server, unless its entry (in the recipe or `mcpl-servers.json`) sets
 `inheritEnv: true`, which passes the host's whole environment, `.env` and
 every secret in it included, so prefer mapping the variables a server needs.
 An agent's own overlay can't set `inheritEnv`, `allowHostCommands`,
-`enabledCapabilities` or `toolLifecycle`: the boot leaves them out and
-the startup warnings say so, with where the operator sets each. Only a
+`enabledCapabilities`, `toolLifecycle` or `tokenCommand`: the boot leaves
+them out and the startup warnings say so, with where the operator sets each. Only a
 server the recipe defines itself, under an id `mcpl-servers.json` doesn't
 define, carries `allowHostCommands` or `enabledCapabilities`.
 
@@ -232,7 +233,9 @@ systemd user unit in your home directory.
 - macOS: launchd agent (e.g. `cc.<agent>.agent`) — stop with `launchctl bootout`,
   restart with `launchctl kickstart -k gui/$(id -u)/<label>`.
 - Linux: systemd-user (e.g. `<agent>-agent.service`) —
-  `systemctl --user restart <unit>`; needs lingering enabled.
+  `systemctl --user restart <unit>`; needs lingering enabled. Set `KillMode=mixed`
+  in the unit, so a stop's SIGTERM reaches the host alone and it closes its MCP
+  servers itself (`webui-deployment.md` has the reasoning).
 
 ---
 
@@ -250,11 +253,18 @@ systemd user unit in your home directory.
 1. **Recipe MCP paths are absolute.** Each `mcpServers.*.args[0]` points at a
    `dist/src/index.js` by absolute path — they must match the new env's checkout
    location, or templatize them.
-2. **`gate.json` is per-session and append-only.** The recipe's `modules.wake`
-   seeds a fresh session's `data/sessions/<id>/config/gate.json` verbatim, but on a
-   *resumed* session the gate only *appends* recipe policies it doesn't already
-   have (by name) — it does NOT reorder. Since the gate is first-match-wins, to
-   change wake ordering you must edit the **live** `gate.json`, not just the recipe.
+2. **`gate.json` is per-session.** The recipe's `modules.wake` seeds a fresh
+   session's `data/sessions/<id>/config/gate.json` verbatim. On a *resumed*
+   session, agent-framework merges the recipe in. It compares the recipe with
+   the one that it last applied. It keeps that last recipe in
+   `gate.recipe.json`, beside the file. A recipe policy that you haven't changed
+   follows the recipe. A policy edited at run time keeps its definition. Once
+   you move a recipe policy at run time, the file keeps the order that you gave
+   it. To change those, edit the **live** `gate.json`, since the recipe alone
+   doesn't reach them. When you move a session, carry its `gate.recipe.json`
+   over together with its `gate.json`. A start without `gate.recipe.json` can't
+   tell edited or moved policies from the others. It reorders only the policies
+   that match the recipe, and it redefines none.
 3. **Single `membrane` instance** (see §3) — the #1 source of weird runtime errors
    if you skip the symlink wiring and end up with two copies.
 4. **Prod vs dev divergence.** Production boxes may run `@animalabs/*` as

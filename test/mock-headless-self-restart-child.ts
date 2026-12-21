@@ -3,10 +3,10 @@ import type { AppContext } from '../src/index.ts';
 import { selfRestart } from '../src/self-restart.ts';
 import { CredentialMonitor } from '../src/credential-state.ts';
 import { hostUpdate } from '../src/update/update.ts';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const MODES = ['self-restart', 'sigterm-first', 'exit-when-idle', 'held', 'cancel-in-wait', 'arm-after-idle', 'late-arm-gap', 'unseen-turn',
+const MODES = ['self-restart', 'sigterm-first', 'exit-when-idle', 'held', 'cancel-in-wait', 'arm-after-idle', 'arm-step-back', 'late-arm-gap', 'unseen-turn',
   'quiet-exit', 'quiet-idle', 'text-exit'];
 const HOLDS = ['turn', 'gated', 'parked', 'script', 'late-script', 'script-until-released', 'queue', 'subagent-active', 'subagent-queued', 'subagent-streaming', 'wake-gap',
   'command', 'credential'];
@@ -25,11 +25,15 @@ const hold = mode === 'cancel-in-wait' ? 'turn' : quiet && (process.argv[3] === 
   ? undefined : process.argv[3];
 if ((mode === 'held' || (quiet && hold !== undefined)) && !HOLDS.includes(hold!)) throw new Error('Unknown self-restart fixture hold');
 const dataDir = process.env.DATA_DIR!;
+const holdEntered = (): void => {
+  if (!existsSync(join(dataDir, 'hold-entered'))) writeFileSync(join(dataDir, 'hold-entered'), String(Date.now()));
+};
 const operatorWorkSettles = async (): Promise<void> => {
   if (!untilReleased) {
     await Bun.sleep(Math.max(0, heldUntil - Date.now()));
     return;
   }
+  holdEntered();
   while (!existsSync(join(dataDir, 'release-hold'))) await Bun.sleep(10);
   quietAt(Date.now());
 };
@@ -78,7 +82,11 @@ const holding = (kind: string): boolean => {
   if (hold === 'script-until-released') return kind === 'script' && heldFrom > 0 && !existsSync(join(dataDir, 'release-script'));
   if (untilReleased) {
     if (hold !== kind || heldFrom === 0) return false;
-    if (!existsSync(join(dataDir, 'release-hold'))) return true;
+    if (!existsSync(join(dataDir, 'release-hold'))) {
+      holdEntered();
+      writeFileSync(join(dataDir, 'hold-looked'), String(Date.now() - Number(readFileSync(join(dataDir, 'hold-entered'), 'utf8'))));
+      return true;
+    }
     // The host's first look after the release, so quiet-from is never later than the host's own reading.
     if (quietFrom === Infinity) {
       quietAt(Date.now());
@@ -102,10 +110,14 @@ const whenWritten = (name: string, then: () => void) => {
   }, 10);
 };
 
+let stepAfterArmedPoll = false;
+let stepped = false;
+const stepClockBack = () => { const real = Date.now; Date.now = () => real() - 3_600_000; };
+
 const startTurn = () => {
   agent.state.status = 'inferring';
   if (mode !== 'unseen-turn') trace({ type: 'inference:started', agentName: 'fixture' });
-  if (mode !== 'arm-after-idle' && mode !== 'late-arm-gap' && !quiet) arm();
+  if (mode !== 'arm-after-idle' && mode !== 'arm-step-back' && mode !== 'late-arm-gap' && !quiet) arm();
   if (mode === 'sigterm-first') return;
   setTimeout(() => {
     agent.state.status = 'idle';
@@ -137,6 +149,11 @@ const startTurn = () => {
     }
     if (mode === 'cancel-in-wait') setTimeout(() => selfRestart.cancel(), 800);
     if (mode === 'arm-after-idle') setTimeout(arm, 1500);
+    if (mode === 'arm-step-back') {
+      // Armed after idle, as above; then the wall clock steps back an hour, after the first armed poll
+      // (the getAllAgents stub steps it), so a stalled child can't let the step land before any armed poll ran.
+      setTimeout(() => { arm(); stepAfterArmedPoll = true; }, 1500);
+    }
     if (mode === 'late-arm-gap') setTimeout(() => { heldFrom = Date.now(); heldUntil = heldFrom + 800; arm(); }, 1500);
   }, 300);
 };
@@ -225,7 +242,11 @@ const framework = (agents: Array<{ name: string; state: { status: string } }> = 
   const own: Array<(event: unknown) => void> = [];
   listeners = own;
   return {
-    getAllAgents: () => (holding('subagent-streaming') ? [...agents, scout] : agents),
+    getAllAgents: () => {
+      // arm-step-back: the poll asks this first, so the step lands right after an armed poll has stamped exitSince.
+      if (stepAfterArmedPoll && !stepped) { stepped = true; queueMicrotask(stepClockBack); }
+      return holding('subagent-streaming') ? [...agents, scout] : agents;
+    },
     onTrace: (cb: (event: unknown) => void) => {
       own.push(cb);
       return () => { if (own.includes(cb)) own.splice(own.indexOf(cb), 1); };

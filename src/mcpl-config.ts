@@ -1,8 +1,9 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { serviceNameFault } from './modules/identity-module.js';
 import { resolve, dirname } from 'node:path';
 import { agentOverlayPath } from './update/agent-overlay-path.js';
 import { namesEnvReference, type RecipeToolLifecycle } from './recipe.js';
-import { validateToolLifecycle } from './tool-lifecycle-config.js';
+import { parseToolLifecycle } from './recipe-schema.js';
 import { parseHandWrittenJson } from './hand-written-json.js';
 import { resolveServerBinding, serverConfigProblems } from '@animalabs/agent-framework';
 import { isServerPresentation, SERVER_PRESENTATIONS_TEXT, type ServerPresentation } from './server-presentation.js';
@@ -129,8 +130,7 @@ function checkedPresentation(value: unknown, id: string): ServerPresentation {
 }
 
 function checkedToolLifecycle(value: unknown, id: string): RecipeToolLifecycle {
-  validateToolLifecycle(value, `mcpl-servers.json: mcplServers.${id}.toolLifecycle`);
-  return value as RecipeToolLifecycle;
+  return parseToolLifecycle(value, `mcpl-servers.json: mcplServers.${id}.toolLifecycle`);
 }
 
 /**
@@ -142,7 +142,7 @@ export const RECIPE_OVERRIDABLE_SERVER_FIELDS = [
   'enabledTools', 'disabledTools', 'reconnect', 'reconnectIntervalMs', 'reconnectMaxIntervalMs',
   'inheritEnv',
   // A recipe may adopt WebSocket transport for a file-defined server.
-  'url', 'transport', 'token', 'access',
+  'url', 'transport', 'token', 'access', 'tokenCommand',
   // MCPL RFC-007: observation of the agent's other tool calls is per-recipe
   // policy, like tool toggles — not a property of where the server came from.
   'toolLifecycle',
@@ -293,7 +293,7 @@ export const NAMES_NOTHING = 'it names no command to run and no url to dial';
  * overlay entry without them, and the startup warnings name each one an
  * entry sets, with where the operator grants it.
  */
-export const OPERATOR_ONLY_OVERLAY_FIELDS = ['enabledCapabilities', 'toolLifecycle', 'inheritEnv', 'allowHostCommands'] as const;
+export const OPERATOR_ONLY_OVERLAY_FIELDS = ['enabledCapabilities', 'toolLifecycle', 'inheritEnv', 'allowHostCommands', 'tokenCommand'] as const;
 type OperatorOnlyField = (typeof OPERATOR_ONLY_OVERLAY_FIELDS)[number];
 
 const OPERATOR_FIELD_HOME: Record<OperatorOnlyField, string> = {
@@ -301,6 +301,7 @@ const OPERATOR_FIELD_HOME: Record<OperatorOnlyField, string> = {
   toolLifecycle: 'mcpl-servers.json for a server the recipe names, or the recipe',
   inheritEnv: 'mcpl-servers.json for a server the recipe names, or the recipe',
   allowHostCommands: "a server the recipe defines itself, with its own command or url and an id mcpl-servers.json doesn't define",
+  tokenCommand: 'the recipe',
 };
 
 /** agent-framework drops every advertised capability a disabledCapabilities
@@ -324,6 +325,7 @@ export function readOverlayEntry(raw: unknown, opts: { strict?: boolean } = {}):
     for (const k of ['command', 'url', 'token', 'access', 'toolPrefix']) {
       if (e[k] !== undefined && typeof e[k] !== 'string') problems.push(`its ${k} isn't text`);
     }
+    if (typeof e.access === 'string' && serviceNameFault(e.access) !== undefined) problems.push(`its access ${serviceNameFault(e.access)}`);
     if (e.transport !== undefined && e.transport !== 'stdio' && e.transport !== 'websocket') {
       problems.push('its transport is neither stdio nor websocket');
     }
@@ -619,7 +621,8 @@ function grantsThrough(field: GrantField, value: unknown): boolean {
   const isPolicy = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
   switch (field) {
     case 'allowHostCommands': return value === true;
-    case 'enabledCapabilities': return Array.isArray(value);
+    case 'enabledCapabilities':
+    case 'tokenCommand': return Array.isArray(value);
     case 'toolLifecycle': {
       if (!isPolicy(value)) return false;
       const block = value as Record<string, unknown>;
@@ -644,6 +647,7 @@ const LACKED_GRANT: Record<GrantField, string> = {
   enabledCapabilities: 'enabled capabilities (enabledCapabilities)',
   toolLifecycle: 'tool lifecycle (toolLifecycle)',
   allowHostCommands: 'host commands (allowHostCommands)',
+  tokenCommand: 'token command (tokenCommand)',
 };
 
 const namesHostVariable = (text: unknown): boolean => typeof text === 'string' && namesEnvReference(text);
@@ -655,11 +659,15 @@ const envOf = (entry: AgentOverlayEntry): Record<string, unknown> =>
 
 /** By agent-framework's own rules (resolveServerBinding and
  *  serverConfigProblems): 'dial' for its url, 'spawn' for its command, or
- *  null for an entry it refuses when it connects. */
-export const openedBy = (entry: { transport?: unknown; url?: unknown; command?: unknown }): 'dial' | 'spawn' | null => {
+ *  null for an entry it refuses when it connects. An agent overlay entry is
+ *  read without the operator-only fields, as the boot reads it; the
+ *  operator's own server (`operator: true`) goes to the framework with every
+ *  field, so one the framework refuses for them (MCPL behaviour asked of a
+ *  modern http(s) server) is null here too. */
+export const openedBy = (entry: { transport?: unknown; url?: unknown; command?: unknown }, opts: { operator?: boolean } = {}): 'dial' | 'spawn' | null => {
   try {
     const config: Record<string, unknown> = { id: '', ...entry };
-    for (const k of OPERATOR_ONLY_OVERLAY_FIELDS) delete config[k];
+    if (!opts.operator) for (const k of OPERATOR_ONLY_OVERLAY_FIELDS) delete config[k];
     const passed = config as unknown as Parameters<typeof serverConfigProblems>[0];
     if (serverConfigProblems(passed).length > 0) return null;
     return resolveServerBinding(passed).transport === 'stdio' ? 'spawn' : 'dial';
@@ -725,9 +733,57 @@ export function overlayEntryReplaces(entry: unknown): entry is AgentOverlayEntry
   return read !== undefined && read.disabled !== true;
 }
 
+/** The operator's servers as the host dials them: the recipe's, with
+ *  `mcpl-servers.json`'s behind an entry that names one by id alone. The start
+ *  check and createFramework read this one list, so the two can't drift. */
+export function operatorServers(
+  recipe: { mcpServers?: unknown },
+  configPath: string = DEFAULT_CONFIG_PATH,
+): Array<{ id: string } & Record<string, unknown>> {
+  return mergeRecipeServers(
+    (recipe.mcpServers ?? {}) as Record<string, Record<string, unknown>>,
+    loadMcplServers(configPath) as unknown as Array<{ id: string } & Record<string, unknown>>,
+  );
+}
+
+/** Why the host can't start on its recipe's access grants, or undefined: the
+ *  first server whose access `fault` refuses, named with the way out, unless
+ *  the agent overlay tombstones or replaces it (nothing dials the recipe's
+ *  access then, and the boot's lines cover the overlay's); and an audience
+ *  `fault` refuses, first. Everything it reads is known once the recipe
+ *  resolves, so the start asks before loading extensions or probing. */
+export function accessHomeRefusal(
+  operatorServers: ReadonlyArray<{ id: string } & Record<string, unknown>>,
+  overlayPath: string,
+  fault: (named: string) => string | undefined,
+  audience?: string,
+): string | undefined {
+  const wayOut = "Name one of this host's homes after the @, or none for the default home, or add the home to modules.identity.homes.";
+  const audienceFault = audience ? fault(audience) : undefined;
+  if (audienceFault !== undefined) return `modules.identity.audience "${audience}" ${audienceFault}. ${wayOut}`;
+  const { servers } = readAgentOverlayFile(overlayPath);
+  for (const server of operatorServers) {
+    const access = typeof server.access === 'string' ? server.access : '';
+    if (access === '') continue;
+    // agent-framework uses an access only on a dial: a stdio server never asks for
+    // it, and one it refuses as written gets its own line and no dial.
+    if (openedBy(server as { transport?: unknown; url?: unknown; command?: unknown }, { operator: true }) !== 'dial') continue;
+    const entry = Object.hasOwn(servers, server.id) ? servers[server.id] : undefined;
+    if (overlayEntryTombstones(entry) || overlayEntryReplaces(entry)) continue;
+    const accessFault = fault(access);
+    if (accessFault !== undefined) {
+      return `[mcpl] server "${server.id}": access "${access}" ${accessFault}, so the identity module would refuse its access at every dial ` +
+        'and the server would be dialled without it (with its token, or none; one with credentialRequired would fail). ' + wayOut;
+    }
+  }
+  return undefined;
+}
+
 export function overlayWarnings(
   operatorServers: ReadonlyArray<{ id: string } & Record<string, unknown>>,
   overlayPath: string,
+  /** Why an access can't be this host's (the identity module's accessFault), where it has an identity module: an entry's access naming another home is warned of. */
+  fault?: (named: string) => string | undefined,
 ): string[] {
   const operatorById = new Map(operatorServers.map((server) => [server.id, server]));
   const lines: string[] = [];
@@ -747,6 +803,24 @@ export function overlayWarnings(
         (operatorById.has(id) ? ' and the operator\'s definition loads' : ''),
       );
       continue;
+    }
+    const read = reading.entry as Record<string, unknown> | undefined;
+    const access = read?.disabled === true ? undefined : read?.access;
+    const dialled = read !== undefined && openedBy(read as { transport?: unknown; url?: unknown; command?: unknown }) === 'dial';
+    // The name's own form first; then, for a dialled server, whether its home is one of this host's.
+    const nameFault = typeof access === 'string' ? serviceNameFault(access) : undefined;
+    const accessFault = nameFault === undefined && fault !== undefined && dialled && typeof access === 'string' && access !== '' ? fault(access) : undefined;
+    if (nameFault !== undefined) {
+      lines.push(
+        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${nameFault}, ` +
+        'so it can\'t supply a credential; deploy it again with mcpl_deploy and an access of "<name>" or "<name>@<home>"',
+      );
+    } else if (accessFault !== undefined) {
+      lines.push(
+        `[mcpl] server "${id}": the agent overlay (${overlayPath}) entry's access "${access}" ${accessFault}, ` +
+        'so the identity module refuses its access at every dial and the server is dialled without it (with its token, or none; one with credentialRequired fails); ' +
+        `deploy it again with mcpl_deploy and one of those homes after the @, or correct the entry's access in ${overlayPath} and start again`,
+      );
     }
     for (const note of reading.notes) {
       lines.push(`[mcpl] server "${id}": the agent overlay (${overlayPath}) entry loads, but ${note}`);

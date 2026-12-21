@@ -20,11 +20,24 @@ import { traceError } from '../state/turn-trace.js';
 import { shown } from './shown.js';
 import { unknownToolResult } from './unknown-tool.js';
 import { hostNoteMetadata } from '../speaker.js';
-import { systemPromptFor, thinkingBindingSettings } from '../framework-agent-config.js';
+import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, withHeartbeatNames, type RecipeCacheSettings } from '../framework-agent-config.js';
+import { getDefaultModelLimits } from '../model-limits.js';
 
 export interface SubagentModuleConfig {
   provider?: string;
+  /** The recipe's `agent.denyTools`. */
+  denyTools?: string[];
   formatter?: 'native' | 'anthropic-xml';
+  /**
+   * The recipe's explicit `agent.promptCaching`, when it sets one. Each
+   * subagent's config takes it, or Bedrock's per-model gate, as the resident's
+   * does (`cacheSettingsFor`); left out, agent-framework's default (on) applies.
+   */
+  promptCaching?: boolean;
+  /** The recipe's `agent.cacheTtl`, when it sets one; not forwarded on Bedrock. */
+  cacheTtl?: RecipeCacheSettings['cacheTtl'];
+  /** The recipe's `agent.floatingCacheMarker`, when it sets one; each subagent's config takes it as given. */
+  floatingCacheMarker?: boolean;
   maxDepth?: number;
   currentDepth?: number;
   defaultModel?: string;
@@ -248,6 +261,7 @@ interface LiveSubagentState {
   displayName: string;
   systemPrompt: string;
   contextManager: ContextManager;
+  budget?: ReturnType<typeof launchBudget>;
   currentStream: string;
   streaming: boolean;
   pendingToolCalls: Array<{ name: string; input?: unknown }>;
@@ -280,8 +294,9 @@ export interface SubagentPeekSnapshot {
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   startedAt: number;
   elapsedMs: number;
-  messageCount: number;
-  lastMessageSnippet: string;
+  messageCount?: number;
+  lastMessageSnippet?: string;
+  contextError?: string;
   currentStream: string;
   pendingToolCalls: Array<{ name: string; input?: unknown }>;
   toolCallsCount: number;
@@ -329,6 +344,8 @@ const SUBAGENT_STRATEGY = {
   maxMessageTokens: 10_000,
 } as const;
 const SUBAGENT_STREAM_TOKENS = 500_000;
+/** The messages context-manager's default budget holds: 100k less its 4k reserve. */
+const DEFAULT_MESSAGE_ROOM = 96_000;
 const FRAMEWORK_DEFAULT_MAX_TOKENS = 4096;
 
 const UNNAMED_LAUNCHER = 'agent';
@@ -447,7 +464,15 @@ interface ResumableLaunch {
   maxStreamTokens: number;
   proseRouting?: ProseRouting;
   allowedTools: 'all' | string[];
+  /** What its caller was refused beyond the recipe's `agent.denyTools`. */
+  deniedTools?: string[];
   strategy: SubagentLaunch['strategy'];
+}
+
+/** The budget a subagent's context is compiled at, where its launch set one. Absent: context-manager's default. */
+function launchBudget(launch: Pick<ResumableLaunch, 'strategy' | 'maxTokens'>): { maxTokens: number; reserveForResponse: number } | undefined {
+  const maxTokens = launch.strategy.contextBudgetTokens;
+  return maxTokens === undefined ? undefined : { maxTokens, reserveForResponse: launch.maxTokens };
 }
 
 export interface SubagentLaunch {
@@ -468,12 +493,15 @@ export interface SubagentLaunch {
     recentWindowTokens: number;
     maxMessageTokens: number;
     compressionModel: string;
+    /** Set for a subagent given more than the default (launchContext). Absent: agent-framework's default. */
+    contextBudgetTokens?: number;
   };
   proseRouting?: LaunchProseRouting;
   tools: {
     allowed: 'all' | string[];
     requested?: string[];
     granted?: string[];
+    denied?: string[];
     depthLimited: boolean;
   };
   parent: null | {
@@ -682,7 +710,8 @@ export function describeSubagentLaunch(launch: SubagentLaunch): string {
     ...(p ? { uncompared: 'unreported' as const } : {}),
     line: `- Compression model: ${s.compressionModel}${p ? ` (${them}'s isn't reported)` : ''}.`,
   });
-  settings.push({
+  if (s.contextBudgetTokens !== undefined) tokens('context budget', 'Context budget', s.contextBudgetTokens, p?.contextBudgetTokens);
+  else settings.push({
     name: 'context budget',
     ...(p ? { uncompared: 'at-start' as const } : {}),
     line: "- Context budget: not set by this launch, so the framework's default for a new stream applies, stated when the stream starts" +
@@ -1015,6 +1044,14 @@ export class SubagentModule implements Module {
 
   private reaperTimer: ReturnType<typeof setInterval> | null = null;
   private static readonly REAPER_INTERVAL_MS = 60_000;
+  /** Ended (completed, failed, cancelled) subagents kept in the persisted
+   * module state, the most recently ended first. Running ones are always kept.
+   * Every status change rewrites the whole state, so keeping every subagent
+   * ever spawned, each with its full task text, made the state O(subagents
+   * ever) per write: 1,603 entries and 2.8 MB per write on a long-lived
+   * resident, 16% of its record log. The in-memory table keeps them all; the
+   * agent registry keeps every subagent's record either way. */
+  static readonly PERSISTED_ENDED_LIMIT = 100;
 
   private maxPromptTokens: number;
 
@@ -1205,7 +1242,15 @@ export class SubagentModule implements Module {
   private persistState(): void {
     if (!this.ctx) return;
     const agents: Record<string, PersistedSubagent> = {};
+    const ended = [...this.activeSubagents].filter(([, sa]) => sa.status !== 'running');
+    const dropped = new Set<string>();
+    if (ended.length > SubagentModule.PERSISTED_ENDED_LIMIT) {
+      const endedAt = (sa: ActiveSubagent) => sa.completedAt ?? sa.lastActivityAt ?? sa.startedAt;
+      ended.sort(([, a], [, b]) => endedAt(b) - endedAt(a));
+      for (const [key] of ended.slice(SubagentModule.PERSISTED_ENDED_LIMIT)) dropped.add(key);
+    }
     for (const [key, sa] of this.activeSubagents) {
+      if (dropped.has(key)) continue;
       agents[key] = {
         name: sa.name,
         type: sa.type,
@@ -1817,44 +1862,39 @@ export class SubagentModule implements Module {
     return { summary, findings: [], issues: [], toolCallsCount: 0, ...(run?.agentName !== undefined ? { frameworkAgentName: run.agentName } : {}) };
   }
 
-  /** agent-framework quotes the ephemeral agent's name in its own messages
-   *  ("Ephemeral agent \"spawn-migrate-…\" failed to start inference …"), and
-   *  the name is the agent's choice, so it's taken out before the classifiers
-   *  read the words. */
-  private classifiedText(err: Error, agentName?: string): string {
-    const text = agentName ? err.message.split(agentName).join('') : err.message;
-    return text.toLowerCase();
-  }
+  private classifyRetry(err: Error, agentName?: string): 'rate-limit' | 'transient' | undefined {
+    // agent-framework ended the run because it won't sleep the stated wait.
+    // The name also identifies the error from another copy of the package.
+    if (err.name === 'ProviderWaitNotSleptError') return undefined;
 
-  private isRateLimitError(err: unknown, agentName?: string): boolean {
-    if (!(err instanceof Error)) return false;
-    const msg = this.classifiedText(err, agentName);
-    return /(?<![a-z])rate[\s_-]?(limit|exceeded)/.test(msg)
-      || /\b429\b/.test(msg)
-      || /too many (\w+ )?requests/.test(msg);
-  }
+    const classify = (message: string) => {
+      // Framework errors can quote the ephemeral name the caller chose.
+      const msg = (agentName ? message.split(agentName).join('') : message).toLowerCase();
+      if (/(?<![a-z])rate[\s_-]?(limit|exceeded)/.test(msg) || /\b429\b/.test(msg) || /too many (\w+ )?requests/.test(msg)) {
+        return 'rate-limit';
+      }
+      if (
+        msg.includes('timeout') ||
+        msg.includes('idle') ||
+        msg.includes('econnreset') ||
+        msg.includes('socket hang up') ||
+        msg.includes('network') ||
+        msg.includes('stream aborted') ||
+        msg.includes('overloaded') ||
+        /\b(500|502|503|529)\b/.test(msg)
+      ) return 'transient';
+    };
 
-  /** agent-framework rejects a run whose provider asked for a wait it won't
-   *  sleep with its ProviderWaitNotSleptError, read here by its name, which a
-   *  second copy of the package gives its own class too. */
-  private isUnsleptProviderWait(err: Error): boolean {
-    return err.name === 'ProviderWaitNotSleptError';
-  }
-
-  private isTransientError(err: Error, agentName?: string): boolean {
-    if (this.isUnsleptProviderWait(err)) return false;
-    const msg = this.classifiedText(err, agentName);
-    return (
-      msg.includes('timeout') ||
-      msg.includes('idle') ||
-      msg.includes('econnreset') ||
-      msg.includes('socket hang up') ||
-      msg.includes('network') ||
-      msg.includes('stream aborted') ||
-      msg.includes('overloaded') ||
-      /\b(500|502|503|529)\b/.test(msg) ||
-      this.isRateLimitError(err, agentName)
-    );
+    const outer = classify(err.message);
+    if (outer) return outer;
+    // agent-framework 0.34's settleAgent attaches a bounded cause to its
+    // failureWords message. Read it for retries while relaying the outer text.
+    if (err.name === 'Error' && err.cause instanceof Error && (
+      err.message === 'the turn failed' ||
+      err.message === "the request couldn't be completed" ||
+      /^the model call failed(?: \((?:[a-z_]+(?:, HTTP \d{3})?|HTTP \d{3})\))?$/.test(err.message) ||
+      /^the model call timed out(?: \(HTTP \d{3}\))?$/.test(err.message)
+    )) return classify(err.cause.message);
   }
 
   setConcurrency(n: number): void {
@@ -1993,14 +2033,15 @@ export class SubagentModule implements Module {
   private registerLive(
     displayName: string,
     frameworkAgentName: string,
-    systemPrompt: string,
+    launch: Pick<ResumableLaunch, 'systemPrompt' | 'strategy' | 'maxTokens'>,
     contextManager: ContextManager,
   ): void {
     this.liveSubagents.set(displayName, {
       frameworkAgentName,
       displayName,
-      systemPrompt,
+      systemPrompt: launch.systemPrompt,
       contextManager,
+      budget: launchBudget(launch),
       currentStream: '',
       streaming: false,
       pendingToolCalls: [],
@@ -2076,15 +2117,13 @@ export class SubagentModule implements Module {
 
     const entry = this.runningEntry(displayName);
 
-    let messageCount = 0;
-    let lastMessageSnippet = '';
+    let context: Pick<SubagentPeekSnapshot, 'messageCount' | 'lastMessageSnippet' | 'contextError'>;
     try {
       // A dry compile: unlike a real one, it commits none of the stream's fold
-      // state, queues no compression, and returns a plan over the budget it
-      // compiles at rather than refusing it.
-      const compiled = await live.contextManager.compile(undefined, undefined, { dryRun: true });
+      // state and queues no compression.
+      const compiled = await live.contextManager.compile(live.budget, undefined, { dryRun: true });
       const said = compiledWithoutStoredInjections(compiled);
-      messageCount = said.length;
+      let lastMessageSnippet = '';
       if (said.length > 0) {
         const last = said[said.length - 1];
         const textBlocks = last.content
@@ -2093,7 +2132,10 @@ export class SubagentModule implements Module {
         const fullText = textBlocks.join(' ');
         lastMessageSnippet = fullText.length > 500 ? fullText.slice(-500) : fullText;
       }
-    } catch {
+      context = { messageCount: said.length, lastMessageSnippet };
+    } catch (e) {
+      const detail = (e instanceof Error ? e.message : String(e)).split(/\r?\n/, 1)[0]!;
+      context = { contextError: `Context unavailable: ${detail.length > 200 ? detail.slice(0, 200) + '…' : detail}` };
     }
 
     const elapsedMs = entry ? Date.now() - entry.startedAt : 0;
@@ -2112,8 +2154,7 @@ export class SubagentModule implements Module {
       status: entry?.status ?? 'running',
       startedAt: entry?.startedAt ?? 0,
       elapsedMs,
-      messageCount,
-      lastMessageSnippet,
+      ...context,
       currentStream: live.currentStream,
       pendingToolCalls: live.pendingToolCalls,
       toolCallsCount: entry?.toolCallsCount ?? 0,
@@ -2193,6 +2234,27 @@ export class SubagentModule implements Module {
     return tokens;
   }
 
+  /**
+   * A subagent's context budget where its parent has more than the default room for messages: the parent's room,
+   * as far as the subagent's model's window allows. The launch cap, which is for a first prompt, bounds a fork, whose
+   * first prompt holds its parent's context, and stands in for a spawn's window where that isn't known: the table is for
+   * Anthropic's own API, and another provider can give the same model a smaller one. A fork's recent window grows with
+   * its room, to hold its copy. A spawn's doesn't: what it adds is for messages past the window that no summary covers
+   * yet.
+   */
+  private launchContext(kind: 'fork' | 'spawn', parent: Agent, model: string, systemPrompt: string, maxTokens: number): { contextBudgetTokens?: number; recentWindowTokens?: number } {
+    const parentRoom = parent.getRuntimeSettings().effectiveContextBudgetTokens - Math.max(4_000, parent.maxTokens);
+    const window = getDefaultModelLimits(model)?.maxContextTokens;
+    const cap = kind === 'spawn' && window !== undefined && this.config.provider === 'anthropic' ? Infinity : this.maxPromptTokens;
+    const beside = this.estimatePromptTokens(systemPrompt, [], this.requestTools(parent));
+    const room = Math.min(parentRoom, Math.min(cap, (window ?? Infinity) - maxTokens) - beside);
+    if (room <= DEFAULT_MESSAGE_ROOM) return {};
+    return {
+      contextBudgetTokens: room + maxTokens,
+      ...(kind === 'fork' ? { recentWindowTokens: SUBAGENT_STRATEGY.recentWindowTokens + room - DEFAULT_MESSAGE_ROOM } : {}),
+    };
+  }
+
   private resolveLaunch(
     kind: 'fork' | 'spawn',
     input: ForkInput | SpawnInput,
@@ -2232,6 +2294,7 @@ export class SubagentModule implements Module {
     const requestedTools = kind === 'spawn' ? (input as SpawnInput).tools : undefined;
     const allowed = this.filterToolNames(requestedTools, callerDepth, parentAgent);
     const offered = this.offeredNames();
+    const denied = this.deniedBeyondRecipe(parentAgent);
 
     let parentStrategy: string | undefined;
     let parentMessageCap: number | undefined;
@@ -2246,6 +2309,7 @@ export class SubagentModule implements Module {
     // Without a caller, the stream takes agent-framework's default, 'locus'.
     const parentRouting = parentAgent?.proseRouting;
     const proseRouting = subagentProseRouting(parentRouting);
+    const maxTokens = this.resolveMaxTokens(input.maxTokens, callerAgentName);
     return {
       kind,
       name: input.name,
@@ -2256,14 +2320,19 @@ export class SubagentModule implements Module {
       model,
       systemPrompt: given,
       systemPromptSource,
-      maxTokens: this.resolveMaxTokens(input.maxTokens, callerAgentName),
+      maxTokens,
       maxStreamTokens: SUBAGENT_STREAM_TOKENS,
-      strategy: { ...SUBAGENT_STRATEGY, compressionModel: model },
+      strategy: {
+        ...SUBAGENT_STRATEGY,
+        compressionModel: model,
+        ...(parentAgent ? this.launchContext(kind, parentAgent, model, given, maxTokens) : {}),
+      },
       ...(proseRouting !== undefined ? { proseRouting } : {}),
       tools: {
         allowed: allowed === 'all' ? 'all' : [...allowed],
         ...(requestedTools !== undefined ? { requested: [...requestedTools] } : {}),
         ...(allowed !== 'all' ? { granted: [...new Set(allowed)].filter((name) => name === 'subagent--return' || offered.has(name)) } : {}),
+        ...(denied.length > 0 ? { denied } : {}),
         depthLimited: this.atDepthLimit(callerDepth),
       },
       parent: parentAgent
@@ -2273,7 +2342,7 @@ export class SubagentModule implements Module {
             model: parentAgent.model,
             maxTokens: parentAgent.maxTokens,
             maxStreamTokens: parentAgent.maxStreamTokens,
-            contextBudgetTokens: parentRuntime!.contextBudgetTokens,
+            contextBudgetTokens: parentRuntime!.effectiveContextBudgetTokens,
             ...(parentRuntime?.tailTokens !== undefined ? { tailTokens: parentRuntime.tailTokens } : {}),
             ...(parentStrategy !== undefined ? { strategy: parentStrategy } : {}),
             ...(parentMessageCap !== undefined ? { maxMessageTokens: parentMessageCap } : {}),
@@ -2304,6 +2373,7 @@ export class SubagentModule implements Module {
       maxStreamTokens: launch.maxStreamTokens,
       ...(launch.proseRouting !== undefined ? { proseRouting: launch.proseRouting } : {}),
       allowedTools: launch.tools.allowed === 'all' ? 'all' : [...launch.tools.allowed],
+      ...(launch.tools.denied ? { deniedTools: launch.tools.denied } : {}),
       strategy: launch.strategy,
     };
   }
@@ -3070,8 +3140,9 @@ export class SubagentModule implements Module {
     if (unresumable) return { success: false, isError: true, error: unresumable };
     const inUse = this.nameInUse(name);
     if (inUse) return inUse;
-    const launch = (record.metadata as { launch?: ResumableLaunch } | undefined)?.launch;
-    if (!launch) return { success: false, isError: true, error: `Nothing was resumed: '${input.name}' left no launch to rebuild its configuration from.` };
+    const stored = (record.metadata as { launch?: ResumableLaunch } | undefined)?.launch;
+    if (!stored) return { success: false, isError: true, error: `Nothing was resumed: '${input.name}' left no launch to rebuild its configuration from.` };
+    const launch = { ...stored, deniedTools: [...(stored.deniedTools ?? []), ...this.deniedBeyondRecipe(caller ? fw.getAgent(caller) : null)] };
     const beyond = this.beyondCallerRule(caller, launch.allowedTools);
     if (beyond) {
       return {
@@ -3114,17 +3185,27 @@ export class SubagentModule implements Module {
   }
 
   /** An agent's config from its stored launch, for a launch and a resume alike, so a resumed run gets what it launched with,
-   *  less the legacy fold paragraph a launch stored by an earlier host may carry. */
+   *  less the legacy fold paragraph a launch stored by an earlier host may carry. Host policy is the exception: the thinking
+   *  binding, the cache settings and the recipe's deny list come from the module's current config, so a resume after a recipe
+   *  change follows the operator's current policy, not the one the launch was stored under. */
   private agentConfig(launch: ResumableLaunch, agentName: string) {
     return {
       model: launch.model,
       systemPrompt: systemPromptFor(launch.systemPrompt),
       maxTokens: launch.maxTokens,
       maxStreamTokens: launch.maxStreamTokens,
+      ...(launch.strategy.contextBudgetTokens !== undefined ? { contextBudgetTokens: launch.strategy.contextBudgetTokens } : {}),
       // A stored launch never runs locked: a subagent has no lock of its own.
       ...(launch.proseRouting !== undefined ? { proseRouting: subagentProseRouting(launch.proseRouting) } : {}),
       ...thinkingBindingSettings(launch.model, this.config.provider),
+      // The recipe's caching settings, gated on this subagent's own model
+      // where Bedrock decides per model, for the requests this agent sends
+      // itself (#339). Its strategy's compression calls set no promptCaching
+      // and take the host's one membrane default, set from the resident's
+      // model in index.ts (#630).
+      ...cacheSettingsFor(this.config, launch.model),
       allowedTools: launch.allowedTools === 'all' ? 'all' as const : [...launch.allowedTools],
+      denyToolsAtDispatch: withHeartbeatNames([...(this.config.denyTools ?? []), ...(launch.deniedTools ?? [])]),
       strategy: new KnowledgeStrategy({
         headWindowTokens: launch.strategy.headWindowTokens,
         recentWindowTokens: launch.strategy.recentWindowTokens,
@@ -3176,7 +3257,7 @@ export class SubagentModule implements Module {
       const { agent, contextManager, cleanup } = created;
       run.agentName = record.name;
       this.agentDepths.set(record.name, (record.metadata as { depth?: number }).depth ?? 1);
-      this.registerLive(name, record.name, launch.systemPrompt, contextManager);
+      this.registerLive(name, record.name, launch, contextManager);
       this.runOfAttempt.set(record.name, name);
       try {
         run.started = true;
@@ -3318,7 +3399,7 @@ export class SubagentModule implements Module {
 
         this.agentDepths.set(agentName, childDepth);
 
-        this.registerLive(input.name, agentName, launch.systemPrompt, contextManager);
+        this.registerLive(input.name, agentName, launch, contextManager);
 
         try {
           // The orientation, then the task, each its own message: the cap
@@ -3330,10 +3411,8 @@ export class SubagentModule implements Module {
           storeOwnRow(agent, 'user', [{ type: 'text', text: orientation }]);
           storeOwnRow(agent, 'user', [{ type: 'text', text: input.task }]);
 
-          // A real compile, not a dry one: a dry compile returns an
-          // over-budget plan where a real one refuses it, and the stream's
-          // context is fresh, so its first request's compile starts from what
-          // this one leaves.
+          // A real compile, not a dry one: the stream's context is fresh, so
+          // its first request's compile starts from what this one leaves.
           const { messages } = await Promise.race([contextManager.compile(), cancel.promise]);
           cancel.throwIfFired();
           const delivery: LaunchDelivery = { kind: 'message', orientation, taskBlock: input.task };
@@ -3390,12 +3469,12 @@ export class SubagentModule implements Module {
           }
 
           if (lastError instanceof SubagentFailure) break;
-          if (this.isUnsleptProviderWait(lastError)) break;
-          if (this.isRateLimitError(lastError, agentName)) {
+          const retry = this.classifyRetry(lastError, agentName);
+          if (retry === 'rate-limit') {
             const stopped = await this.waitOrStop(this.onRateLimitHit(deadline), cancel.promise);
             if (stopped) return this.endTerminated(input.name, entry, stopped, waitedMs, run);
           }
-          if (!this.isTransientError(lastError, agentName) || attempt === this.maxRetries) break;
+          if (!retry || attempt === this.maxRetries) break;
 
           const delay = this.retryBackoff(attempt);
           if (deadline !== undefined && Date.now() + delay >= deadline) break;
@@ -3525,7 +3604,7 @@ export class SubagentModule implements Module {
 
         this.agentDepths.set(agentName, childDepth);
 
-        this.registerLive(input.name, agentName, launch.systemPrompt, contextManager);
+        this.registerLive(input.name, agentName, launch, contextManager);
 
         try {
           const orient = (inherited: SubagentStart['inherited']): string =>
@@ -3534,12 +3613,23 @@ export class SubagentModule implements Module {
           if (parentAgent) {
             const parentCM = parentAgent.getContextManager();
             // A dry compile: unlike a real one, it commits none of the
-            // parent's fold state, queues no compression on its behalf, and
-            // returns a plan over the budget rather than refusing it.
-            const compiled = compiledWithoutStoredInjections(await Promise.race([
-              parentCM.compile(undefined, undefined, { dryRun: true }),
+            // parent's fold state and queues no compression on its behalf.
+            // Under adaptive resolution it refuses a plan over the budget, as
+            // a real one does.
+            // The fork prices its copy at 1, so a parent whose calibration
+            // multiplier is lower gets that much less room.
+            const price = Math.min(1, parentCM.getRenderStats()?.calibration?.multiplier ?? 1);
+            const copyWithin = (room: number) => Promise.race([
+              parentCM.compile({ maxTokens: Math.floor(room * price), reserveForResponse: 0 }, undefined, { dryRun: true }),
               cancel.promise,
-            ]));
+            ]);
+            // Within the fork's recent window first, so it summarizes none of
+            // its copy again; a parent that can't fold that far gets all its room.
+            const { contextBudgetTokens, recentWindowTokens } = launch.strategy;
+            const compiled = compiledWithoutStoredInjections(await copyWithin(recentWindowTokens).catch(() => {
+              cancel.throwIfFired();
+              return copyWithin(contextBudgetTokens === undefined ? DEFAULT_MESSAGE_ROOM : contextBudgetTokens - launch.maxTokens);
+            }));
             const cutAtCall = orient({ kind: 'cut-at-call' });
             const transformed = callToolUseId
               ? materialiseStructuralFork(
@@ -3619,12 +3709,20 @@ export class SubagentModule implements Module {
 
           // A real compile, as a spawn's is, so an over-budget first context is
           // refused here, before the run starts.
-          const { messages } = await Promise.race([contextManager.compile(), cancel.promise]);
+          const { messages, renderStats } = await Promise.race([
+            contextManager.compile(launchBudget(launch)),
+            cancel.promise,
+          ]);
           cancel.throwIfFired();
           const cut = undeliveredLaunchParts(messages, delivery);
           if (cut.length > 0) throw this.launchRefusal('fork', cut, delivery, canSpawn);
 
-          const est = this.estimatePromptTokens(agent.systemPrompt, messages, this.requestTools(agent));
+          // The room was sized in context-manager's estimate; this module's own runs over it for many short messages.
+          const tools = this.requestTools(agent);
+          const est = Math.min(
+            this.estimatePromptTokens(agent.systemPrompt, messages, tools),
+            this.estimatePromptTokens(agent.systemPrompt, [], tools) + (renderStats?.total.tokens ?? Infinity),
+          );
           if (est > this.maxPromptTokens) {
             const spawn = this.spawnInstead(canSpawn, true);
             throw new SubagentFailure(
@@ -3675,12 +3773,12 @@ export class SubagentModule implements Module {
           }
 
           if (lastError instanceof SubagentFailure) break;
-          if (this.isUnsleptProviderWait(lastError)) break;
-          if (this.isRateLimitError(lastError, agentName)) {
+          const retry = this.classifyRetry(lastError, agentName);
+          if (retry === 'rate-limit') {
             const stopped = await this.waitOrStop(this.onRateLimitHit(deadline), cancel.promise);
             if (stopped) return this.endTerminated(input.name, entry, stopped, waitedMs, run);
           }
-          if (!this.isTransientError(lastError, agentName) || attempt === this.maxRetries) break;
+          if (!retry || attempt === this.maxRetries) break;
 
           const delay = this.retryBackoff(attempt);
           if (deadline !== undefined && Date.now() + delay >= deadline) break;
@@ -3746,6 +3844,14 @@ export class SubagentModule implements Module {
       getAllUtilities?: () => ToolDefinition[];
     }).getAllUtilities?.() ?? [];
     return new Set([...framework.getAllTools(), ...utilities].map((t) => t.name));
+  }
+
+  /** What `agent` is refused at dispatch beyond the recipe's list, which an agent it starts is refused too. agent-framework
+   *  answers by name and doesn't show the list, so a name that no tool has yet is missed. */
+  private deniedBeyondRecipe(agent: Agent | null): string[] {
+    if (!agent) return [];
+    const recipes = new Set(withHeartbeatNames(this.config.denyTools ?? []));
+    return withHeartbeatNames([...this.offeredNames()]).filter((name) => !recipes.has(name) && agent.deniesAtDispatch(name));
   }
 
   private atDepthLimit(callerDepth: number): boolean {

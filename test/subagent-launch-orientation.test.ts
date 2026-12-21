@@ -1092,14 +1092,13 @@ describe('a queued launch', () => {
       expect(receipt).toStartWith("Subagent 'second' accepted as a fork. Every subagent slot (1) is in use, so it waits for one to free, for up to 120 s; if none does, it ends with an error, delivered as its result would be.");
       const block = launchBlock(receipt);
       expect(line(block, '- Against the parent at the call')).toBe(
-        '- Against the parent at the call: Differs in recent window and message cap. ' +
+        '- Against the parent at the call: Differs in recent window, message cap and context budget. ' +
         'Same: model, provider connection, system prompt, strategy type, stream budget, output limit, prose routing and tool rules. ' +
-        "Not compared: head window and compression model (the parent doesn't report them), " +
-        'and context budget (set when the stream starts).',
+        "Not compared: head window and compression model (the parent doesn't report them).",
       );
-      expect(block).toContain("- Recent window: 80,000 tokens (the parent's: 41,000 tokens).");
+      const [, budget] = block.match(/- Context budget: ([\d,]+) tokens \(the parent's: 220,000 tokens\)\./)!;
+      expect(block).toMatch(/- Recent window: 1\d\d,\d{3} tokens \(the parent's: 41,000 tokens\)\./);
       expect(block).toContain("- Message cap: 10,000 tokens (the parent's: 17,000 tokens).");
-      expect(block).toContain("(the parent's: 220,000 tokens).");
 
       h.framework.getAgent('parent')!.maxStreamTokens = 777_000;
       await h.framework.addModule(toolModule('gauge', 1));
@@ -1114,7 +1113,7 @@ describe('a queued launch', () => {
       expect(run.allText).not.toContain('POST_CALL_ARRIVAL');
       const start = startSection(run.launchAsStored);
       expect(start).toContain(CUT_AT_EXCHANGE);
-      expect(start).toContain("- Context budget: 100,000 tokens (the parent's at the call: 220,000 tokens).");
+      expect(start).toContain(`- Context budget: ${budget} tokens (the parent's at the call: 220,000 tokens).`);
       expect(run.surface).toContain('gauge--t1');
       expect(start).toContain(`- Tools: ${run.surface.length} available to this stream, the same set the parent stream has now.`);
     } finally {

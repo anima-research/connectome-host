@@ -35,10 +35,14 @@ import { FLEET_BEGIN_ENV } from '../fleet-begin.js';
 import { socketRefusesConnection } from './fleet-socket-probe.js';
 
 /** Events every child sends whatever its subscription asks for, for the
- *  host's own readers: its usage, and an undo, a redo or a shed on one of
- *  its agents' windows, at which the Web UI reads the child's panels again
- *  (agent-streams.ts WindowFrames). */
-const HOST_FORCED_TELEMETRY_EVENTS: readonly string[] = ['usage:updated', 'window:undone', 'presentation:retracted'];
+ *  host's own readers: its usage, the window traces at which the Web UI
+ *  reads the child's panels again (agent-streams.ts WindowFrames), and the
+ *  events from which the host assembles each round's text. */
+export const HOST_FORCED_TELEMETRY_EVENTS: readonly string[] = [
+  'usage:updated', 'window:undone', 'presentation:retracted',
+  'inference:started', 'inference:stream_resumed', 'inference:tokens', 'inference:tool_calls_yielded',
+  'inference:completed', 'inference:failed', 'inference:aborted', 'inference:exhausted',
+];
 export const CLOCK_SLACK_MS = 60_000;
 const ADOPTION_UNRESOLVED = 'adoption unresolved;';
 
@@ -72,6 +76,8 @@ export interface FleetModuleConfig {
   autoStart?: AutoStartChild[];
   allowedRecipes?: string[];
   childrenFile?: string;
+  /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window and the reopen window are measured on it. */
+  monotonic?: () => number;
 }
 
 export interface AutoStartChild {
@@ -145,6 +151,7 @@ interface FleetChild {
   autoRestart: boolean;
   bootId?: string;
   killRequested: boolean;
+  /** Monotonic stamps (performance.now()) of the auto-restarts inside the flap window. */
   restartAttempts: number[];
   restartTimer?: ReturnType<typeof setTimeout>;
   killAcks?: number;
@@ -156,9 +163,10 @@ interface FleetChild {
   spawnError?: unknown;
   env?: Record<string, string>;
   lastCompletedSpeech?: string;
+  rounds?: Map<string, string>;
   saidExiting?: boolean;
   reopening?: Promise<void>;
-  reopenedAt?: number;
+  reopenedAt?: number; // on the monotonic clock, as is closingAgainUntil: a wall-clock step moves neither
   reopenFailure?: string;
   closingAgainUntil?: number;
 }
@@ -225,7 +233,7 @@ export class FleetModule implements Module {
 
   private ctx: ModuleContext | null = null;
   private children = new Map<string, FleetChild>();
-  private config: Required<Omit<FleetModuleConfig, 'autoStart' | 'allowedRecipes' | 'childrenFile'>>;
+  private config: Required<Omit<FleetModuleConfig, 'autoStart' | 'allowedRecipes' | 'childrenFile' | 'monotonic'>>;
   private readonly childrenFile: string | null;
   private autoStartChildren: AutoStartChild[];
   private stopping = false;
@@ -236,6 +244,7 @@ export class FleetModule implements Module {
   private launchingAutoStart = new Map<string, { recorded: Promise<void>; end: () => void }>();
   private detachMode = false;
   private readonly restartFlapWindowMs = 60_000;
+  private readonly monotonic: () => number;
   private readonly reopenWindowMs = 30_000;
   private readonly connectAnswerMs = CONNECT_ANSWER_MS;
   private readonly restartFlapCap = 3;
@@ -245,6 +254,7 @@ export class FleetModule implements Module {
   private exitHandler: (() => void) | null = null;
 
   constructor(config: FleetModuleConfig = {}) {
+    this.monotonic = config.monotonic ?? (() => performance.now());
     this.config = {
       defaultSubscription: config.defaultSubscription ?? ['*'],
       bufferSize: config.bufferSize ?? 500,
@@ -743,7 +753,10 @@ export class FleetModule implements Module {
 
   private tryAutoRestart(child: FleetChild): void {
     if (this.stopping || child.killRequested || this.children.get(child.name) !== child) return;
-    const now = Date.now();
+    // Attempts are stamped on the monotonic clock: a wall-clock step back
+    // would otherwise keep every earlier attempt "within the window" for as
+    // long as the step, and stop a child that didn't flap.
+    const now = this.monotonic();
     child.restartAttempts = child.restartAttempts.filter((t) => now - t < this.restartFlapWindowMs);
     if (child.restartAttempts.length >= this.restartFlapCap) {
       child.autoRestartStopped =
@@ -921,7 +934,7 @@ export class FleetModule implements Module {
       },
       {
         name: 'peek',
-        description: "Return the last N events from a child's rolling event buffer, leaving out its thinking tokens.",
+        description: "Return the last N events from a child's rolling event buffer.",
         inputSchema: {
           type: 'object',
           properties: {
@@ -1585,11 +1598,10 @@ export class FleetModule implements Module {
   private handlePeek(input: { name: string; lines?: number }): ToolResult {
     const c = this.children.get(input.name);
     if (!c) return this.unknownChild(input.name, 'there are no events to show');
-    const shown = c.events.filter(event => !(event.type === 'inference:tokens' && (event as { blockType?: unknown }).blockType === 'thinking'));
     const requested = input.lines ?? 50;
-    const n = Math.max(1, Math.min(requested, shown.length || 1));
-    const slice = shown.length > 0 ? shown.slice(-n) : [];
-    return { success: true, data: { name: c.name, count: slice.length, events: slice } };
+    const n = Math.max(1, Math.min(requested, c.events.length || 1));
+    const slice = c.events.length > 0 ? c.events.slice(-n) : [];
+    return { success: true, data: { name: c.name, count: slice.length, events: slice.map(peekView), note: PEEK_NOTE } };
   }
 
   private async handleKill(input: { name: string }): Promise<ToolResult> {
@@ -1912,13 +1924,15 @@ export class FleetModule implements Module {
   }
 
   private closingAgain(c: FleetChild): boolean {
-    return c.closingAgainUntil !== undefined && Date.now() < c.closingAgainUntil;
+    return c.closingAgainUntil !== undefined && this.monotonic() < c.closingAgainUntil;
   }
 
   private afterClose(c: FleetChild): void {
     if (!this.mayReopen(c)) return;
     c.reopenFailure = undefined;
-    const now = Date.now();
+    // The window is measured on the monotonic clock, like the flap window: on the wall clock, a step back by D
+    // would judge every close in the next D as "closed again within 30 s" of a connect long before it.
+    const now = this.monotonic();
     if (c.reopenedAt !== undefined && now - c.reopenedAt < this.reopenWindowMs) {
       c.closingAgainUntil = now + this.reopenWindowMs;
       console.error(`[fleet] child "${c.name}" closed this host's connection again within ` +
@@ -1941,7 +1955,7 @@ export class FleetModule implements Module {
         checked.socket.destroy();
         return;
       }
-      c.reopenedAt = Date.now();
+      c.reopenedAt = this.monotonic();
       c.closingAgainUntil = undefined;
       c.reopenFailure = undefined;
       c.lastCompletedSpeech = undefined;
@@ -2027,7 +2041,7 @@ export class FleetModule implements Module {
         ? `is ready, but its connection to this host closed again within ${this.reopenWindowMs / 1000} s of this ` +
           'host connecting to it again, so another client may hold it, and this host stopped connecting to it by ' +
           `itself. This host tries to connect to it once at the first ${retried} after ` +
-          `${formatZonedDateTime(c.closingAgainUntil!, this.config.timeZone)}, and until then they answer this way, ` +
+          `${formatZonedDateTime(Date.now() + (c.closingAgainUntil! - this.monotonic()), this.config.timeZone)}, and until then they answer this way, ` +
           'unless this host is already connecting to it for an update, when they wait for that connect. ' +
           `fleet--restart for '${name}' stops it and starts it again`
       : c.status === 'ready' && c.reopenFailure !== undefined
@@ -2143,6 +2157,7 @@ export class FleetModule implements Module {
   private attach(child: FleetChild, sock: Socket): void {
     child.socket = sock;
     child.buffer = '';
+    child.rounds = new Map();
     child.textsSent = 0;
     child.saidExiting = false;
     sock.on('data', (chunk: string) => {
@@ -2192,7 +2207,16 @@ export class FleetModule implements Module {
   }
 
   private recordEvent(child: FleetChild, event: WireEvent): void {
+    if (event.type === 'panel-response') {
+      this.fanOutEvent(child.name, event);
+      return;
+    }
     child.lastEventAt = Date.now();
+    this.keepRoundText(child, event);
+    if (event.type === 'inference:tokens') {
+      this.fanOutEvent(child.name, event);
+      return;
+    }
     if (event.type === 'inference:started' && (event as { replay?: unknown }).replay !== true) {
       child.idleSinceWork = false;
     } else if (event.type === 'lifecycle') {
@@ -2220,6 +2244,35 @@ export class FleetModule implements Module {
     }
     this.fanOutEvent(child.name, event);
     if (statusChanged) this.persistState();
+  }
+
+  private keepRoundText(child: FleetChild, event: WireEvent): void {
+    const { type, agentName } = event as { type?: string; agentName?: unknown };
+    if (typeof agentName !== 'string') return;
+    const rounds = (child.rounds ??= new Map());
+    if (type === 'inference:started' || type === 'inference:stream_resumed') {
+      rounds.set(agentName, '');
+    } else if (type === 'inference:tokens') {
+      const { content, blockType } = event as { content?: string; blockType?: string };
+      const text = rounds.get(agentName);
+      if (text !== undefined && blockType === 'text') rounds.set(agentName, content === '' ? '' : text + (content ?? ''));
+    } else if (type === 'inference:tool_calls_yielded' || type === 'inference:completed') {
+      const text = rounds.get(agentName);
+      rounds.delete(agentName);
+      const { ts, replay } = event as { ts?: unknown; replay?: unknown };
+      if (text) {
+        child.events.push({
+          type: 'inference:round_text', agentName, content: text,
+          ...(typeof ts === 'number' ? { ts } : {}), ...(replay === true ? { replay: true } : {}),
+        });
+      }
+    } else if (type === 'inference:speech') {
+      const [text, end] = child.events.slice(-2);
+      if (text?.type === 'inference:round_text' && text.agentName === agentName && end?.type === 'inference:completed' &&
+        end.agentName === agentName) child.events.splice(-2, 1);
+    } else if (type === 'inference:failed' || type === 'inference:aborted' || type === 'inference:exhausted') {
+      rounds.delete(agentName);
+    }
   }
 
   private fanOutEvent(childName: string, event: WireEvent): void {
@@ -2326,8 +2379,6 @@ export class FleetModule implements Module {
 
   async requestSwitch(childName: string, request: SwitchRequest, timeoutMs: number): Promise<{ ok: boolean; data?: unknown; error?: string }> {
     const child = this.children.get(childName);
-    // Keep the switch's requests outside the bound: a switch sends a child three at most, so they make no loop,
-    // and a child whose resume can't be sent stays quiesced until a later resume or its next start.
     if (child) await this.tryReopen(child, { withinBound: true });
     return this.requestAnswer(childName, `update-${request.op}`, 'update-response', `the switch's ${request.op}`, timeoutMs,
       (corrId) => ({ type: 'update-request', request, corrId }));
@@ -2602,6 +2653,41 @@ export class FleetModule implements Module {
       tick();
     });
   }
+}
+
+const LEFT_OUT = 'left out';
+const PEEK_NOTE = `Each event's error and attemptError read "${LEFT_OUT}" in place of their text, but for a failed tool ` +
+  "call's own error, which shows. An event's stack and providerErrorCode, an alert's message and data, and an errorType of " +
+  "safety are left out. Streamed chunks (inference:tokens) are not kept. When a round ends, its text shows as an " +
+  "inference:round_text, or, for the final reply of a child's main agent, as the inference:speech that the child sends where " +
+  "its subscription includes it. A reply that the provider refused at its end can still show in either.";
+
+function peekView(event: WireEvent): Record<string, unknown> {
+  const shown = withoutErrorText(event);
+  if (event.type === 'tool:failed' && 'error' in event) shown.error = event.error;
+  delete shown.stack;
+  delete shown.providerErrorCode;
+  if (shown.errorType === 'safety') delete shown.errorType;
+  if (shown.type === 'ops:alert') {
+    delete shown.message;
+    delete shown.data;
+  }
+  return shown;
+}
+
+function withoutErrorText(value: object): Record<string, unknown> {
+  const shown: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(value)) {
+    const text = typeof field === 'string' || (typeof field === 'object' && field !== null);
+    shown[key] = (key === 'error' || key === 'attemptError') && text ? LEFT_OUT : nestedWithoutErrorText(field);
+  }
+  return shown;
+}
+
+function nestedWithoutErrorText(field: unknown): unknown {
+  if (Array.isArray(field)) return field.map(nestedWithoutErrorText);
+  if (typeof field === 'object' && field !== null) return withoutErrorText(field);
+  return field;
 }
 
 function isUrlOrAbsolute(p: string): boolean {

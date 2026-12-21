@@ -35,6 +35,7 @@ import {
 } from '../mcpl-config.js';
 import { unknownToolResult } from './unknown-tool.js';
 import { shown } from './shown.js';
+import { nameAndVersion } from './about-module.js';
 import { isServerPresentation, SERVER_PRESENTATIONS, SERVER_PRESENTATIONS_TEXT } from '../server-presentation.js';
 
 export interface McplAdminModuleConfig {
@@ -142,8 +143,8 @@ export class McplAdminModule implements Module {
     this.framework = framework;
   }
 
-  private identity: { accessFor(audience?: string): Promise<string> } | null = null;
-  setIdentity(identity: { accessFor(audience?: string): Promise<string> } | null): void {
+  private identity: { accessFor(audience?: string): Promise<string>; accessFaultForAgent?(named: string): string | undefined } | null = null;
+  setIdentity(identity: { accessFor(audience?: string): Promise<string>; accessFaultForAgent?(named: string): string | undefined } | null): void {
     this.identity = identity;
   }
 
@@ -444,8 +445,9 @@ export class McplAdminModule implements Module {
       const hostCommands = s.allowHostCommands === undefined
         ? 'unknown'
         : s.allowHostCommands ? 'allow' : 'deny';
+      const server = s.serverInfo ? JSON.stringify(nameAndVersion(s.serverInfo)) : 'unknown';
       lines.push(
-        `${s.id}: ${connectionState} — policy=${policyState}, ` +
+        `${s.id}: ${connectionState} — server=${server}, policy=${policyState}, ` +
         `grant=${formatCapabilityList(s.effectiveGrant)}, ` +
         `masked=${formatCapabilityList(s.maskedCapabilities)}, ` +
         `denied=${formatCapabilityList(s.deniedCapabilities)}, ` +
@@ -577,7 +579,12 @@ export class McplAdminModule implements Module {
           'this machine), or ask your operator to enable identity (recipe `identity`).',
         );
       } else {
-        fields.access = typeof input.access === 'string' ? input.access.trim() : input.access;
+        const named = typeof input.access === 'string' ? input.access.trim() : undefined;
+        // A stdio server never uses its access, so its home isn't checked; a dialled one's is.
+        const fault = named !== undefined && !givenText(input.command) ? this.identity?.accessFaultForAgent?.(named) : undefined;
+        if (fault !== undefined) problems.push(`\`access\` "${named}" ${fault}`);
+        // Kept in the entry either way, so the strict check below also names a missing service name, in the same answer.
+        fields.access = named ?? input.access;
       }
     }
     if (givenText(input.toolPrefix)) fields.toolPrefix = input.toolPrefix;

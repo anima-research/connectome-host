@@ -25,6 +25,7 @@ interface StubServer {
     lastNegotiatedAt: number | null;
   };
   toolClasses?: Array<{ tool: string; serverTool: string; class: string[]; source: string }>;
+  serverInfo?: { name: string | null; version: string | null } | null;
   command?: string;
   url?: string;
 }
@@ -464,9 +465,24 @@ describe('mcpl_deploy', () => {
     );
     expect(calls).toEqual([]);
     expect(readAgentOverlay(overlayPath)).toEqual({});
+    mod.setIdentity({ accessFor: async () => 'grant-token', accessFaultForAgent: (named) => named.endsWith('@id.exmaple') ? "names an identity service this host isn't set up with: its identity services are id.example; name one of them after the @, or none for id.example." : undefined });
+    const wrongHome = await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: 'docs@id.exmaple' });
+    expectSays(wrongHome.error, 'Nothing was deployed or saved', '`access` "docs@id.exmaple" names an identity service this host isn\'t set up with', 'its identity services are id.example; name one of them after the @, or none for id.example.');
+    expect(calls).toEqual([]);
+    expect(readAgentOverlay(overlayPath)).toEqual({});
+    // A wrong home and a missing name are told together, not one restart apart.
+    const noName = await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: '@id.exmaple' });
+    expectSays(noName.error, 'Nothing was deployed or saved', '`access` "@id.exmaple" names an identity service this host isn\'t set up with', 'The entry would be malformed: its access');
+    expect(readAgentOverlay(overlayPath)).toEqual({});
     mod.setIdentity({ accessFor: async () => 'grant-token' });
     expect((await call(mod, 'mcpl_deploy', { id: 'world', url: 'ws://localhost:3101', access: '  eidoverse  ' })).success).toBe(true);
     expect(readAgentOverlay(overlayPath).world).toEqual({ url: 'ws://localhost:3101', transport: 'websocket', access: 'eidoverse' });
+    // A stdio server never uses its access, so a wrong home there is saved, not refused: the refusing stub stays in and is never asked.
+    let asked = 0;
+    mod.setIdentity({ accessFor: async () => 'grant-token', accessFaultForAgent: () => { asked++; return 'names an identity service this host isn\'t set up with'; } });
+    expect((await call(mod, 'mcpl_deploy', { id: 'local', command: 'node', access: 'docs@id.exmaple' })).success).toBe(true);
+    expect(asked).toBe(0);
+    expect(readAgentOverlay(overlayPath).local).toMatchObject({ command: 'node', access: 'docs@id.exmaple' });
   });
 
   test('refuses a credential over ws:// to another machine, in a field or in the url, saving nothing, and takes wss:// or this machine', async () => {
@@ -908,6 +924,29 @@ describe('mcpl_list labels', () => {
     expect(text).toMatch(/world: CONNECTED .*, wss:\/\/x\.test\/mcpl$/m);
     expect(text).toMatch(/both: CONNECTED .*, node$/m);
     expect(text).toMatch(/shell: CONNECTED .*, node$/m);
+  });
+
+  test("each server's line gives the name and version it gave when it connected, or says they aren't known", async () => {
+    const { stub, servers } = makeStubFramework();
+    const connect = (stub as unknown as { connectMcplServer: (c: { id: string; command: string }) => Promise<void> }).connectMcplServer;
+    await connect({ id: 'discord', command: 'node' });
+    await connect({ id: 'partial', command: 'node' });
+    await connect({ id: 'quiet', command: 'node' });
+    servers.get('discord')!.serverInfo = { name: 'discord-mcpl', version: '0.8.0' };
+    servers.get('partial')!.serverInfo = { name: null, version: '1.2.0' };
+    servers.get('quiet')!.serverInfo = null;
+    const text = String((await call(makeModule(stub), 'mcpl_list')).data);
+    expect(text).toMatch(/^ *discord: CONNECTED — server="discord-mcpl 0\.8\.0", policy=/m);
+    expect(text).toMatch(/^ *partial: CONNECTED — server="\(no name\) 1\.2\.0", policy=/m);
+    expect(text).toMatch(/^ *quiet: CONNECTED — server=unknown, policy=/m);
+  });
+
+  test("a server's name and version stay one quoted value in its line, whatever they hold", async () => {
+    const { stub, servers } = makeStubFramework();
+    await (stub as unknown as { connectMcplServer: (c: { id: string; command: string }) => Promise<void> }).connectMcplServer({ id: 'odd', command: 'node' });
+    servers.get('odd')!.serverInfo = { name: 'x, policy=established', version: '"1"' };
+    const text = String((await call(makeModule(stub), 'mcpl_list')).data);
+    expect(text).toMatch(/^ *odd: CONNECTED — server="x, policy=established \\"1\\"", policy=established, /m);
   });
 });
 

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { loadRecipe, validateRecipe, type Recipe } from '../src/recipe.js';
 import {
   loadExtensions,
+  freshStrategies,
   emptyExtensionRegistry,
   isBuiltinStrategyType,
 } from '../src/extensions.js';
@@ -69,14 +70,16 @@ describe('validateRecipe extensions block', () => {
   test('custom strategy type without a strategy-kind extension is rejected', () => {
     expect(() => validateRecipe(baseRecipe({
       agent: { systemPrompt: 'x', strategy: { type: 'zk' } },
-    }))).toThrow(/Invalid strategy type "zk"/);
+    }))).toThrow('Recipe agent.strategy.type must be "autobiographical", "passthrough", "frontdesk" or a type that a "kind": ' +
+      '"strategy" extension registers (none is declared), got "zk".');
   });
 
   test('custom strategy type with only module-kind extensions is rejected', () => {
     expect(() => validateRecipe(baseRecipe({
       agent: { systemPrompt: 'x', strategy: { type: 'zk' } },
       extensions: { feeder: { kind: 'module', path: './f.ts' } },
-    }))).toThrow(/Invalid strategy type "zk"/);
+    }))).toThrow('Recipe agent.strategy.type must be "autobiographical", "passthrough", "frontdesk" or a type that a "kind": ' +
+      '"strategy" extension registers (none is declared), got "zk".');
   });
 
   test('custom strategy type with a strategy-kind extension is accepted', () => {
@@ -139,6 +142,26 @@ describe('loadExtensions', () => {
     expect(registry.modules.length).toBe(1);
     expect(registry.modules[0]!.extensionName).toBe('zk');
     expect(registry.modules[0]!.config).toEqual({ marker: 'hello' });
+  });
+
+  test('freshStrategies builds a strategy per call and refuses a registered factory that returns one again', async () => {
+    const path = writeExtension('memo.mjs', `
+      export function register(api) {
+        let one;
+        api.registerStrategy('memo', (ctx) => (one ??= { config: ctx.config }));
+      }
+    `);
+    const strategies = async (type: string) => {
+      const recipe = validateRecipe(baseRecipe({ agent: { systemPrompt: 'x', strategy: { type } }, extensions: { m: { kind: 'strategy', path } } }));
+      const registry = await loadExtensions(recipe);
+      return freshStrategies(() => buildFrameworkStrategy(recipe, 'claude-sonnet-4-5', 'UTC', registry));
+    };
+    const builtin = await strategies('autobiographical');
+    const resident = builtin();
+    expect(builtin()).not.toBe(resident);
+    const memo = await strategies('memo');
+    memo();
+    expect(memo).toThrow(/already in use/);
   });
 
   test('accepts a default-export register function', async () => {
