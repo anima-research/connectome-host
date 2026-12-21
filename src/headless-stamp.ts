@@ -99,14 +99,18 @@ export const HOLD_MS = 250;
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
-export function writeAll(fd: number, bytes: Uint8Array): void {
+export type WriteSome = (fd: number, bytes: Uint8Array, offset: number, length: number) => number;
+
+const pauseBriefly = (): void => { Atomics.wait(pause, 0, 0, 1); };
+
+export function writeAll(fd: number, bytes: Uint8Array, write: WriteSome = writeSync, wait: () => void = pauseBriefly): void {
   let from = 0;
   while (from < bytes.byteLength) {
     try {
-      from += writeSync(fd, bytes, from, bytes.byteLength - from);
+      from += write(fd, bytes, from, bytes.byteLength - from);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EAGAIN') return;
-      Atomics.wait(pause, 0, 0, 1);
+      wait();
     }
   }
 }

@@ -264,6 +264,34 @@ test('a descriptor that takes no more: writeAll waits for the reader and, once i
   }
 });
 
+test('a descriptor that answers EAGAIN 15,000 times before taking anything and 5,000 more after a partial write: writeAll keeps waiting, past where the earlier cutoff gave up, and every byte arrives in order (R2-3)', () => {
+  const sent = Buffer.from(Array.from({ length: 300 }, (_, n) => `line ${n} ${'x'.repeat(50)}\n`).join(''));
+  const got: Buffer[] = [];
+  let refusals = 0;
+  let waits = 0;
+  const write = (_fd: number, bytes: Uint8Array, offset: number, length: number): number => {
+    if (refusals < 15_000 || (got.length > 0 && refusals < 20_000)) {
+      refusals++;
+      throw Object.assign(new Error('EAGAIN: resource temporarily unavailable, write'), { code: 'EAGAIN' });
+    }
+    const taken = Math.min(length, 4_096);
+    got.push(Buffer.from(bytes.subarray(offset, offset + taken)));
+    return taken;
+  };
+  writeAll(99, sent, write, () => { waits++; });
+  expect(refusals).toBe(20_000);
+  expect(waits).toBe(20_000);
+  expect(Buffer.concat(got).equals(sent)).toBe(true);
+});
+
+test('a write that fails for a reason other than EAGAIN ends writeAll without waiting', () => {
+  let waits = 0;
+  let calls = 0;
+  writeAll(99, Buffer.from('x\n'), () => { calls++; throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' }); }, () => { waits++; });
+  expect(calls).toBe(1);
+  expect(waits).toBe(0);
+});
+
 const TIME = String.raw`\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] `;
 
 for (const [between, first] of [
