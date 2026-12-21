@@ -191,12 +191,32 @@ describe('buildSubconsciousConfig — recipe → FrameworkConfig.subconscious ma
     expect('strategyFactory' in cfg).toBe(false);
   });
 
-  test('reader forks: every recipe field is forwarded and nothing else is set', () => {
+  test("a reader on a model of its own gets that model's window and binding, not the resident's or none (R1-2)", () => {
+    const of = (reader: 'persistent' | 'forks', readerModel: string | undefined, resident: string, provider?: string) => {
+      const block = { enabled: true, ...(reader === 'forks' ? { reader, voice: VOICE } : { systemPrompt: MODE }), ...(readerModel ? { model: readerModel } : {}) };
+      const recipe = validateRecipe(baseRecipe({ agent: { name: 'sherlock', systemPrompt: 'test', ...(provider ? { provider } : {}) }, subconscious: block })) as Recipe;
+      const cfg = buildSubconsciousConfig(recipe, resident, 'UTC') as unknown as Record<string, unknown>;
+      return { thinkingBinding: cfg.thinkingBinding, physicalWindowTokens: cfg.physicalWindowTokens };
+    };
+    for (const reader of ['persistent', 'forks'] as const) {
+      for (const resident of ['claude-opus-4-8', 'claude-mythos-5-2']) {
+        expect(of(reader, 'claude-haiku-4-5', resident)).toEqual({ thinkingBinding: { binds: false }, physicalWindowTokens: 200_000 });
+      }
+      expect(of(reader, 'claude-haiku-5-5', 'claude-opus-4-8')).toEqual({ thinkingBinding: { binds: true, dropBlock: true }, physicalWindowTokens: 1_000_000 });
+      expect(of(reader, 'claude-haiku-4-5', 'claude-opus-4-8', 'bedrock')).toEqual({ thinkingBinding: { binds: false }, physicalWindowTokens: undefined });
+      expect(of(reader, 'gpt-6-astra', 'gpt-6.1-sol', 'openai-codex')).toEqual({ thinkingBinding: { binds: false }, physicalWindowTokens: 900_000 });
+      // The resident's own model, named or not: the framework's inheritance stands.
+      if (reader === 'persistent') expect(of(reader, undefined, 'claude-mythos-5-2')).toEqual({ thinkingBinding: undefined, physicalWindowTokens: undefined });
+      expect(of(reader, 'claude-mythos-5-2', 'claude-mythos-5-2')).toEqual({ thinkingBinding: undefined, physicalWindowTokens: undefined });
+    }
+  });
+
+  test('reader forks: every recipe field is forwarded, with its own model\'s window and binding', () => {
     const block = { enabled: true, reader: 'forks' as const, model: 'claude-sonnet-4-5', voice: VOICE, allowChannelSpeech: true, forkIdleTimeoutMs: 120_000 };
     const recipe = validateRecipe(baseRecipe({ subconscious: block })) as Recipe;
     const cfg = buildSubconsciousConfig(recipe, 'model-x', 'UTC')!;
     const { strategyFactory, ...forwarded } = cfg as typeof cfg & { strategyFactory?: unknown };
-    expect(forwarded).toEqual(block);
+    expect(forwarded).toEqual({ ...block, thinkingBinding: { binds: false }, physicalWindowTokens: 200_000 });
     expect(typeof strategyFactory).toBe('function');
     expect('framing' in cfg).toBe(false);
   });

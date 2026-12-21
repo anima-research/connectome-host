@@ -299,7 +299,7 @@ export function recipeFit(recipe: Recipe, model: string): RecipeFit {
     const measured = provider === 'openai-codex' ? codexWindowTokens(model) : undefined;
     return notChecked(measured !== undefined
       ? `The host checks the fit only on provider "anthropic", and this recipe's is "${provider}". ` +
-        `There it restarts a turn's stream before a request passes ${n(measured)} tokens, ` +
+        `There, between a turn's tool rounds, it restarts the stream before a request passes ${n(measured)} tokens, ` +
         `and doesn't check the budget against that.`
       : `The host knows windows only on provider "anthropic", and this recipe's is "${provider}".`);
   }

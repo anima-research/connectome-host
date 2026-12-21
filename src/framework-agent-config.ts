@@ -147,8 +147,16 @@ export type FrameworkAgentConfig = AgentConfig & {
  *  `maxStreamTokens`, counts only input the provider didn't serve from cache,
  *  so a well-cached turn can reach the window far inside it and is refused
  *  there, which ends the turn. With the window set, the framework starts a
- *  fresh stream from a new compile before that request is sent. These are the
- *  windows the start-up fit check already refuses a recipe by. */
+ *  fresh stream from a new compile before that request is sent. On
+ *  `anthropic` these are the windows the start-up fit check refuses a recipe
+ *  by; on `openai-codex` nothing checks a budget against them.
+ *
+ *  A model that binds and has a window has no break at `maxStreamTokens`: the
+ *  framework leaves that check out for the two together, since a compile
+ *  mid-turn takes the turn's own reasoning out of its request. That is every
+ *  binding model the host has limits for on `anthropic`, the Mythos models
+ *  and a model known only from the Models API included. A model that doesn't
+ *  bind keeps the break at `maxStreamTokens` beside the window. */
 export function thinkingBindingSettings(model: string, provider: string | undefined): {
   thinkingBinding?: { binds: true; dropBlock: boolean };
   physicalWindowTokens?: number;

@@ -763,7 +763,7 @@ describe('the fit line on openai-codex', () => {
     for (const model of ['gpt-6.1-sol', 'gpt-6-astra']) {
       const text = line(model, 'openai-codex');
       expect(text).toStartWith('[fit] Not checked');
-      expect(text).toContain('before a request passes 900,000 tokens');
+      expect(text).toContain("between a turn's tool rounds, it restarts the stream before a request passes 900,000 tokens");
       expect(text).toContain("doesn't check the budget against that");
       expect(text).not.toContain('knows windows only');
     }

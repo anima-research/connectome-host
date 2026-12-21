@@ -15,10 +15,11 @@ import {
 } from '../src/framework-agent-config.js';
 import { validateRecipe } from '../src/recipe.js';
 import { codexWindowTokens, getDefaultModelLimits } from '../src/model-limits.js';
+import { clearModelFacts, installModelFacts } from '../src/model-facts.js';
 import { SubagentModule, describeSubagentLaunch } from '../src/modules/subagent-module.js';
 
 const DROP_BLOCK = { prefix_mismatch_behavior: 'drop_block' };
-const BOUND = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowShownByRefusal: true };
+const BOUND = { binds: true, dropBlock: true, thinksWithoutConfig: true };
 const BOUND_NO_CONTROL = { binds: true, dropBlock: false, thinksWithoutConfig: true };
 const UNREACHED = { binds: true, dropBlock: false, thinksWithoutConfig: false };
 const THINKS_UNBOUND = { binds: false, dropBlock: false, thinksWithoutConfig: true };
@@ -327,6 +328,17 @@ describe('thinkingBindingSettings and the agent config', () => {
       expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false }, physicalWindowTokens: 1_000_000 });
     }
     expect(thinkingBindingSettings('claude-opus-5-6', 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+  });
+
+  test('a Claude model with no row binds, and gets a window once the Models API has given its limits (R1-1)', () => {
+    try {
+      expect(thinkingBindingSettings('claude-opus-6', 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+      installModelFacts('claude-opus-6', { id: 'claude-opus-6', readAt: '2026-12-20', maxInputTokens: 2_000_000, maxOutputTokens: 128_000 });
+      expect(thinkingBindingSettings('claude-opus-6', 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false }, physicalWindowTokens: 2_000_000 });
+      expect(thinkingBindingSettings('claude-opus-6', 'bedrock')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
+    } finally {
+      clearModelFacts();
+    }
   });
 
   test('a model that doesn\'t bind gets its window alone on anthropic, where the host has one', () => {

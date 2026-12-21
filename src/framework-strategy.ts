@@ -7,9 +7,9 @@ import {
   type SubconsciousConfig,
 } from '@animalabs/agent-framework';
 import { AutobiographicalStrategy as HostAutobiographicalStrategy } from '@animalabs/context-manager';
-import type { Recipe, RecipeKvUnifiedConfig, RecipeStrategy } from './recipe.js';
+import { resolveProvider, type Recipe, type RecipeKvUnifiedConfig, type RecipeStrategy } from './recipe.js';
 import { anthropicCacheReadMultiplier, openaiCacheMultipliers } from './call-pricing.js';
-import { resolvePromptCaching } from './framework-agent-config.js';
+import { resolvePromptCaching, thinkingBindingSettings } from './framework-agent-config.js';
 import { memoryDefaults } from './memory-defaults.js';
 import { defaultRecentWindowTokens, headWindowTokens } from './recipe-fit.js';
 import { FrontdeskStrategy } from './strategies/frontdesk-strategy.js';
@@ -201,6 +201,13 @@ export function buildConversationsConfig(
  * per fork (the `conversations` pattern), so a fork reuses the resident's
  * fold state and rendering. Without it the framework refuses forks unless
  * the resident runs a passthrough strategy.
+ *
+ * A reader on a model of its own gets that model's window and thinking
+ * binding, by the rules the resident's are set by (thinkingBindingSettings).
+ * A recipe can't state them, and without them the framework gives a
+ * persistent reader none and a fork the resident's, which are another
+ * model's. `binds: false` is stated where the reader's model doesn't bind, so
+ * a fork doesn't keep a binding resident's.
  */
 export function buildSubconsciousConfig(
   recipe: Recipe,
@@ -210,8 +217,11 @@ export function buildSubconsciousConfig(
 ): SubconsciousConfig | undefined {
   const sub = recipe.subconscious;
   if (!sub) return undefined;
-  if (sub.reader !== 'forks') return sub;
-  return { ...sub, strategyFactory: () => buildFrameworkStrategy(recipe, model, timeZone, extensions) };
+  const own = sub.model !== undefined && sub.model !== model
+    ? { thinkingBinding: { binds: false }, ...thinkingBindingSettings(sub.model, resolveProvider(recipe)) }
+    : {};
+  if (sub.reader !== 'forks') return { ...sub, ...own };
+  return { ...sub, ...own, strategyFactory: () => buildFrameworkStrategy(recipe, model, timeZone, extensions) };
 }
 
 /**

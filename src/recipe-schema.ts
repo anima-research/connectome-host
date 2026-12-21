@@ -857,8 +857,9 @@ const agentShape = {
    * which with prompt caching on are only those after the last cache marker.
    * On a model whose thinking binds and whose window the host passes, through
    * the Anthropic API (`thinkingBindingSettings` in framework-agent-config.ts
-   * says which, from `modelThinking`), the framework doesn't break a turn's
-   * stream at it; the window still does.
+   * says which: a binding model, by `modelThinking`, that the host has limits
+   * for, by model-limits.ts), the framework doesn't break a turn's stream at
+   * it; the window still does.
    */
   maxStreamTokens: aboveZero('a positive number (finite)').optional(),
   /** Per-agent context compile budget (input tokens), which holds
