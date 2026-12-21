@@ -1775,8 +1775,9 @@ const instructions = z.strictObject({
    */
   header: text().optional(),
   /**
-   * Truncate content beyond this many bytes, appending a
-   * "[truncated: first N of M bytes]" marker (N may sit up to 3 bytes
+   * Truncate content beyond this many bytes, with a notice that the text
+   * is cut after the header and a
+   * "[truncated: first N of M bytes]" marker after it (N may sit up to 3 bytes
    * under the cap when a multibyte character straddles it). Reads ask for
    * no more than this. Default 32768.
    */
