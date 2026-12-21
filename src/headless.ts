@@ -11,9 +11,10 @@
  *
  * process.stdout.write and process.stderr.write are redirected to
  * {DATA_DIR}/headless.log so the IPC channel is the only structured output
- * path (parent uses the socket, not pipes).  Bun's console.* writes to file
- * descriptors 1 and 2 directly, not through those methods, so console lines
- * go wherever those descriptors point: for a fleet child, the startup.log
+ * path (parent uses the socket, not pipes).  console.*, which in headless
+ * mode is the host's own (headless-console.ts), writes to file descriptors 1
+ * and 2 itself, not through those methods, so console lines go wherever
+ * those descriptors point: for a fleet child, the startup.log
  * its parent opened.  console.error and console.warn lines are written to
  * headless.log as well, from the moment the data directory is set up (main() buffers them until the log is
  * open), since /bug reads a headless host's errors from that file; log,
@@ -143,7 +144,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   mkdirSync(dataDir, { recursive: true });
   selfRestart.attachHeadless();
 
-  // Bun's console.* bypasses these methods and writes to descriptors 1 and 2,
+  // The host's console.* bypasses these methods and writes to descriptors 1 and 2,
   // which for a fleet child are its startup.log; console.error and
   // console.warn are routed here as well, below.
   //
@@ -399,10 +400,10 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   else if (atStart instanceof Error) log(`headless.log is over ${HEADLESS_LOG_MAX_BYTES} bytes and couldn't be moved to headless.log.1: ${atStart.message}`);
   const recipeWarnings = takeRecipeWarnings();
 
-  // Bun's console writes to the descriptors itself (above), so what the host
-  // and agent-framework say through console.error and console.warn never
-  // reached this log, and /bug, which reads this log in headless mode for
-  // its host-error tags and shapes, saw none of it. What was said while the
+  // The console writes to the descriptors itself (above), so what the host
+  // and agent-framework say through console.error and console.warn would not
+  // reach this log, and /bug, which reads this log in headless mode for its
+  // host-error tags and shapes, would see none of it. What was said while the
   // host booted, which main() buffered (headless-boot-console.ts: an MCPL
   // server that failed to connect, an update audit), is written first, after
   // the session marker, so /bug counts it as this run's; from here each line

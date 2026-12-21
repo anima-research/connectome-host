@@ -144,8 +144,9 @@ under the working directory):
   `journalctl --user -u <unit>`. Those file names are conventions of the plist
   or the unit, and the host does not create them. `--headless` sends
   `process.stdout.write` and `process.stderr.write` to `data/headless.log`,
-  beside `headless.pid` and `ipc.sock`. But Bun's `console.*` bypasses those
-  methods. So `console.error` and `console.log` lines, such as
+  beside `headless.pid` and `ipc.sock`. But `console.*`, which in headless
+  mode is the host's own, bypasses those methods and writes to the
+  descriptors itself. So `console.error` and `console.log` lines, such as
   `[inference-failed]`, `[routeSpeech]` and `[webui] listening …`, still reach
   the supervisor's stdout and stderr. `console.error` and `console.warn` lines
   are written to `headless.log` as well, from the moment the data directory
