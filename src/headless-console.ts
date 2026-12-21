@@ -1,12 +1,11 @@
 // https://github.com/anima-research/connectome-host/issues/836
 // https://nodejs.org/api/console.html
 // https://nodejs.org/api/util.html#utilformatwithoptionsinspectoptions-format-args
-import { StringDecoder } from 'node:string_decoder';
 import { formatWithOptions, inspect, type InspectOptions } from 'node:util';
 
 export type ConsoleStream = 'stdout' | 'stderr';
 
-export interface ConsoleSaid { method: string; stream: ConsoleStream; text: string; at: string; printed: number; whole: boolean }
+export interface ConsoleSaid { method: string; text: string; at: string; printed: number }
 
 export type ConsolePrint = (stream: ConsoleStream, said: string | Uint8Array, at: string, whole: boolean) => number | void;
 
@@ -115,17 +114,12 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
   let indent = '';
   const counts = new Map<string, number>();
   const timers = new Map<string, number>();
-  const written = new StringDecoder('utf8');
   const render = (args: unknown[]): string => formatWithOptions(CONSOLE_INSPECT, ...args);
-  const tell = (method: string, stream: ConsoleStream, said: string | Uint8Array, whole: boolean): void => {
+  const say = (method: string, stream: ConsoleStream, line: string): void => {
+    const text = `${indent === '' ? line : `${indent}${line.replaceAll('\n', `\n${indent}`)}`}\n`;
     const at = new Date().toISOString();
-    const printed = print(stream, said, at, whole) ?? (typeof said === 'string' ? Buffer.byteLength(said) : said.byteLength);
-    const text = typeof said === 'string' ? said : written.write(Buffer.from(said.buffer, said.byteOffset, said.byteLength));
-    if (watchers.size === 0) return;
-    for (const watch of watchers) watch({ method, stream, text, at, printed, whole });
-  };
-  const say = (method: string, stream: ConsoleStream, text: string): void => {
-    tell(method, stream, `${indent === '' ? text : `${indent}${text.replaceAll('\n', `\n${indent}`)}`}\n`, true);
+    const printed = print(stream, text, at, true) ?? Buffer.byteLength(text);
+    for (const watch of watchers) watch({ method, text, at, printed });
   };
   const elapsed = (label: string): string | null => {
     const start = timers.get(label);
@@ -193,7 +187,7 @@ export function consoleAdapter(print: ConsolePrint): ConsoleAdapter {
     write(...data) {
       if (data.length === 0) writable(undefined);
       const bytes = Buffer.concat(data.map(writable));
-      tell('write', 'stdout', bytes, false);
+      print('stdout', bytes, new Date().toISOString(), false);
       return bytes.byteLength;
     },
   };
