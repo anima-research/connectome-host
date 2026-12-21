@@ -49,3 +49,23 @@ be mounted at the top level, not through a subvolume mount. Links, special
 files, extended attributes, external Git stores, shared writable trees,
 fleets, remote recipes, extensions and unrestricted workspace writes aren't
 supported. Keep rotating credentials outside the selected trees.
+
+## Generations
+
+A generation is one private directory. `items` holds independent copies,
+`manifest.json` describes their exact names, metadata and SHA-256 digests,
+and `COMPLETE` hashes that manifest. An empty directory, an absent optional
+file and a zero-byte file differ. File modification times use nanoseconds.
+Don't select a `.connectome-part-*` directory, even with a completion file.
+
+Verification opens a disposable writable copy of each session with the
+installed Chronicle, refuses any recovery report and checks branches,
+sequence and close. It never opens the original or the archive as a store.
+That doesn't test every blob reference, conversation load or restart.
+Capture repeats these probes when checking the finished stage. Allow room
+for a full copy plus verification scratch. On filesystems with dynamic
+inodes only the block count can be checked in advance. After interruption
+or a cleanup warning, inspect leftover private staging directories and
+discard them once maintenance has stopped. Keep the generation
+private: it can contain credentials and Git history. Hashes neither encrypt
+nor authenticate it; keep the digest independently.
