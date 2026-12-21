@@ -181,14 +181,16 @@ connection carries one request line and gets one answer line, then closes:
   from its `process:received` trace, which agent-framework emits as the event
   is queued, to its `process:completed`, except a `tool-result`, which can end
   without the second. An event whose handling threw never has the second
-  either, so it also ends when a later event that isn't an `external-message`
-  completes: the queue handles one event at a time and only an
-  `external-message` goes ahead of older ones, so such a completion means
-  everything queued before it has finished. The host follows these traces
-  from before the framework starts, apart from the boot replay it keeps for
-  its first client, so a replay cut at its cap loses none. This covers only
-  what `pushEvent` queues: a coalesced delivery, below, is never traced as
-  received.
+  either, so it also ends when a later event that is still counted here
+  completes, unless that event is an `external-message`: the queue handles
+  one event at a time and only an `external-message` goes ahead of older ones,
+  so such a completion means everything queued before it has finished. A
+  completion of a `tool-result`, or of an event whose `process:received` was
+  never seen, such as a coalesced delivery, doesn't end it. The host follows
+  these traces from before the framework starts, apart from the boot replay
+  it keeps for its first client, so a replay cut at its cap loses none. This
+  covers only what `pushEvent` queues: a coalesced delivery, below, is never
+  traced as received.
   `processing-unseen` is the one case where that history can't say:
   agent-framework replays only the first 1,000 traces `create()` emitted,
   and when it says it dropped some while events were already queued, one of
@@ -196,10 +198,11 @@ connection carries one request line and gets one answer line, then closes:
   `processing-unseen` until the framework has completed an event queued
   after `create()` returned that isn't an `external-message`: the queue
   takes everything queued before such an event first, while an
-  `external-message` can go ahead of older events. Until such an event
-  comes, the host stays busy; stop it the ordinary way. `notices` is a
-  post the notices module is making, and `tts-relay` an interruption the
-  voice relay is still handling.
+  `external-message` can go ahead of older events. A `tool-result` whose
+  `process:received` the host saw counts here, unlike for a thrown event
+  above. Until such an event comes, the host stays busy; stop it the
+  ordinary way. `notices` is a post the notices module is making, and
+  `tts-relay` an interruption the voice relay is still handling.
 - `gate` is the event gate holding work. Beside what it is deciding now,
   that is a wake it holds on a timer, as an agent's `healthSnapshot()`
   `upcomingWakes` lists it: a `debounce` batch, a `judge-batch` in its
