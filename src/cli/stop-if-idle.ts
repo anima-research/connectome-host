@@ -12,6 +12,9 @@ import { installCommandAt } from '../update/install-command-name.js';
 
 export const STOP_IF_IDLE_USAGE = 'connectome stop-if-idle [--data-dir <absolute path>]';
 
+/** The package's connectome-host looks for no install, so --data-dir isn't optional there. */
+export const STOP_IF_IDLE_PACKAGE_USAGE = 'connectome-host stop-if-idle --data-dir <absolute path>';
+
 export const STOP_IF_IDLE_EXIT = { stopped: 0, other: 1, usage: 2, busy: 3 } as const;
 
 export const STOP_IF_IDLE_WAIT_MS = 180_000;
@@ -38,7 +41,7 @@ export async function stopIfIdle(ctx: CliContext, waitMs = STOP_IF_IDLE_WAIT_MS)
   const asked = parse(ctx.argv);
   if (typeof asked === 'string' || (ctx.root === null && asked.dataDir === undefined)) {
     const why = typeof asked === 'string' ? asked : 'the package\'s connectome-host looks for no install, so name the host\'s data directory with --data-dir';
-    ctx.err(`connectome: ${why}. usage: ${STOP_IF_IDLE_USAGE.replace(/^connectome/, () => typed)}`);
+    ctx.err(`connectome: ${why}. usage: ${ctx.root === null ? STOP_IF_IDLE_PACKAGE_USAGE : STOP_IF_IDLE_USAGE.replace(/^connectome/, () => typed)}`);
     return STOP_IF_IDLE_EXIT.usage;
   }
   const print = (result: CliResult): number => {

@@ -81,6 +81,13 @@ test('words it doesn\'t take exit 2 before any host is asked, and print nothing 
   const outside = await run(null, []);
   expect(outside.status).toBe(2);
   expect(outside.err[0]).toContain('name the host\'s data directory with --data-dir');
+  expect(outside.err[0]).toEndWith('usage: connectome-host stop-if-idle --data-dir <absolute path>');
+  for (const argv of [['now'], ['--data-dir', 'relative/data']]) {
+    const wrong = await run(null, argv);
+    expect(wrong.status).toBe(2);
+    expect(wrong.err[0]).toEndWith('usage: connectome-host stop-if-idle --data-dir <absolute path>');
+  }
+  expect((await run(root, ['now'])).err[0]).toEndWith(`stop-if-idle [--data-dir <absolute path>]`);
   expect(asked).toEqual([]);
 });
 
