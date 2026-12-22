@@ -180,7 +180,8 @@ export function takeLock(root: string, ops: LauncherOps): void {
       if (ops.pidAlive(holder.pid) && (holder.bootId === null || bootId === null || holder.bootId === bootId)) {
         throw new LockHeld(
           `Another start or maintenance job for this install holds its lock (${lock}): process ${holder.pid}, since ${holder.at}. ` +
-          'Wait for maintenance to finish or stop the running host. Do not remove a live lock.',
+          'Wait for maintenance to finish or stop the running host. Do not remove a live lock. ' +
+          `If you confirm that process ${holder.pid} is neither this install's host nor a maintenance job, the lock is stale and you may remove the lock file.`,
         );
       }
       if (attempt > 0) {
