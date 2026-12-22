@@ -1,14 +1,14 @@
-import { test, expect, spyOn } from 'bun:test';
+import { expect, spyOn } from 'bun:test';
 import fs, { appendFileSync, chmodSync, readdirSync, unlinkSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { SessionManager } from '../src/session-manager';
-import { fixture } from './backup-fixture';
+import { offlineTest, fixture } from './backup-fixture';
 import { plan } from '../src/backup/layout';
 import { inventory } from '../src/backup/inventory';
 import { capture, verify } from '../src/backup/generation';
 
-test('copies independent bytes and probes both sessions without opening either master', () => {
+offlineTest('copies independent bytes and probes both sessions without opening either master', () => {
   const { data, work, destination } = fixture({ mounts: [
     { name: 'one', path: './input', mode: 'read-only' },
     { name: 'two', path: './work', mode: 'read-write', backend: 'direct' },
@@ -37,7 +37,7 @@ test('copies independent bytes and probes both sessions without opening either m
   expect(() => verify(layout, destination)).toThrow();
 }, 30000);
 
-test('a torn log is neither repaired nor published', () => {
+offlineTest('a torn log is neither repaired nor published', () => {
   const { data, work, destination, vault } = fixture();
   const ro = join(work, 'ro');
   mkdirSync(ro);
@@ -55,7 +55,7 @@ test('a torn log is neither repaired nor published', () => {
   expect(readFileSync(log).subarray(-4).toString()).toBe('torn');
 }, 20000);
 
-test('close failure leaves no publication and a competing empty destination is never replaced', async () => {
+offlineTest('close failure leaves no publication and a competing empty destination is never replaced', async () => {
   const { data, destination, vault } = fixture(false);
   const layout = plan(null, data, destination);
   const close = JsStore.prototype.close;
@@ -79,7 +79,7 @@ test('close failure leaves no publication and a competing empty destination is n
   expect(() => space(vault, [{ type: 'file', size: Number.MAX_SAFE_INTEGER } as never])).toThrow();
 }, 30000);
 
-test('a missing indexed store and a change during verification both prevent publication', () => {
+offlineTest('a missing indexed store and a change during verification both prevent publication', () => {
   const { data, work, vault, destination } = fixture();
   const layout = plan(null, data, destination);
   const close = JsStore.prototype.close;
@@ -97,7 +97,7 @@ test('a missing indexed store and a change during verification both prevent publ
   expect(readdirSync(vault)).toEqual([]);
 }, 30000);
 
-test('copy compares the streamed hash even on a same-size change; COMPLETE binds exact bytes', async () => {
+offlineTest('copy compares the streamed hash even on a same-size change; COMPLETE binds exact bytes', async () => {
   const { copyFile } = await import('../src/backup/copy');
   const { data, work, vault, destination } = fixture();
   const layout = plan(null, data, destination);
@@ -112,7 +112,7 @@ test('copy compares the streamed hash even on a same-size change; COMPLETE binds
   expect(() => verify(layout, destination)).toThrow('verification mismatch');
 }, 30000);
 
-test('a completed stage left by SIGKILL before rename is not a generation', () => {
+offlineTest('a completed stage left by SIGKILL before rename is not a generation', () => {
   const { data, vault, destination } = fixture(false);
   const layout = plan(null, data, destination);
   const before = inventory(layout);
@@ -135,7 +135,7 @@ test('a completed stage left by SIGKILL before rename is not a generation', () =
   expect(() => verify(layout, stage)).toThrow('incomplete generation');
 }, 30000);
 
-test('dynamic inode counts allow capture; exhausted inodes and ENOSPC stop it', async () => {
+offlineTest('dynamic inode counts allow capture; exhausted inodes and ENOSPC stop it', async () => {
   const { space } = await import('../src/backup/copy');
   const { data, vault, destination } = fixture(false);
   const layout = plan(null, data, destination);

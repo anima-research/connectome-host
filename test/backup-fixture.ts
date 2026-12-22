@@ -1,15 +1,23 @@
-import { afterEach } from 'bun:test';
+import { afterEach, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+export function fixtureDisk(stat = statfsSync) {
+  return [tmpdir(), '/tmp', '/var/tmp'].find(dir => {
+    try { return [0xef53, 0x58465342, 0x9123683e].includes(stat(dir).type >>> 0); }
+    catch { return false; }
+  });
+}
+
+const disk = process.platform === 'linux' ? fixtureDisk() : undefined;
+export const offlineTest = test.skipIf(!disk);
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '${WORK}', backend: 'direct', mode: 'read-write' }] }) {
-  const disk = [tmpdir(), '/tmp', '/var/tmp'].find(dir => [0xef53, 0x58465342, 0x9123683e].includes(statfsSync(dir).type >>> 0));
-  if (!disk) throw new Error('Offline fixtures need an ext4, XFS or Btrfs temporary directory');
-  const cwd = mkdtempSync(join(disk, 'offline-'));
+  const cwd = mkdtempSync(join(disk!, 'offline-'));
   dirs.push(cwd);
   const data = join(cwd, 'data');
   const work = join(cwd, 'work');

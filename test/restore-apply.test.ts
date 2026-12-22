@@ -1,17 +1,17 @@
-import { test, expect, spyOn } from 'bun:test';
+import { expect, spyOn } from 'bun:test';
 import fs, {
   chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
-import { fixture, restore } from './backup-fixture';
+import { offlineTest, fixture, restore } from './backup-fixture';
 import { plan } from '../src/backup/layout';
 import { capture } from '../src/backup/generation';
 import { inventory } from '../src/backup/inventory';
 import { digest } from '../src/backup/files';
 import { SessionManager } from '../src/session-manager';
 
-test('in-place restore rewinds messages and dirty files together across a mock reboot', () => {
+offlineTest('in-place restore rewinds messages and dirty files together across a mock reboot', () => {
   const { cwd, data, destination, work, boot } = fixture();
   const manager = new SessionManager(data);
   const id = manager.getActiveSession()!.id;
@@ -58,7 +58,7 @@ test('in-place restore rewinds messages and dirty files together across a mock r
 }, 60000);
 
 for (const step of ['delete', 'root', 'post-check']) {
-  test('SIGKILL at ' + step + ' inhibits boot and interrupted rollback can be repeated', () => {
+  offlineTest('SIGKILL at ' + step + ' inhibits boot and interrupted rollback can be repeated', () => {
     const { data, work, destination, cwd, boot } = fixture();
     const layout = plan(null, data, destination);
     writeFileSync(join(work, 'dirty'), 'N');
@@ -90,7 +90,7 @@ for (const step of ['delete', 'root', 'post-check']) {
   }, 60000);
 }
 
-test('a damaged preimage keeps the guard and refuses rollback before further changes', async () => {
+offlineTest('a damaged preimage keeps the guard and refuses rollback before further changes', async () => {
   const { data, work, destination, cwd } = fixture();
   const layout = plan(null, data, destination);
   capture(layout, destination);
@@ -112,7 +112,7 @@ test('a damaged preimage keeps the guard and refuses rollback before further cha
   }
 }, 30000);
 
-test('after preimage publication rollback needs target space but no writable vault or second preimage', async () => {
+offlineTest('after preimage publication rollback needs target space but no writable vault or second preimage', async () => {
   const { data, work, destination, vault, boot } = fixture();
   const { apply, rollback } = await import('../src/backup/restore');
   const { offline } = await import('../src/backup/offline');
@@ -150,7 +150,7 @@ test('after preimage publication rollback needs target space but no writable vau
   }
 }, 30000);
 
-test('an unwritable incoming directory refuses apply before intent', () => {
+offlineTest('an unwritable incoming directory refuses apply before intent', () => {
   const { cwd, data, work, destination } = fixture();
   const layout = plan(null, data, destination);
   mkdirSync(join(work, 'ro'), { mode: 0o555 });

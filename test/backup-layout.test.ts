@@ -1,9 +1,9 @@
-import { test, expect } from 'bun:test';
+import { expect } from 'bun:test';
 import { join, resolve } from 'node:path';
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { fixture } from './backup-fixture';
+import { offlineTest, fixture } from './backup-fixture';
 
-test('the mock host records resolved mounts; offline planning uses its cwd and rejects overlap and links', async () => {
+offlineTest('the mock host records resolved mounts; offline planning uses its cwd and rejects overlap and links', async () => {
   const { data, work, destination, cwd, recipe } = fixture();
   const record = JSON.parse(readFileSync(join(data, '.host-backup/layout.json'), 'utf8'));
   expect(record.cwd).toBe(cwd);
@@ -31,7 +31,7 @@ test('the mock host records resolved mounts; offline planning uses its cwd and r
   expect(() => plan(null, data, destination)).toThrow('launch recipe changed');
 }, 20000);
 
-test('disabled and default mounts differ; failed startup expires backup and orphan stores fail closed', async () => {
+offlineTest('disabled and default mounts differ; failed startup expires backup and orphan stores fail closed', async () => {
   const { plan } = await import('../src/backup/layout');
   const { sessions } = await import('../src/backup/inventory');
   for (const enabled of [false, true]) {
@@ -45,7 +45,7 @@ test('disabled and default mounts differ; failed startup expires backup and orph
   }
 }, 30000);
 
-test('a symlinked start expires the real binding without blocking startup', async () => {
+offlineTest('a symlinked start expires the real binding without blocking startup', async () => {
   const { cwd, data, destination, env, boot } = fixture();
   const { plan } = await import('../src/backup/layout');
   env.DATA_DIR = join(cwd, 'alias');
@@ -60,7 +60,7 @@ test('a symlinked start expires the real binding without blocking startup', asyn
   expect(() => boot()).toThrow('Check .host-backup ownership');
 }, 30000);
 
-test('rejects runtime artifacts, update scratch, credential overlap, bind and nested mounts', async () => {
+offlineTest('rejects runtime artifacts, update scratch, credential overlap, bind and nested mounts', async () => {
   const { data, work, destination, boot, env } = fixture();
   const { plan } = await import('../src/backup/layout');
   const { inventory } = await import('../src/backup/inventory');
@@ -80,7 +80,7 @@ test('rejects runtime artifacts, update scratch, credential overlap, bind and ne
   expect(() => plan(null, data, destination)).toThrow('unsafe scope');
 }, 30000);
 
-test('Codex auth is protected at the host home or CODEX_HOME even before login', async () => {
+offlineTest('Codex auth is protected at the host home or CODEX_HOME even before login', async () => {
   const { cwd, data, destination, env, boot } = fixture();
   const { plan } = await import('../src/backup/layout');
   expect(plan(null, data, destination).protected).toContain(join(cwd, '.codex/auth.json'));
@@ -90,7 +90,7 @@ test('Codex auth is protected at the host home or CODEX_HOME even before login',
   expect(() => plan(null, data, destination, true)).toThrow('unsafe scope');
 }, 30000);
 
-test('an unmanaged fleet auto-starts a real child but leaves no usable child layout', async () => {
+offlineTest('an unmanaged fleet auto-starts a real child but leaves no usable child layout', async () => {
   const { cwd, data, recipe, env, destination } = fixture(false);
   const { plan } = await import('../src/backup/layout');
   expect(plan(null, data, destination).root).toBeNull();
@@ -117,7 +117,7 @@ test('an unmanaged fleet auto-starts a real child but leaves no usable child lay
   expect(readFileSync(join(child, 'headless.log'), 'utf8')).toContain('Offline backup unavailable: unsupported profile');
 }, 40000);
 
-test('unsupported profiles never replace the binding; managed extra state belongs to this install', async () => {
+offlineTest('unsupported profiles never replace the binding; managed extra state belongs to this install', async () => {
   const { data, work, cwd, destination, recipe } = fixture();
   const { recordLayout, plan } = await import('../src/backup/layout');
   const doc = JSON.parse(readFileSync(recipe, 'utf8'));
@@ -142,7 +142,7 @@ test('unsupported profiles never replace the binding; managed extra state belong
   expect(() => plan(root, data, destination)).toThrow('wrong installation');
 }, 20000);
 
-test('offline index follows the switched session and validates its import sidecar', async () => {
+offlineTest('offline index follows the switched session and validates its import sidecar', async () => {
   const { data } = fixture();
   const { SessionManager } = await import('../src/session-manager');
   const { JsStore } = await import('@animalabs/chronicle');

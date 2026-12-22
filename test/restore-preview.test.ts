@@ -1,9 +1,9 @@
-import { test, expect } from 'bun:test';
+import { expect } from 'bun:test';
 import { lstatSync, mkdirSync, readdirSync, unlinkSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { SessionManager } from '../src/session-manager';
-import { fixture, restore } from './backup-fixture';
+import { offlineTest, fixture, restore } from './backup-fixture';
 import { capture } from '../src/backup/generation';
 import { plan } from '../src/backup/layout';
 import { digest } from '../src/backup/files';
@@ -21,7 +21,7 @@ function snapshot(paths: string[]) {
   return state;
 }
 
-test('preview lists deletions and replacements even with a damaged local index; never writes targets', () => {
+offlineTest('preview lists deletions and replacements even with a damaged local index; never writes targets', () => {
   const { cwd, data, work, destination } = fixture();
   const layout = plan(null, data, destination);
   capture(layout, destination);
@@ -41,7 +41,7 @@ test('preview lists deletions and replacements even with a damaged local index; 
   expect(restore(cwd, data, '--from', destination).status).toBe(1);
 }, 30000);
 
-test('rejects recomputed digests for a foreign binding, traversal or version, and extra payload', () => {
+offlineTest('rejects recomputed digests for a foreign binding, traversal or version, and extra payload', () => {
   const { cwd, data, destination, work } = fixture();
   writeFileSync(join(work, 'content'), 'original');
   capture(plan(null, data, destination), destination);
@@ -83,7 +83,7 @@ test('rejects recomputed digests for a foreign binding, traversal or version, an
   expect(restore(cwd, data, '--from', destination).status).toBe(1);
 }, 30000);
 
-test('a live local Chronicle store blocks preview even without a running host', () => {
+offlineTest('a live local Chronicle store blocks preview even without a running host', () => {
   const { cwd, data, destination } = fixture();
   capture(plan(null, data, destination), destination);
   const manager = new SessionManager(data);

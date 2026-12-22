@@ -1,7 +1,7 @@
-import { test, expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { chmodSync, cpSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fixture } from './backup-fixture';
+import { offlineTest, fixtureDisk, fixture } from './backup-fixture';
 import { lockData } from '../src/backup/guard';
 import { installPaths } from '../src/update/contract';
 import { RELEASE_HOST, machineOps, releaseLock, takeLock } from '../src/update/launcher';
@@ -13,7 +13,7 @@ function run(cwd: string, entry: string, ...args: string[]) {
   return { status: result.exitCode, stderr: result.stderr.toString(), json: JSON.parse(result.stdout.toString()) };
 }
 
-test('package backup parses before lookup, refuses a racing start and never overwrites', () => {
+offlineTest('package backup parses before lookup, refuses a racing start and never overwrites', () => {
   const { data, cwd, destination } = fixture();
   const backup = (...args: string[]) => run(cwd, cli, '--data-dir', data, ...args);
   for (const args of [[], ['--to', '.'], ['--to', destination, '--force'], ['--to', destination, '--to', destination]]) {
@@ -29,7 +29,7 @@ test('package backup parses before lookup, refuses a racing start and never over
   expect(backup('--to', destination)).toMatchObject({ status: 1, json: { result: 'refused', reason: 'destination' } });
 }, 30000);
 
-test('the installed wrapper binds its current release and data; bare access and update marks refuse', () => {
+offlineTest('the installed wrapper binds its current release and data; bare access and update marks refuse', () => {
   const { data, cwd, env, recipe, destination, vault } = fixture(false);
   const root = join(cwd, 'install');
   const release = join(root, 'releases/0.32.0');
@@ -88,7 +88,7 @@ test('the scheduling example skips busy and separates copy and start failures', 
   expect(run(0, 0, 0, 1).stderr.toString()).toContain('backup=0 restart=1');
 });
 
-test('refusals give distinct remedies without printing untrusted contents', () => {
+offlineTest('refusals give distinct remedies without printing untrusted contents', () => {
   const { data, cwd, vault, destination } = fixture(false);
   const check = (reason: string, remedy: string) => {
     const result = run(cwd, cli, '--data-dir', data, '--to', destination);
@@ -109,3 +109,8 @@ test('refusals give distinct remedies without printing untrusted contents', () =
     unlinkSync(join(data, name));
   }
 }, 30000);
+
+test('an overlay-only machine has no offline fixture disk; missing candidates are skipped', () => {
+  expect(fixtureDisk(() => ({ type: 0x794c7630 } as never))).toBeUndefined();
+  expect(fixtureDisk(() => { throw new Error('missing'); })).toBeUndefined();
+});
