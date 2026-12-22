@@ -180,7 +180,8 @@ and all roots, configuration and the vault available throughout.
 
 Apply first saves all current contents, even damaged stores, in a private
 `preimage-*` sibling of the generation and reports the path. This is rollback
-evidence, not a selectable backup. Keep it until you have accepted the
+evidence, not a selectable backup. After `restored`, neither `--from` nor
+`--rollback` accepts it; retain it for manual recovery only while testing the
 restart. The host syncs a pending record before changing targets. This is
 recoverable across roots, **not atomic**. Exit 0 with `restored` means the
 installed contents and fresh store probes checked out and intent cleared.
