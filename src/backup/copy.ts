@@ -25,10 +25,11 @@ export function space(path: string, entries: Entry[], copies = 1) {
   requireSafe(bavail > blocks * BigInt(copies) && (files === 0n || ffree > BigInt(entries.length * copies)), 'insufficient space');
 }
 
-export function withRoots<T>(layout: Layout, work: (paths: string[]) => T): T {
+export function withRoots<T>(layout: Layout, work: (paths: string[]) => T, selected?: Set<number>): T {
   const handles: number[] = [];
   try {
-    const paths = layout.slots.map(slot => {
+    const paths = layout.slots.map((slot, i) => {
+      if (selected && !selected.has(i)) return '';
       const fd = openSync(slot.tree ? slot.path : dirname(slot.path),
         constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       handles.push(fd);

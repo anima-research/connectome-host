@@ -15,14 +15,14 @@ import { CONTROL } from './guard.js';
 import { atomic, canonical, fileHash, identity, inside, mounts, overlap, present, requireSafe, sync } from './files.js';
 
 const path = z.string().min(1);
-const schema = z.strictObject({
+export const layoutSchema = z.strictObject({
   v: z.literal(1), id: z.uuid(), data: path, root: path.nullable(), cwd: path, code: path,
   versions: path, agent: path, recipe: path.nullable(), launchHash: path.nullable(), savedHash: path.nullable(),
   mounts: z.array(z.strictObject({ name: path, path, mode: path, backend: path })),
   sockets: z.array(path), extra: z.array(path), protected: z.array(path),
   slots: z.array(z.strictObject({ role: path, path, tree: z.boolean(), identity: path })).min(1),
 });
-export type Layout = z.infer<typeof schema>;
+export type Layout = z.infer<typeof layoutSchema>;
 
 function versions() {
   const { host, packages } = readHostVersions(HOST_ROOT, false);
@@ -37,7 +37,7 @@ function readLayout(data: string): Layout {
   identity(dir, true);
   const stat = lstatSync(file);
   requireSafe(stat.isFile() && stat.uid === process.getuid!() && stat.nlink === 1 && !(stat.mode & 0o077), 'unsafe layout');
-  return schema.parse(JSON.parse(readFileSync(file, 'utf8')));
+  return layoutSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
 }
 
 export function requestLayout(data: string) {
@@ -118,7 +118,7 @@ export function recordLayout(start: Start) {
   const previous = present(file) ? readLayout(data) : null;
   requireSafe(!previous?.root || previous.root === root, 'managed installation');
   const id = previous?.id ?? randomUUID();
-  const layout = schema.parse({
+  const layout = layoutSchema.parse({
     v: 1, id, data, root, cwd, code: HOST_ROOT, versions: versions(), agent,
     recipe: launch, savedHash, launchHash, extra, mounts: selected, slots,
     protected: [join(cwd, '.env'), join(homedir(), '.claude/.credentials.json'),
@@ -130,6 +130,29 @@ export function recordLayout(start: Start) {
   if (present(stale)) unlinkSync(stale);
   sync(dir);
   sync(data);
+}
+
+function checkFilesystem(path: string, table: ReturnType<typeof mounts>) {
+  const fs = statfsSync(path);
+  requireSafe([0xef53, 0x58465342, 0x9123683e].includes(fs.type >>> 0), 'unsupported filesystem');
+  requireSafe(!table.some(m => m.root !== '/' && inside(path, m.path)), 'bind mount');
+}
+
+export function recoveryLayout(bound: Layout, selected: Set<number>): Layout {
+  const table = mounts();
+  const slots = bound.slots.map((slot, i) => {
+    if (i !== 0 && !selected.has(i)) return slot;
+    const { path, tree } = slot;
+    canonical(path);
+    const dir = tree ? path : dirname(path);
+    checkFilesystem(dir, table);
+    requireSafe(!table.some(m => inside(m.path, path) && (path !== m.path || !tree || m.root !== '/')), 'nested mount');
+    const current = identity(dir, i === 0);
+    const withoutMode = (id: string) => id.slice(0, id.lastIndexOf(':'));
+    requireSafe(withoutMode(current) === withoutMode(slot.identity), 'changed root');
+    return { ...slot, identity: current };
+  });
+  return { ...bound, slots };
 }
 
 export function plan(root: string | null, data: string, destination: string, restore = false, table = mounts()) {
@@ -148,9 +171,7 @@ export function plan(root: string | null, data: string, destination: string, res
   const reserved = [HOST_ROOT, ...layout.protected, ...(root ? [root] : []), ...(recipe ? [recipe] : [])];
   for (const path of [...layout.protected, cwd]) canonical(path);
   for (const path of [dirname(destination), ...slots.map(s => s.tree ? s.path : dirname(s.path))]) {
-    const fs = statfsSync(path);
-    requireSafe([0xef53, 0x58465342, 0x9123683e].includes(fs.type >>> 0), 'unsupported filesystem');
-    requireSafe(!table.some(m => m.root !== '/' && inside(path, m.path)), 'bind mount');
+    checkFilesystem(path, table);
   }
   for (const [i, slot] of slots.entries()) {
     const { path, tree } = slot;

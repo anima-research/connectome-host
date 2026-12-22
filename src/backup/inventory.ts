@@ -32,9 +32,10 @@ export function names(dir: string) {
   return list;
 }
 
-export function inventory(layout: Layout, items?: string): Entry[] {
+export function inventory(layout: Layout, items?: string, selected?: Set<number>): Entry[] {
   const entries: Entry[] = [];
   for (const [slot, target] of layout.slots.entries()) {
+    if (selected && !selected.has(slot)) continue;
     const base = items ? join(items, String(slot)) : target.path;
     if (!target.tree && !present(base)) continue;
     function visit(path: string) {

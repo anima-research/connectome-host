@@ -6,7 +6,7 @@ import { JsStore } from '@animalabs/chronicle';
 import { copyEntries, publish, space, withRoots } from './copy.js';
 import { digest, fileHash, identity, present, requireSafe, sync } from './files.js';
 import { inventory, metadata, names, sessions, type Entry } from './inventory.js';
-import { plan, type Layout } from './layout.js';
+import { layoutSchema, plan, type Layout } from './layout.js';
 import { CONTROL } from './guard.js';
 
 type Kind = 'backup' | 'preimage';
@@ -93,7 +93,7 @@ function privateFile(path: string) {
   return readFileSync(path);
 }
 
-function check(layout: Layout, dir: string, kind: Kind) {
+export function generationHeader(dir: string, kind: Kind) {
   identity(dir, true);
   match(names(dir), ['COMPLETE', 'items', 'manifest.json']);
   const bytes = privateFile(join(dir, 'manifest.json'));
@@ -101,10 +101,24 @@ function check(layout: Layout, dir: string, kind: Kind) {
   match(privateFile(join(dir, 'COMPLETE')).toString(), hash);
   const record = JSON.parse(bytes.toString());
   match(record.kind, kind);
+  return { bytes, hash, record, layout: layoutSchema.parse(record.layout) };
+}
+
+function check(layout: Layout, dir: string, kind: Kind) {
+  const { bytes, hash, record } = generationHeader(dir, kind);
   match(record.layout, layout);
   const actual = manifest(layout, join(dir, 'items'), dirname(dir), record.generation, record.started, record.ended, kind);
   match(bytes, Buffer.from(JSON.stringify(actual)));
   return { manifest: actual, hash };
+}
+
+export function verifyPreimage(dir: string, hash: string) {
+  const header = generationHeader(dir, 'preimage');
+  match(header.hash, hash);
+  const saved = check(header.layout, dir, 'preimage');
+  match(saved.hash, hash);
+  match(inventory(header.layout, join(dir, 'items')), saved.manifest.entries);
+  return saved.manifest;
 }
 
 export function verify(layout: Layout, dir: string, kind: Kind = 'backup') {

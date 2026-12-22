@@ -8,11 +8,13 @@ import { machineOps, readInstallRecord, releaseLock, RELEASE_HOST, takeLock } fr
 import { lockData } from './guard.js';
 import { SafetyError } from './files.js';
 
-function checkInstall(root: string, data: string) {
+function checkInstall(root: string, data: string, recovering: boolean) {
   const record = readInstallRecord(root);
+  if (record.dataDir !== data) throw new SafetyError('wrong installation');
+  if (recovering) return;
   const { mark, current, journal } = installPaths(root);
   const version = readCurrent(root);
-  if (record.dataDir !== data || !version || realpathSync(current) !== realpathSync(releaseDir(root, version)) ||
+  if (!version || realpathSync(current) !== realpathSync(releaseDir(root, version)) ||
       realpathSync(join(current, RELEASE_HOST)) !== realpathSync(HOST_ROOT)) throw new SafetyError('wrong installation');
   const lines = readJournal(root);
   if (lstatSync(mark, { throwIfNoEntry: false }) || pendingGoBack(lines) || unfinishedTrial(lines, version) ||
@@ -28,7 +30,7 @@ function checkInstall(root: string, data: string) {
 export function offline<T>(root: string | null, data: string, work: () => T, rollback = false): T {
   if (root) takeLock(root, machineOps());
   try {
-    if (root) checkInstall(root, data);
+    if (root) checkInstall(root, data, rollback);
     const unlock = lockData(data, rollback ? 'rollback' : 'offline');
     try {
       return work();

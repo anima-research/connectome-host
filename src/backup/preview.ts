@@ -11,6 +11,11 @@ export function key(entry: Entry) {
   return entry.slot + ':' + entry.path;
 }
 
+export function keepRootModes(entries: Entry[], before: Entry[]) {
+  const modes = new Map(before.filter(e => !e.path && e.type === 'directory').map(e => [e.slot, e.mode]));
+  return entries.map(e => !e.path && e.type === 'directory' ? { ...e, mode: modes.get(e.slot)! } : e);
+}
+
 export function differences(layout: Layout, before: Entry[], after: Entry[]) {
   const local = new Map(before.map(e => [key(e), e]));
   const changes = { add: [] as string[], replace: [] as string[], delete: [] as string[] };
@@ -62,14 +67,14 @@ export function preflight(layout: Layout, before: Entry[], after: Entry[], vault
     if (needed.length) reserve(parent, needed);
   }
   for (const { path, entries } of devices.values()) space(path, entries);
-  return changes;
+  return { changes, changed };
 }
 
 export function preview(layout: Layout, dir: string) {
   return withRoots(layout, () => {
     const { manifest, hash } = verify(layout, dir);
     const before = inventory(layout);
-    const changes = preflight(layout, before, manifest.entries, dirname(dir));
+    const { changes } = preflight(layout, before, manifest.entries, dirname(dir));
     match(plan(layout.root, layout.data, dir, true), layout);
     return {
       generation: manifest.generation, digest: hash, sessions: manifest.index.ids.length, active: manifest.index.active,

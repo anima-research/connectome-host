@@ -8,14 +8,18 @@ import { z } from 'zod';
 import { CONTROL, PENDING } from './guard.js';
 import { copyFile, withRoots } from './copy.js';
 import { atomic, digest, identity, present, requireSafe, sync } from './files.js';
-import { capture, inspect, match, verify } from './generation.js';
+import { capture, inspect, match, verify, verifyPreimage } from './generation.js';
 import { inventory, metadata, type Entry } from './inventory.js';
-import { plan, type Layout } from './layout.js';
-import { key, preflight } from './preview.js';
+import { layoutSchema, plan, recoveryLayout, type Layout } from './layout.js';
+import { key, keepRootModes, preflight } from './preview.js';
 
-const intent = z.strictObject({
+const legacy = z.strictObject({
   v: z.literal(1), id: z.uuid(), layoutHash: z.hash('sha256'), preimage: z.string(), hash: z.hash('sha256'),
 });
+const intent = z.discriminatedUnion('v', [
+  legacy,
+  legacy.extend({ v: z.literal(2), layout: layoutSchema, changed: z.array(z.int().nonnegative()) }),
+]);
 type Intent = z.infer<typeof intent>;
 type Progress = (step: 'intent' | 'delete' | 'root' | 'post-check') => void;
 export class CommitUnknown extends Error {}
@@ -25,11 +29,18 @@ function pending(data: string) {
 }
 
 function readIntent(data: string) {
+  identity(data, true);
   identity(join(data, CONTROL), true);
   const path = pending(data);
   const info = metadata(path);
   requireSafe(!info.dir && info.mode === 0o600, 'invalid restore intent');
-  return intent.parse(JSON.parse(readFileSync(path, 'utf8')));
+  const record = intent.parse(JSON.parse(readFileSync(path, 'utf8')));
+  match(join(dirname(record.preimage), 'preimage-' + record.id), record.preimage);
+  if (record.v === 2) {
+    match(digest(JSON.stringify([record.layout, record.changed])), record.layoutHash);
+    requireSafe(record.changed.every(i => i < record.layout.slots.length), 'invalid restore intent');
+  }
+  return record;
 }
 
 function commit(layout: Layout, expected: Intent) {
@@ -42,10 +53,11 @@ function temporary(root: string, layout: Layout, slot: number, id: string) {
   return join(layout.slots[slot]!.tree ? root : dirname(root), '.restore-' + id + '-' + slot);
 }
 
-function mirror(layout: Layout, roots: string[], id: string, dir: string, before: Entry[], after: Entry[], progress: Progress) {
+function mirror(layout: Layout, roots: string[], id: string, dir: string, before: Entry[], after: Entry[], progress: Progress, selected: Set<number>) {
   const local = new Map(before.map(e => [key(e), e]));
   const wanted = new Map(after.map(e => [key(e), e]));
   for (const [slot, root] of roots.entries()) {
+    if (!selected.has(slot)) continue;
     const temp = temporary(root, layout, slot, id);
     const original = before.filter(e => e.slot === slot && (e.path || !layout.slots[slot]!.tree));
     const incoming = after.filter(e => e.slot === slot && (e.path || !layout.slots[slot]!.tree));
@@ -84,7 +96,7 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
     const { manifest, hash } = verify(layout, dir);
     const before = inventory(layout);
     const parent = dirname(dir);
-    preflight(layout, before, manifest.entries, parent);
+    const { changed } = preflight(layout, before, manifest.entries, parent);
     const id = randomUUID();
     const preimage = join(parent, 'preimage-' + id);
     const saved = capture(layout, preimage, 'preimage');
@@ -99,13 +111,16 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
       requireSafe(!present(temp) && !manifest.entries.some(e => e.slot === slot && e.path === basename(temp)),
         'temporary collision');
     }
-    const record: Intent = { v: 1, id, layoutHash: digest(JSON.stringify(layout)), preimage, hash: saved.hash };
+    const record: Intent = {
+      v: 2, id, layout, changed: [...changed], preimage, hash: saved.hash,
+      layoutHash: digest(JSON.stringify([layout, [...changed]])),
+    };
     requireSafe(!present(pending(data)), 'restore pending');
     try { atomic(pending(data), record); }
     finally { if (present(pending(data))) progress('intent'); }
     match(readIntent(data), record);
     match(plan(root, data, dir, true), layout);
-    mirror(layout, roots, id, dir, before, manifest.entries, progress);
+    mirror(layout, roots, id, dir, before, manifest.entries, progress, changed);
     progress('post-check');
     match(plan(root, data, dir, true), layout);
     match(inventory(layout), manifest.entries);
@@ -121,29 +136,32 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
 export function rollback(root: string | null, data: string, progress: Progress = () => {}) {
   const record = readIntent(data);
   const { preimage, hash, id } = record;
-  const layout = plan(root, data, preimage, true);
-  match(digest(JSON.stringify(layout)), record.layoutHash);
-  match(join(dirname(preimage), 'preimage-' + id), preimage);
+  const saved = verifyPreimage(preimage, hash);
+  const bound = saved.layout;
+  match([bound.root, bound.data], [root, data]);
+  if (record.v === 1) match(digest(JSON.stringify(bound)), record.layoutHash);
+  else match(bound, record.layout);
+  const selected = new Set(record.v === 1 ? bound.slots.map((_, i) => i) : record.changed);
+  const layout = recoveryLayout(bound, selected);
+  const current = () => inventory(layout, undefined, selected);
   return withRoots(layout, roots => {
-    const saved = verify(layout, preimage, 'preimage');
-    match(saved.hash, hash);
-    const { entries } = saved.manifest;
-    for (const [slot, path] of roots.entries()) {
-      const temp = temporary(path, layout, slot, id);
+    for (const slot of selected) {
+      const temp = temporary(roots[slot]!, layout, slot, id);
       if (!present(temp)) continue;
       requireSafe(lstatSync(temp).isFile() && lstatSync(temp).nlink === 1, 'unsafe temporary file');
       unlinkSync(temp);
     }
-    const before = inventory(layout);
+    const before = current();
+    const entries = keepRootModes(saved.entries.filter(e => selected.has(e.slot)), before);
     preflight(layout, before, entries, null);
-    match(plan(root, data, preimage, true), layout);
-    mirror(layout, roots, id, preimage, before, entries, progress);
+    match(readIntent(data), record);
+    match(recoveryLayout(bound, selected), layout);
+    mirror(layout, roots, id, preimage, before, entries, progress, selected);
     progress('post-check');
-    match(plan(root, data, preimage, true), layout);
-    match(verify(layout, preimage, 'preimage').hash, hash);
-    match(inventory(layout), entries);
-    match(plan(root, data, preimage, true), layout);
+    verifyPreimage(preimage, hash);
+    match(current(), entries);
+    match(recoveryLayout(bound, selected), layout);
     commit(layout, record);
     return { preimage, digest: hash, entries: entries.length };
-  });
+  }, selected);
 }

@@ -200,7 +200,15 @@ Inspect them before starting the service yourself.
 On interruption or failure, keep starts inhibited. If
 `.host-backup/pending.json` exists, check storage and ownership, then use
 `connectome restore --rollback` without a generation. It verifies the bound
-preimage and restores all original contents in place. Rollback only reads
+preimage (including the full inventory) and restores the contents of the
+slots apply could change. It uses the layout bound by the intent and
+preimage, not today's layout file, launch recipe or package versions.
+The data directory and affected roots must still be the same directories
+(device, inode, owner and group); safe changes to their modes are preserved.
+Older v1 intents don't identify affected slots, so require all roots.
+Installed recovery still takes the install lock and checks the data
+directory but doesn't gate on the current release or journal. Keep updates
+disabled and reconcile update state before restarting. Rollback only reads
 the vault. It checks space on target devices for changed entries, not
 another preimage or probe copies. Actual write or sync failures can still
 require operator intervention. Resolve storage problems and retry this

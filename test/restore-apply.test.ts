@@ -1,6 +1,6 @@
 import { expect, spyOn } from 'bun:test';
 import fs, {
-  chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync,
+  chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
@@ -186,3 +186,43 @@ offlineTest('ENOSPC while copying a preimage refuses without suggesting rollback
   expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
   expect(readFileSync(join(work, 'later'), 'utf8')).toBe(marker);
 }, 20000);
+
+offlineTest('rollback uses the bound preimage despite changed launch, lost layout and missing untouched workspace', async () => {
+  const { data, work, destination, cwd, recipe } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  const later = join(data, 'later');
+  writeFileSync(later, 'preserve');
+  const { apply } = await import('../src/backup/restore');
+  expect(() => apply(layout, destination, step => {
+    if (step === 'delete') throw new Error('injected');
+  })).toThrow('injected');
+  expect(existsSync(later)).toBe(false);
+  writeFileSync(recipe, '{}');
+  rmSync(join(data, '.host-backup/layout.json'));
+  renameSync(work, work + '-away');
+  expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
+  expect(readFileSync(later, 'utf8')).toBe('preserve');
+  expect(existsSync(work)).toBe(false);
+}, 30000);
+
+offlineTest('rollback refuses a substituted target, accepts a safe mode change on the original', async () => {
+  const { data, work, destination, cwd } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  writeFileSync(join(work, 'later'), 'preserve');
+  const { apply } = await import('../src/backup/restore');
+  expect(() => apply(layout, destination, step => {
+    if (step === 'delete') throw new Error('injected');
+  })).toThrow('injected');
+  renameSync(work, work + '-away');
+  mkdirSync(work, { mode: 0o700 });
+  expect(restore(cwd, data, '--rollback').status).toBe(1);
+  expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(true);
+  expect(existsSync(join(work, 'later'))).toBe(false);
+  renameSync(work + '-away', work);
+  chmodSync(work, 0o750);
+  expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
+  expect(readFileSync(join(work, 'later'), 'utf8')).toBe('preserve');
+  expect(statSync(work).mode & 0o777).toBe(0o750);
+}, 30000);
