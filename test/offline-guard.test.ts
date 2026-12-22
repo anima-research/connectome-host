@@ -1,5 +1,5 @@
 import { test, expect, afterEach } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { symlinkSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { lockData } from '../src/backup/guard';
 import { constants, tmpdir } from 'node:os';
@@ -82,4 +82,16 @@ test.skipIf(process.platform !== 'linux')('an unrelated child does not retain th
     child.kill();
     await child.exited;
   }
+});
+
+test.skipIf(process.platform !== 'linux')('manual audit locks a directory only once across aliases', () => {
+  const { root, data } = fixture();
+  const alias = join(root, 'alias');
+  symlinkSync(data, alias);
+  const stderr = host(data, '--audit-stores', data, alias);
+  expect(stderr).not.toContain('busy');
+  expect(stderr).toContain(data);
+  const unlock = lockData(data);
+  try { expect(host(data, '--audit-stores', alias, data)).toContain('busy'); }
+  finally { unlock(); }
 });

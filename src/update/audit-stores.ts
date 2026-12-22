@@ -18,7 +18,7 @@
  * dropped summaries holding text is said, since the start that opens the
  * store next finds nothing left to repair.
  */
-import { lockExisting } from '../backup/guard.js';
+import { lockData } from '../backup/guard.js';
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -127,7 +127,14 @@ export async function auditStoresFromEntry(args: string[]): Promise<number> {
     }
     if (dataDirs.some((arg) => arg.startsWith('--'))) status = usage(say);
     else {
-      for (const data of new Set(dataDirs.map((path) => resolve(path)))) lockExisting(data);
+      const locked = new Set<string>();
+      for (const data of dataDirs.map(path => resolve(path))) {
+        const stat = statSync(data, { bigint: true, throwIfNoEntry: false });
+        if (!stat?.isDirectory()) continue;
+        const key = stat.dev + ':' + stat.ino;
+        if (!locked.has(key)) lockData(data);
+        locked.add(key);
+      }
       status = await auditStores(dataDirs, say, options);
     }
   } catch (error) {
