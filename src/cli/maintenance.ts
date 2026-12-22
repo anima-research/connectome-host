@@ -84,7 +84,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
           phase = 'verification';
           if (args.apply) {
             return print(0, 'restored', apply(layout, args.path!, step => {
-              if (step === 'preimage') phase = 'apply';
+              if (step === 'intent') phase = 'apply';
             }, path => ctx.err('Preimage: ' + path)));
           }
           return print(0, 'checked', preview(layout, args.path!));
@@ -109,7 +109,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
   } catch (error) {
     const { reason, remedy } = maintenanceError(error, phase);
     ctx.err(remedy);
-    if (op === 'restore') ctx.err('Keep stopped. If restore is pending, verify storage and use restore --rollback.');
+    if (phase === 'apply' || phase === 'rollback') ctx.err('Keep stopped. If restore is pending, verify storage and use restore --rollback.');
     const failed = phase === 'apply' || phase === 'rollback' ||
       (phase === 'capture' && ['capture', 'verification', 'space', 'permissions'].includes(reason));
     return print(1, failed ? 'failed' : 'refused', { reason });

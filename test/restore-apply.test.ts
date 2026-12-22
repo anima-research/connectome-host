@@ -163,3 +163,26 @@ offlineTest('an unwritable incoming directory refuses apply before intent', () =
   expect(inventory(layout)).toEqual(before);
   expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
 }, 30000);
+
+offlineTest('ENOSPC while copying a preimage refuses without suggesting rollback', async () => {
+  const { data, work, destination } = fixture();
+  capture(plan(null, data, destination), destination);
+  const marker = 'only-in-preimage';
+  writeFileSync(join(work, 'later'), marker);
+  const { restore } = await import('../src/cli/maintenance');
+  const original = fs.writeSync;
+  const write = spyOn(fs, 'writeSync').mockImplementation((fd, bytes) => {
+    if (bytes.toString() === marker) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    return original(fd, bytes);
+  });
+  const errors: string[] = [];
+  let result;
+  try {
+    expect(await restore({ root: null, argv: ['--from', destination, '--data-dir', data, '--apply'],
+      out: line => { result = JSON.parse(line); }, err: line => errors.push(line) })).toBe(1);
+  } finally { write.mockRestore(); }
+  expect(result).toMatchObject({ result: 'refused', reason: 'space' });
+  expect(errors.join(' ')).not.toContain('rollback');
+  expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
+  expect(readFileSync(join(work, 'later'), 'utf8')).toBe(marker);
+}, 20000);

@@ -17,7 +17,7 @@ const intent = z.strictObject({
   v: z.literal(1), id: z.uuid(), layoutHash: z.hash('sha256'), preimage: z.string(), hash: z.hash('sha256'),
 });
 type Intent = z.infer<typeof intent>;
-type Progress = (step: 'preimage' | 'delete' | 'root' | 'post-check') => void;
+type Progress = (step: 'intent' | 'delete' | 'root' | 'post-check') => void;
 export class CommitUnknown extends Error {}
 
 function pending(data: string) {
@@ -87,7 +87,6 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
     preflight(layout, before, manifest.entries, parent);
     const id = randomUUID();
     const preimage = join(parent, 'preimage-' + id);
-    progress('preimage');
     const saved = capture(layout, preimage, 'preimage');
     prepared?.(preimage);
     match(saved.manifest.entries, before);
@@ -102,7 +101,8 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
     }
     const record: Intent = { v: 1, id, layoutHash: digest(JSON.stringify(layout)), preimage, hash: saved.hash };
     requireSafe(!present(pending(data)), 'restore pending');
-    atomic(pending(data), record);
+    try { atomic(pending(data), record); }
+    finally { if (present(pending(data))) progress('intent'); }
     match(readIntent(data), record);
     match(plan(root, data, dir, true), layout);
     mirror(layout, roots, id, dir, before, manifest.entries, progress);
