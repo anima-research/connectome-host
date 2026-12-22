@@ -5,7 +5,7 @@ import { space, withRoots } from './copy.js';
 import { requireSafe } from './files.js';
 import { match, verify } from './generation.js';
 import { inventory, type Entry } from './inventory.js';
-import { plan, type Layout } from './layout.js';
+import { plan, type Adoption, type Layout } from './layout.js';
 
 export function key(entry: Entry) {
   return entry.slot + ':' + entry.path;
@@ -70,12 +70,13 @@ export function preflight(layout: Layout, before: Entry[], after: Entry[], vault
   return { changes, changed };
 }
 
-export function preview(layout: Layout, dir: string) {
+export function preview(layout: Layout, dir: string, adopt?: Adoption) {
   return withRoots(layout, () => {
-    const { manifest, hash } = verify(layout, dir);
+    const { manifest, hash } = verify(layout, dir, 'backup', adopt);
     const before = inventory(layout);
-    const { changes } = preflight(layout, before, manifest.entries, dirname(dir));
-    match(plan(layout.root, layout.data, dir, true), layout);
+    const entries = adopt ? keepRootModes(manifest.entries, before) : manifest.entries;
+    const { changes } = preflight(layout, before, entries, dirname(dir));
+    match(plan(layout.root, layout.data, dir, adopt ?? true), layout);
     return {
       generation: manifest.generation, digest: hash, sessions: manifest.index.ids.length, active: manifest.index.active,
       roots: layout.slots.map(({ role, path, tree }) => ({ role, path, tree })), changes,

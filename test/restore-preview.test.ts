@@ -1,5 +1,5 @@
 import { expect } from 'bun:test';
-import { lstatSync, mkdirSync, readdirSync, unlinkSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, unlinkSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { SessionManager } from '../src/session-manager';
@@ -94,4 +94,78 @@ offlineTest('a live local Chronicle store blocks preview even without a running 
     });
   } finally { store.close(); }
   expect(restore(cwd, data, '--from', destination).json.result).toBe('checked');
+}, 30000);
+
+offlineTest('disaster recovery needs explicit adoption; preview is read-only and apply binds recreated roots', () => {
+  const { cwd, data, destination, work, boot } = fixture();
+  const original = plan(null, data, destination);
+  writeFileSync(join(work, 'known'), 'before');
+  capture(original, destination);
+  for (const root of [data, work]) {
+    renameSync(root, root + '-old');
+    mkdirSync(root, { mode: 0o700 });
+  }
+  chmodSync(work, 0o750);
+  const targets = [data, work];
+  const before = snapshot(targets);
+  const from = (...args: string[]) => restore(cwd, data, '--from', destination, ...args);
+  const missing = from('--apply');
+  expect(missing.json.reason).toBe('missing-layout');
+  expect(missing.stderr).toContain('permanent');
+  expect(missing.stderr).toContain('--adopt-layout');
+  const preview = from('--adopt-layout');
+  expect(preview.json.result).toBe('checked');
+  const { generation, recorded, live } = preview.json.identities;
+  expect(generation.id).toBe(original.id);
+  expect(recorded).toBeNull();
+  expect(live.roots[1].identity).not.toBe(generation.roots[1].identity);
+  expect(snapshot(targets)).toEqual(before);
+  const result = from('--apply', '--adopt-layout');
+  expect(result.json.result).toBe('restored');
+  expect(result.json.identities).toEqual(preview.json.identities);
+  expect(result.stderr).toContain(generation.roots[0].identity);
+  expect(result.stderr).toContain(live.roots[0].identity);
+  expect(readFileSync(join(work, 'known'), 'utf8')).toBe('before');
+  expect(lstatSync(work).mode & 0o777).toBe(0o750);
+  const rebound = plan(null, data, destination);
+  expect(rebound.id).toBe(original.id);
+  expect(rebound.slots[0].identity).toBe(live.roots[0].identity);
+  boot('after recovery');
+}, 30000);
+
+offlineTest('adoption distinguishes incidental drift from a changed scope or launch recipe', () => {
+  const { cwd, data, destination, work, recipe } = fixture();
+  const layout = plan(null, data, destination);
+  writeFileSync(join(work, 'known'), 'before');
+  capture(layout, destination);
+  const file = join(data, '.host-backup/layout.json');
+  const from = (...args: string[]) => restore(cwd, data, '--from', destination, ...args);
+  const id = crypto.randomUUID();
+  writeFileSync(file, JSON.stringify({ ...layout, id }));
+  expect(from().json.reason).toBe('identity');
+  renameSync(work, work + '-old');
+  mkdirSync(work, { mode: 0o700 });
+  expect(from('--apply').status).toBe(1);
+  expect(from('--adopt-layout').json.identities.recorded.id).toBe(id);
+  for (const change of [
+    (l: typeof layout) => l.slots[1].path = join(cwd, 'input'),
+    (l: typeof layout) => l.slots[1].role = 'extra',
+    (l: typeof layout) => l.root = cwd,
+    (l: typeof layout) => l.versions += ' ',
+    (l: typeof layout) => l.protected.pop(),
+  ]) {
+    const altered = structuredClone(layout);
+    change(altered);
+    writeFileSync(file, JSON.stringify(altered));
+    expect(from('--adopt-layout', '--apply').status).toBe(1);
+    expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
+  }
+  writeFileSync(file, JSON.stringify({ ...layout, id }));
+  expect(from('--adopt-layout', '--apply').json.result).toBe('restored');
+  expect(plan(null, data, destination).id).toBe(layout.id);
+  unlinkSync(file);
+  writeFileSync(recipe, '{}');
+  expect(from('--adopt-layout').json.reason).toBe('recipe');
+  expect(from('--adopt-layout', '--adopt-layout').status).toBe(2);
+  expect(restore(cwd, data, '--rollback', '--adopt-layout').status).toBe(2);
 }, 30000);

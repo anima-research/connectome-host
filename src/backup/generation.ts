@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { JsStore } from '@animalabs/chronicle';
 import { copyEntries, publish, space, withRoots } from './copy.js';
-import { digest, fileHash, identity, present, requireSafe, sync } from './files.js';
+import { digest, fileHash, identity, present, requireSafe, SafetyError, sync } from './files.js';
 import { inventory, metadata, names, sessions, type Entry } from './inventory.js';
-import { layoutSchema, plan, type Layout } from './layout.js';
+import { layoutSchema, plan, sameBinding, type Adoption, type Layout } from './layout.js';
 import { CONTROL } from './guard.js';
 
 type Kind = 'backup' | 'preimage';
@@ -106,7 +106,9 @@ export function generationHeader(dir: string, kind: Kind) {
 
 function check(layout: Layout, dir: string, kind: Kind) {
   const { bytes, hash, record } = generationHeader(dir, kind);
-  match(record.layout, layout);
+  if (!isDeepStrictEqual(record.layout, layout)) {
+    throw new SafetyError(sameBinding(record.layout, layout) ? 'different identity' : 'different binding');
+  }
   const actual = manifest(layout, join(dir, 'items'), dirname(dir), record.generation, record.started, record.ended, kind);
   match(bytes, Buffer.from(JSON.stringify(actual)));
   return { manifest: actual, hash };
@@ -121,17 +123,17 @@ export function verifyPreimage(dir: string, hash: string) {
   return saved.manifest;
 }
 
-export function verify(layout: Layout, dir: string, kind: Kind = 'backup') {
+export function verify(layout: Layout, dir: string, kind: Kind = 'backup', adopt?: Adoption) {
   requireSafe(!basename(dir).startsWith(staging), 'incomplete generation');
-  match(plan(layout.root, layout.data, dir, true), layout);
-  const result = check(layout, dir, kind);
+  match(plan(layout.root, layout.data, dir, adopt ?? true), layout);
+  const result = check(adopt && kind === 'backup' ? adopt.generation : layout, dir, kind);
   match(inventory(layout, join(dir, 'items')), result.manifest.entries);
   return result;
 }
 
-export function capture(layout: Layout, destination: string, kind: Kind = 'backup') {
+export function capture(layout: Layout, destination: string, kind: Kind = 'backup', adopt?: Adoption) {
   requireSafe(!basename(destination).startsWith(staging) && !present(destination), 'destination exists or reserved');
-  match(plan(layout.root, layout.data, destination, kind === 'preimage'), layout);
+  match(plan(layout.root, layout.data, destination, adopt ?? (kind === 'preimage')), layout);
   return withRoots(layout, roots => {
     const parent = dirname(destination);
     const started = new Date().toISOString();
@@ -155,7 +157,7 @@ export function capture(layout: Layout, destination: string, kind: Kind = 'backu
       }
       sync(stage);
       const result = check(layout, stage, kind);
-      match(plan(layout.root, layout.data, destination, kind === 'preimage'), layout);
+      match(plan(layout.root, layout.data, destination, adopt ?? (kind === 'preimage')), layout);
       match(inventory(layout), entries);
       publish(stage, destination);
       published = true;

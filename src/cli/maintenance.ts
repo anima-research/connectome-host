@@ -7,7 +7,7 @@ import { offline } from '../backup/offline.js';
 
 export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
 
-export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--apply] | --rollback | --abandon INTENT-ID)';
+export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--adopt-layout] [--apply] | --rollback | --abandon INTENT-ID)';
 
 type Operation = 'backup' | 'restore';
 
@@ -28,30 +28,30 @@ export function checkPlatform(version = glibcVersion()) {
 function parse(op: Operation, argv: string[]) {
   const option = op === 'backup' ? '--to' : '--from';
   const values = new Map<string, string>();
-  let apply = false;
-  let rollback = false;
-  let abandon: string | undefined;
+  const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i]!;
+    if (flags.has(key) || values.has(key)) return null;
+    if (op === 'restore' && ['--apply', '--rollback', '--adopt-layout'].includes(key)) {
+      flags.add(key);
+      continue;
+    }
+    const value = argv[++i];
+    if (!value) return null;
     if (op === 'restore' && key === '--abandon') {
-      if (abandon) return null;
-      abandon = argv[++i];
-      if (rollback || apply || !abandon || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(abandon)) return null;
-      continue;
+      if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)) return null;
+    } else if (!['--data-dir', option].includes(key) || !isAbsolute(value) || value !== resolve(value) || value === '/') {
+      return null;
     }
-    if (op === 'restore' && !apply && !rollback && ['--apply', '--rollback'].includes(key)) {
-      apply = key === '--apply';
-      rollback = key === '--rollback';
-      continue;
-    }
-    const path = argv[++i];
-    if (!['--data-dir', option].includes(key) || values.has(key) || !path ||
-        !isAbsolute(path) || path !== resolve(path) || path === '/') return null;
-    values.set(key, path);
+    values.set(key, value);
   }
   const path = values.get(option);
-  if (abandon ? (apply || rollback || path) : rollback === Boolean(path)) return null;
-  return { path, data: values.get('--data-dir'), apply, rollback, abandon };
+  const abandon = values.get('--abandon');
+  const rollback = flags.has('--rollback');
+  const apply = flags.has('--apply');
+  const adopt = flags.has('--adopt-layout');
+  if (Number(Boolean(path)) + Number(Boolean(abandon)) + Number(rollback) !== 1 || (!path && (apply || adopt))) return null;
+  return { path, data: values.get('--data-dir'), apply, rollback, abandon, adopt };
 }
 
 export const backup = (ctx: CliContext) => maintenance('backup', ctx);
@@ -74,8 +74,8 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     phase = 'platform';
     if (process.platform !== 'linux') throw new Error('unsupported platform');
     checkPlatform();
-    const { plan, requestLayout } = await import('../backup/layout.js');
-    const { capture, PublicationUnknown } = await import('../backup/generation.js');
+    const { adoption, identities, plan, requestLayout } = await import('../backup/layout.js');
+    const { capture, generationHeader, PublicationUnknown } = await import('../backup/generation.js');
     const { preview } = await import('../backup/preview.js');
     const { apply, rollback, abandon, CommitUnknown } = await import('../backup/restore.js');
     phase = 'exclusion';
@@ -93,15 +93,21 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
         }
         phase = 'layout';
         if (op === 'backup') requestLayout(data);
-        const layout = plan(ctx.root, data, args.path!, op === 'restore');
+        const adopt = args.adopt ? adoption(data, generationHeader(args.path!, 'backup').layout) : undefined;
+        const layout = plan(ctx.root, data, args.path!, adopt ?? (op === 'restore'));
         if (op === 'restore') {
           phase = 'verification';
+          const report = adopt ? { identities: identities(adopt, layout) } : {};
           if (args.apply) {
-            return print(0, 'restored', apply(layout, args.path!, step => {
+            const result = apply(layout, args.path!, step => {
               if (step === 'intent') phase = 'apply';
-            }, path => ctx.err('Preimage: ' + path)));
+            }, path => {
+              ctx.err('Preimage: ' + path);
+              if (adopt) ctx.err('Adopting layout: ' + JSON.stringify(report.identities));
+            }, adopt);
+            return print(0, 'restored', { ...result, ...report });
           }
-          return print(0, 'checked', preview(layout, args.path!));
+          return print(0, 'checked', { ...preview(layout, args.path!, adopt), ...report });
         }
         phase = 'capture';
         const { manifest, hash } = capture(layout, args.path!);
@@ -122,7 +128,11 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     }
   } catch (error) {
     const { reason, remedy } = maintenanceError(error, phase);
-    ctx.err(remedy);
+    if (op === 'restore' && reason === 'missing-layout') {
+      ctx.err('Do not start fresh: that can make the layout mismatch permanent. Verify the trusted generation and preview with --adopt-layout. See docs/OFFLINE.md.');
+    } else if (reason === 'identity' && (op === 'backup' || args.rollback)) {
+      ctx.err('Check the identity and ownership of the original roots. Keep stopped if a restore is pending.');
+    } else ctx.err(remedy);
     if (phase === 'apply' || phase === 'rollback') ctx.err('Keep stopped. If restore is pending, verify storage and use restore --rollback.');
     const failed = phase === 'apply' || phase === 'rollback' ||
       (phase === 'capture' && ['capture', 'verification', 'space', 'permissions'].includes(reason));

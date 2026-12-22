@@ -40,16 +40,21 @@ export function readLayout(data: string): Layout {
   return layoutSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
 }
 
-export function requestLayout(data: string) {
+export function ensureControl(data: string) {
   identity(data, true);
   const dir = join(data, CONTROL);
   if (!present(dir)) mkdirSync(dir, { mode: 0o700 });
   identity(dir, true);
+  sync(data);
+  return dir;
+}
+
+export function requestLayout(data: string) {
+  const dir = ensureControl(data);
   const enabled = join(dir, 'enabled');
   if (present(enabled)) return;
   if (present(join(dir, 'layout.json'))) atomic(join(dir, 'stale'), true);
   atomic(enabled, true);
-  sync(data);
 }
 
 export function expireLayout(data: string) {
@@ -155,13 +160,64 @@ export function recoveryLayout(bound: Layout, selected: Set<number>): Layout {
   return { ...bound, slots };
 }
 
-export function plan(root: string | null, data: string, destination: string, restore = false, table = mounts()) {
+export type Adoption = { generation: Layout; local: Layout | null };
+
+function localLayout(data: string) {
   identity(data, true);
-  const layout = readLayout(data);
+  const control = join(data, CONTROL);
+  if (!present(control)) return null;
+  identity(control, true);
+  return present(join(control, 'layout.json')) ? readLayout(data) : null;
+}
+
+function binding({ id, slots, ...layout }: Layout) {
+  return { ...layout, slots: slots.map(({ identity, ...slot }) => {
+    requireSafe(/^\d+:\d+:\d+:\d+:\d+$/.test(identity), 'invalid identity');
+    return { ...slot, owner: identity.split(':').slice(2, 4) };
+  }) };
+}
+
+export function sameBinding(left: Layout, right: Layout) {
+  return isDeepStrictEqual(binding(left), binding(right));
+}
+
+export function adoption(data: string, generation: Layout): Adoption {
+  const local = localLayout(data);
+  if (local) requireSafe(sameBinding(local, generation), 'different binding');
+  return { generation, local };
+}
+
+export function identities({ generation, local }: Adoption, live: Layout) {
+  const describe = ({ id, slots }: Layout) => ({
+    id, roots: slots.map(({ role, path, identity }) => ({ role, path, identity })),
+  });
+  return { generation: describe(generation), recorded: local && describe(local), live: describe(live) };
+}
+
+function rebind(data: string, { generation, local }: Adoption) {
+  requireSafe(isDeepStrictEqual(localLayout(data), local), 'different binding');
+  const slots = generation.slots.map(slot => ({
+    ...slot, identity: identity(slot.tree ? slot.path : dirname(slot.path), slot.role === 'data'),
+  }));
+  const live = { ...generation, slots };
+  requireSafe(sameBinding(live, generation), 'different binding');
+  return live;
+}
+
+export function plan(root: string | null, data: string, destination: string, restore: boolean | Adoption = false, table = mounts()) {
+  identity(data, true);
+  const layout = typeof restore === 'object' ? rebind(data, restore) : readLayout(data);
   const { slots, recipe, cwd } = layout;
   requireSafe(layout.root === root && layout.data === data && slots[0]!.path === data && slots[0]!.tree &&
     layout.code === HOST_ROOT && layout.versions === versions() &&
     (!root || isDeepStrictEqual(layout.extra, readInstallRecord(root).extraState)), 'wrong installation');
+  requireSafe(slots[0]!.role === 'data' && layout.protected.includes(join(cwd, '.env')) &&
+    layout.protected.length >= 3 && slots.slice(1).every(slot => {
+      if (slot.role === 'workspace') return slot.tree && layout.mounts.some(m => m.path === slot.path);
+      if (slot.role === 'extra') return root && layout.extra.includes(slot.path);
+      if (slot.role === 'servers') return !slot.tree && slot.path === join(cwd, 'mcpl-servers.json');
+      return !slot.tree && ['overlay', 'identity', 'observers', 'heartbeat'].includes(slot.role);
+    }), 'different binding');
   requireSafe(restore || !present(join(data, CONTROL, 'stale')), 'stale layout');
   requireSafe(!recipe || fileHash(recipe) === layout.launchHash, 'launch recipe changed');
   requireSafe(restore || fileHash(savedRecipePath(data)) === layout.savedHash, 'saved recipe changed');

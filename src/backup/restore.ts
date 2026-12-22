@@ -10,7 +10,7 @@ import { copyFile, publish, withRoots } from './copy.js';
 import { atomic, digest, identity, present, requireSafe, sync } from './files.js';
 import { capture, inspect, match, verify, verifyPreimage } from './generation.js';
 import { inventory, metadata, type Entry } from './inventory.js';
-import { layoutSchema, plan, readLayout, recoveryLayout, type Layout } from './layout.js';
+import { ensureControl, layoutSchema, plan, readLayout, recoveryLayout, requestLayout, type Adoption, type Layout } from './layout.js';
 import { key, keepRootModes, preflight } from './preview.js';
 
 const legacy = z.strictObject({
@@ -90,44 +90,50 @@ function mirror(layout: Layout, roots: string[], id: string, dir: string, before
   }
 }
 
-export function apply(layout: Layout, dir: string, progress: Progress = () => {}, prepared?: (path: string) => void) {
+export function apply(layout: Layout, dir: string, progress: Progress = () => {}, prepared?: (path: string) => void, adopt?: Adoption) {
   const { data, root } = layout;
   return withRoots(layout, roots => {
-    const { manifest, hash } = verify(layout, dir);
+    const { manifest, hash } = verify(layout, dir, 'backup', adopt);
     const before = inventory(layout);
     const parent = dirname(dir);
-    const { changed } = preflight(layout, before, manifest.entries, parent);
+    const entries = adopt ? keepRootModes(manifest.entries, before) : manifest.entries;
+    const { changed } = preflight(layout, before, entries, parent);
     const id = randomUUID();
     const preimage = join(parent, 'preimage-' + id);
-    const saved = capture(layout, preimage, 'preimage');
+    const saved = capture(layout, preimage, 'preimage', adopt);
     prepared?.(preimage);
     match(saved.manifest.entries, before);
-    match(verify(layout, preimage, 'preimage').hash, saved.hash);
-    match(verify(layout, dir).hash, hash);
-    match(plan(root, data, dir, true), layout);
+    match(verify(layout, preimage, 'preimage', adopt).hash, saved.hash);
+    match(verify(layout, dir, 'backup', adopt).hash, hash);
+    match(plan(root, data, dir, adopt ?? true), layout);
     match(inventory(layout), before);
     for (const [slot, path] of roots.entries()) {
       const temp = temporary(path, layout, slot, id);
-      requireSafe(!present(temp) && !manifest.entries.some(e => e.slot === slot && e.path === basename(temp)),
+      requireSafe(!present(temp) && !entries.some(e => e.slot === slot && e.path === basename(temp)),
         'temporary collision');
     }
     const record: Intent = {
       v: 2, id, layout, changed: [...changed], preimage, hash: saved.hash,
       layoutHash: digest(JSON.stringify([layout, [...changed]])),
     };
+    if (adopt) ensureControl(data);
     requireSafe(!present(pending(data)), 'restore pending');
     try { atomic(pending(data), record); }
     finally { if (present(pending(data))) progress('intent'); }
     match(readIntent(data), record);
-    match(plan(root, data, dir, true), layout);
-    mirror(layout, roots, id, dir, before, manifest.entries, progress, changed);
+    match(plan(root, data, dir, adopt ?? true), layout);
+    mirror(layout, roots, id, dir, before, entries, progress, changed);
     progress('post-check');
-    match(plan(root, data, dir, true), layout);
-    match(inventory(layout), manifest.entries);
-    match(inspect(layout, manifest.entries, data, parent), { index: manifest.index, probes: manifest.probes });
-    match(verify(layout, dir).hash, hash);
-    match(inventory(layout), manifest.entries);
-    match(plan(root, data, dir, true), layout);
+    match(plan(root, data, dir, adopt ?? true), layout);
+    match(inventory(layout), entries);
+    match(inspect(layout, entries, data, parent), { index: manifest.index, probes: manifest.probes });
+    match(verify(layout, dir, 'backup', adopt).hash, hash);
+    match(inventory(layout), entries);
+    match(plan(root, data, dir, adopt ?? true), layout);
+    if (adopt) {
+      requestLayout(data);
+      atomic(join(data, CONTROL, 'layout.json'), layout);
+    }
     commit(layout, record);
     return { generation: manifest.generation, digest: hash, preimage, entries: manifest.entries.length };
   });

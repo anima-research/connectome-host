@@ -17,7 +17,8 @@ or use older binaries. This doesn't exclude unrelated writers.
 
 Reserve `.host-backup` inside the data directory. A pending restore there
 inhibits startup, audit and updates. Keep the supervisor disabled until
-recovery; never remove a pending record to make a host start.
+recovery; never remove a pending record by hand. See
+[Apply or recover](#apply-or-recover) for rollback and last-resort abandonment.
 
 ## What belongs to one host
 
@@ -32,9 +33,10 @@ After opt-in, a normal supporting Linux start records a private layout in
 `.host-backup/layout.json`. Keep that local record safe from other writers.
 It records paths, package versions, recipe hashes and directory identities,
 not resolved recipe contents. A start expires the previous layout for
-capture before changing state; failure to mark it stale prevents that start. Framework initialization can refresh it
-even if serving later fails. If recording fails (for example through a
-symlink), the host warns on the first attempt and capture stays unavailable. Start normally
+capture before changing state; failure to mark it stale prevents that start.
+Framework initialization can refresh it even if serving later fails. If
+recording fails (for example through a symlink), the host warns unless
+already stale, and capture stays unavailable. Start normally
 with the intended configuration and canonical paths before backing up.
 Use the same release, environment, paths and local launch recipe throughout.
 
@@ -169,7 +171,8 @@ Review the generation digest, active session, destination roots and all
 additions, replacements and deletions. Treat the output as private. Even
 later sessions and untracked files can disappear in a restore.
 
-Only the original installation and unchanged root bindings are eligible.
+By default, restore requires the original installation, local layout ID
+and directory identities, down to device, inode, owner, group and mode.
 The recorded host and dependency versions and recipe hashes must match;
 upgrading or changing the launch recipe can rule out older generations.
 A damaged current session index doesn't prevent preview. The incoming
@@ -178,6 +181,56 @@ scratch beside the generation; no target contents are changed. A changed
 tree must be writable, even for an agent's read-only mount. This includes
 every directory in that tree, not just parents of changed files. Capacity
 checks are estimates, not reservations.
+
+### Recover after losing directories or the layout
+
+**Don't start fresh** or try to regenerate a missing layout first. A start
+can write new state and permanently change the binding needed by an old
+generation. Don't delete an existing layout to bypass a refusal.
+
+1. Disable the supervisor and other writers. Preserve surviving state
+   separately. Use the same release, install root, user, environment and
+   local launch recipe. Verify the SHA-256 of `manifest.json` against your
+   independently kept digest and `COMPLETE`. **Only adopt a trusted
+   generation**: without a local layout the manifest supplies the paths
+   that may be overwritten. Check every slot against independent records.
+2. Recreate missing tree roots and file parents at their **original**
+   absolute paths with the original owner and group and safe permissions
+   (0700 for data). The tool doesn't create roots or relocate state.
+3. Preview with `connectome restore --from /vault/r-17 --adopt-layout`.
+   Inspect the JSON `identities`: `generation`, `recorded` (null if
+   missing) and proposed `live`, including layout IDs and each root's
+   `dev:ino:uid:gid:mode` in decimal. File slots identify their parents.
+   This does not save a layout. Where a local layout exists only layout
+   ID, device, inode and safe directory mode may differ. The flag doesn't
+   override versions, launch recipe, installation, slot roles, paths,
+   ownership, scope or content verification.
+4. Only after checking all paths and deletions, repeat with **both**
+   `--adopt-layout --apply`. Apply keeps the live directory modes and
+   records the generation's layout ID with the live identities after
+   checking the restored contents, before clearing intent. This opts in
+   to layout recording. Older generations still retain their historical
+   identities, so another restore may need the flag again.
+
+### Manual disaster recovery
+
+If tool recovery isn't possible, work offline on isolated copies, never
+over a pending restore. Keep the originals, control records and generation
+intact. Verify the manifest digest as above. Reject links, unexpected or
+unsafe names and overlapping paths. Map each `layout.slots[i]` to its
+independently confirmed destination. In a clean staging area, copy the
+**contents** of `items/i` for a tree (including dotfiles and empty
+directories), or the file itself for a file slot. Leave slots listed in
+`absent` absent. Preserve ownership, modes and nanosecond file mtimes.
+
+Compare the exact staged inventory to `entries` by slot and relative
+path, including type, mode, uid, gid, file size and mtime. Check every
+file's SHA-256 against its `hash` (for example with `sha256sum`) and reject
+missing or extra entries. Only then mirror to the confirmed original paths,
+preserving excluded control and update state. Verify again at destination.
+Check the session index, stores on disposable copies, local configuration
+and service readiness before returning to service. A preimage may contain
+damaged stores: matching bytes alone don't prove it's safe to boot.
 
 ## Apply or recover
 

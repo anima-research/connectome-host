@@ -18,6 +18,7 @@ const remedies: Record<string, string> = {
   runtime: 'Reconcile the running process, clean exit and leftover runtime files.',
   permissions: 'Check ownership and permissions. No group- or other-writable directories. Data, control and vault directories must be private (0700).',
   filesystem: 'Use local ext4, XFS or top-level Btrfs without bind or nested mounts.',
+  identity: 'Directory or layout identity changed. Check the original paths and preview a trusted generation with --adopt-layout.',
   scope: 'Check for changed roots, overlapping paths or credentials in the selected trees.',
   entry: 'Check selected files for links, special files, unsupported metadata or external Git state.',
   destination: 'Choose a new, non-reserved name in an existing private vault outside the selected trees.',
@@ -40,7 +41,8 @@ function safetyReason(message: string) {
     case 'runtime artifact': case 'reserved entry': case 'reserved socket': return 'runtime';
     case 'shared directory': case 'directory not writable': case 'unsafe directory': case 'unsafe layout': return 'permissions';
     case 'unsupported filesystem': case 'bind mount': case 'nested mount': return 'filesystem';
-    case 'unsafe scope': case 'overlapping roots': case 'changed root': return 'scope';
+    case 'different identity': case 'changed root': return 'identity';
+    case 'different binding': case 'unsafe scope': case 'overlapping roots': return 'scope';
     case 'unsupported entry': case 'extended attributes': case 'symbolic link':
     case 'linked Git worktree': case 'external Git state': return 'entry';
     case 'destination exists or reserved': case 'missing vault': case 'unsafe destination': return 'destination';

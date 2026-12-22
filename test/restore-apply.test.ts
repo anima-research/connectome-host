@@ -261,3 +261,23 @@ offlineTest('abandon requires a lost preimage and exact intent; archives without
   expect(inventory(layout)).toEqual(partial);
   expect(abandon().status).toBe(1);
 }, 30000);
+
+offlineTest('interrupted adoption rolls back to empty roots without needing a local layout', async () => {
+  const { data, work, destination, cwd } = fixture();
+  const original = plan(null, data, destination);
+  writeFileSync(join(work, 'known'), 'before');
+  capture(original, destination);
+  renameSync(data, data + '-old');
+  mkdirSync(data, { mode: 0o700 });
+  const { adoption } = await import('../src/backup/layout');
+  const { apply } = await import('../src/backup/restore');
+  const adopt = adoption(data, original);
+  const layout = plan(null, data, destination, adopt);
+  const before = inventory(layout);
+  expect(() => apply(layout, destination, step => {
+    if (step === 'post-check') throw new Error('injected');
+  }, undefined, adopt)).toThrow('injected');
+  expect(existsSync(join(data, '.host-backup/layout.json'))).toBe(false);
+  expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
+  expect(inventory(layout)).toEqual(before);
+}, 30000);
