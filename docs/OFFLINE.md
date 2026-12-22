@@ -21,13 +21,20 @@ recovery; never remove a pending record to make a host start.
 
 ## What belongs to one host
 
-A normal supporting Linux start records a private layout in
+Layout recording is opt-in. Before scheduling backups, run the backup
+command below once with the host stopped. On a new setup this creates
+`.host-backup/enabled` and **refuses** with `missing-layout` (exit 1).
+No backup exists yet. Start normally, stop cleanly and retry the command.
+Starts without that marker still check for pending restores but don't
+expire or record layouts.
+
+After opt-in, a normal supporting Linux start records a private layout in
 `.host-backup/layout.json`. Keep that local record safe from other writers.
 It records paths, package versions, recipe hashes and directory identities,
 not resolved recipe contents. A start expires the previous layout for
-capture before changing state. Framework initialization can refresh it
+capture before changing state; failure to mark it stale prevents that start. Framework initialization can refresh it
 even if serving later fails. If recording fails (for example through a
-symlink), the host warns and capture stays unavailable. Start normally
+symlink), the host warns on the first attempt and capture stays unavailable. Start normally
 with the intended configuration and canonical paths before backing up.
 Use the same release, environment, paths and local launch recipe throughout.
 

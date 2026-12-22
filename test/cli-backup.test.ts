@@ -142,3 +142,26 @@ test('older glibc gets the offline floor before loading generation code', async 
   expect(() => checkPlatform('2.27')).toThrow('glibc 2.28');
   expect(maintenanceError(new Error(), 'platform').remedy).toContain('glibc 2.28');
 });
+
+offlineTest('starts do no layout work until the first offline backup requests it', () => {
+  const { data, cwd, destination, boot } = fixture(false, false);
+  const control = join(data, '.host-backup');
+  expect(existsSync(control)).toBe(false);
+  mkdirSync(control, { mode: 0o700 });
+  const file = join(control, 'layout.json');
+  writeFileSync(file, 'not enabled');
+  chmodSync(control, 0o770);
+  boot();
+  expect(readFileSync(file, 'utf8')).toBe('not enabled');
+  expect(existsSync(join(control, 'stale'))).toBe(false);
+  chmodSync(control, 0o700);
+  unlinkSync(file);
+  const backup = () => run(cwd, cli, '--data-dir', data, '--to', destination);
+  const first = backup();
+  expect(first).toMatchObject({ status: 1, json: { result: 'refused', reason: 'missing-layout' } });
+  expect(first.stderr).toContain('Start normally');
+  expect(existsSync(destination)).toBe(false);
+  boot();
+  expect(existsSync(file)).toBe(true);
+  expect(backup().status).toBe(0);
+}, 30000);

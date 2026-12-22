@@ -115,7 +115,7 @@ offlineTest('an unmanaged fleet auto-starts a real child but leaves no usable ch
   expect(parent.exitCode).toBe(0);
   expect(existsSync(socket)).toBe(false);
   expect(() => plan(null, child, destination)).toThrow('missing layout');
-  expect(readFileSync(join(child, 'headless.log'), 'utf8')).toContain('Offline backup unavailable: unsupported profile');
+  expect(readFileSync(join(child, 'headless.log'), 'utf8')).not.toContain('Offline backup unavailable');
 }, 40000);
 
 offlineTest('unsupported profiles never replace the binding; managed extra state belongs to this install', async () => {

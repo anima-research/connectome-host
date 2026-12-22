@@ -1,1 +1,1 @@
-- Linux starts expire the prior backup layout before startup writes. Framework initialization records the new scope or warns why backup is unavailable.
+- The first offline backup requests layout recording. After opt-in, Linux starts expire the prior layout before startup writes and refresh it at framework initialization.

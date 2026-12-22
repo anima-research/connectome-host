@@ -67,7 +67,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     phase = 'platform';
     if (process.platform !== 'linux') throw new Error('unsupported platform');
     checkPlatform();
-    const { plan } = await import('../backup/layout.js');
+    const { plan, requestLayout } = await import('../backup/layout.js');
     const { capture, PublicationUnknown } = await import('../backup/generation.js');
     const { preview } = await import('../backup/preview.js');
     const { apply, rollback, CommitUnknown } = await import('../backup/restore.js');
@@ -79,6 +79,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
           return print(0, 'rolled-back', rollback(ctx.root, data));
         }
         phase = 'layout';
+        if (op === 'backup') requestLayout(data);
         const layout = plan(ctx.root, data, args.path!, op === 'restore');
         if (op === 'restore') {
           phase = 'verification';

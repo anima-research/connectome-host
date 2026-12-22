@@ -1,3 +1,4 @@
+import { requestLayout } from '../src/backup/layout';
 import { test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,7 @@ export function offlineTest(name: string, run: () => void | Promise<void>, timeo
   }, timeout);
 }
 
-export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '${WORK}', backend: 'direct', mode: 'read-write' }] }) {
+export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '${WORK}', backend: 'direct', mode: 'read-write' }] }, optIn = true) {
   const cwd = mkdtempSync(join(disk!, 'offline-'));
   dirs.push(cwd);
   const data = join(cwd, 'data');
@@ -45,6 +46,7 @@ export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '$
     if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     return result.stdout.toString();
   };
+  if (optIn) requestLayout(data);
   boot();
   return { cwd, data, work, vault, recipe, env, boot, destination: join(vault, 'one') };
 }

@@ -40,14 +40,26 @@ function readLayout(data: string): Layout {
   return schema.parse(JSON.parse(readFileSync(file, 'utf8')));
 }
 
+export function requestLayout(data: string) {
+  identity(data, true);
+  const dir = join(data, CONTROL);
+  if (!present(dir)) mkdirSync(dir, { mode: 0o700 });
+  identity(dir, true);
+  const enabled = join(dir, 'enabled');
+  if (present(enabled)) return;
+  if (present(join(dir, 'layout.json'))) atomic(join(dir, 'stale'), true);
+  atomic(enabled, true);
+  sync(data);
+}
+
 export function expireLayout(data: string) {
+  if (!present(join(data, CONTROL, 'enabled'))) return null;
   const dir = join(realpathSync(data), CONTROL);
-  if (!present(dir)) return;
-  const stat = lstatSync(dir);
-  requireSafe(stat.isDirectory(), 'invalid control directory');
-  if (!present(join(dir, 'layout.json'))) return;
-  requireSafe(stat.uid === process.getuid!() && !(stat.mode & 0o022), 'unsafe control directory');
-  atomic(join(dir, 'stale'), true);
+  identity(dir, true);
+  const stale = join(dir, 'stale');
+  const retry = present(stale);
+  atomic(stale, true);
+  return { retry };
 }
 
 interface Start {

@@ -974,9 +974,10 @@ async function main() {
   } catch (error) {
     throw new StartRefusal(`Cannot start with ${resolve(config.dataDir)}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  let backupLayout = null;
   if (process.platform === 'linux') {
     try {
-      expireLayout(config.dataDir);
+      backupLayout = expireLayout(config.dataDir);
     } catch {
       throw new StartRefusal(`Cannot expire the backup layout in ${resolve(config.dataDir)}. Check .host-backup ownership, mode (0700) and free space before retrying.`);
     }
@@ -1416,7 +1417,7 @@ async function main() {
     extensions,
     places: () => placesForTrial ?? (installHere === null ? null : trialPlaces(installHere.root)),
   });
-  if (process.platform === 'linux') {
+  if (backupLayout) {
     try {
       recordLayout({
         data: config.dataDir, root: installHere?.root ?? null, recipe, agent: agentName, store: storePath, child,
@@ -1426,7 +1427,7 @@ async function main() {
       });
     } catch (error) {
       const reason = error instanceof SafetyError ? error.message : 'layout read or write failed';
-      console.warn(`Offline backup unavailable: ${reason}. See docs/OFFLINE.md.`);
+      if (!backupLayout.retry) console.warn(`Offline backup unavailable: ${reason}. See docs/OFFLINE.md.`);
     }
   }
   const moved = own.moveFile();

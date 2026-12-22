@@ -11,7 +11,7 @@ const remedies: Record<string, string> = {
   'go-back': 'Go back areas remain in .connectome-update (set-aside or staging). Check whether a Go back is still offered before cleanup.',
   update: 'Reconcile the update journal, trial and pending requests before maintenance.',
   layout: 'Check the private layout and recorded paths against the service configuration.',
-  'missing-layout': 'Initialize the host normally with the supporting release before backup.',
+  'missing-layout': 'Layout recording requested. Start normally, then stop cleanly and retry backup. See docs/OFFLINE.md for unsupported profiles.',
   'stale-layout': 'Start normally with the intended configuration, then stop cleanly before backup.',
   recipe: 'Check the local launch and saved recipes against the recorded configuration.',
   runtime: 'Reconcile the running process, clean exit and leftover runtime files.',
