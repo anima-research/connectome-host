@@ -1,4 +1,4 @@
-import { afterEach, test } from 'bun:test';
+import { test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,10 +11,18 @@ export function fixtureDisk(stat = statfsSync) {
 }
 
 const disk = process.platform === 'linux' ? fixtureDisk() : undefined;
-export const offlineTest = test.skipIf(!disk);
-
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+export function offlineTest(name: string, run: () => void | Promise<void>, timeout: number) {
+  test.skipIf(!disk)(name, async () => {
+    const mask = process.umask(0o022);
+    try { await run(); }
+    finally {
+      process.umask(mask);
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    }
+  }, timeout);
+}
 
 export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '${WORK}', backend: 'direct', mode: 'read-write' }] }) {
   const cwd = mkdtempSync(join(disk!, 'offline-'));

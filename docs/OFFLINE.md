@@ -55,6 +55,7 @@ be mounted at the top level, not through a subvolume mount. Links, special
 files, extended attributes, external Git stores, shared writable trees,
 fleets, remote recipes, extensions and unrestricted workspace writes aren't
 supported. No directory in a selected tree may be group- or other-writable.
+Use a service umask such as `0022` or `0077` and check existing permissions.
 The xattr refusal includes `security.selinux`: SELinux-labelled trees
 (such as typical Fedora or RHEL installs) are unsupported. Keep rotating
 credentials outside the selected trees.
