@@ -7,7 +7,7 @@ import { offline } from '../backup/offline.js';
 
 export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
 
-export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--apply] | --rollback)';
+export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--apply] | --rollback | --abandon INTENT-ID)';
 
 type Operation = 'backup' | 'restore';
 
@@ -30,8 +30,15 @@ function parse(op: Operation, argv: string[]) {
   const values = new Map<string, string>();
   let apply = false;
   let rollback = false;
+  let abandon: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i]!;
+    if (op === 'restore' && key === '--abandon') {
+      if (abandon) return null;
+      abandon = argv[++i];
+      if (rollback || apply || !abandon || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(abandon)) return null;
+      continue;
+    }
     if (op === 'restore' && !apply && !rollback && ['--apply', '--rollback'].includes(key)) {
       apply = key === '--apply';
       rollback = key === '--rollback';
@@ -43,8 +50,8 @@ function parse(op: Operation, argv: string[]) {
     values.set(key, path);
   }
   const path = values.get(option);
-  if (rollback === Boolean(path)) return null;
-  return { path, data: values.get('--data-dir'), apply, rollback };
+  if (abandon ? (apply || rollback || path) : rollback === Boolean(path)) return null;
+  return { path, data: values.get('--data-dir'), apply, rollback, abandon };
 }
 
 export const backup = (ctx: CliContext) => maintenance('backup', ctx);
@@ -70,10 +77,16 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     const { plan, requestLayout } = await import('../backup/layout.js');
     const { capture, PublicationUnknown } = await import('../backup/generation.js');
     const { preview } = await import('../backup/preview.js');
-    const { apply, rollback, CommitUnknown } = await import('../backup/restore.js');
+    const { apply, rollback, abandon, CommitUnknown } = await import('../backup/restore.js');
     phase = 'exclusion';
     try {
       return offline(ctx.root, data, () => {
+        if (args.abandon) {
+          phase = 'abandon';
+          const result = abandon(ctx.root, data, args.abandon);
+          ctx.err('Guard cleared WITHOUT rollback. Keep stopped: listed paths may be inconsistent. Recover manually before starting.');
+          return print(0, 'abandoned', result);
+        }
         if (args.rollback) {
           phase = 'rollback';
           return print(0, 'rolled-back', rollback(ctx.root, data));
@@ -95,7 +108,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
         return print(0, 'backed-up', {
           generation: manifest.generation, digest: hash, sessions: manifest.index.ids.length, entries: manifest.entries.length,
         });
-      }, args.rollback);
+      }, args.rollback || Boolean(args.abandon));
     } catch (error) {
       if (error instanceof CommitUnknown) {
         ctx.err('Restore commit uncertain. Keep stopped and reconcile the intent and both inventories.');

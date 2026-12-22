@@ -6,11 +6,11 @@ import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { CONTROL, PENDING } from './guard.js';
-import { copyFile, withRoots } from './copy.js';
+import { copyFile, publish, withRoots } from './copy.js';
 import { atomic, digest, identity, present, requireSafe, sync } from './files.js';
 import { capture, inspect, match, verify, verifyPreimage } from './generation.js';
 import { inventory, metadata, type Entry } from './inventory.js';
-import { layoutSchema, plan, recoveryLayout, type Layout } from './layout.js';
+import { layoutSchema, plan, readLayout, recoveryLayout, type Layout } from './layout.js';
 import { key, keepRootModes, preflight } from './preview.js';
 
 const legacy = z.strictObject({
@@ -164,4 +164,20 @@ export function rollback(root: string | null, data: string, progress: Progress =
     commit(layout, record);
     return { preimage, digest: hash, entries: entries.length };
   }, selected);
+}
+
+export function abandon(root: string | null, data: string, id: string) {
+  const record = readIntent(data);
+  requireSafe(record.id === id, 'wrong intent');
+  const bound = record.v === 2 ? record.layout : readLayout(data);
+  if (record.v === 1) match(digest(JSON.stringify(bound)), record.layoutHash);
+  match([bound.root, bound.data], [root, data]);
+  requireSafe(!present(record.preimage), 'preimage present');
+  const affected = record.v === 2 ? record.changed : bound.slots.map((_, i) => i);
+  const inconsistent = affected.map(i => bound.slots[i]!.path);
+  const audit = join(data, CONTROL, 'abandoned-' + id + '.json');
+  match(readIntent(data), record);
+  publish(pending(data), audit);
+  try { sync(dirname(audit)); } catch { throw new CommitUnknown(); }
+  return { id, audit, preimage: record.preimage, inconsistent };
 }

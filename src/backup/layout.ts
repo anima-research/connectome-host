@@ -30,7 +30,7 @@ function versions() {
   return JSON.stringify([host.version, packages]);
 }
 
-function readLayout(data: string): Layout {
+export function readLayout(data: string): Layout {
   const dir = join(data, CONTROL);
   const file = join(dir, 'layout.json');
   requireSafe(present(dir) && present(file), 'missing layout');

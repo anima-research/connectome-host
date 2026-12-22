@@ -53,5 +53,5 @@ export function fixture(workspace: unknown = { mounts: [{ name: 'work', path: '$
 
 export function restore(cwd: string, data: string, ...args: string[]) {
   const result = Bun.spawnSync([process.execPath, resolve('src/cli/connectome.ts'), 'restore', '--data-dir', data, ...args], { cwd });
-  return { status: result.exitCode, json: JSON.parse(result.stdout.toString()) };
+  return { status: result.exitCode, stderr: result.stderr.toString(), json: JSON.parse(result.stdout.toString()) };
 }

@@ -217,3 +217,21 @@ mean those originals are bootable. If evidence is missing, a root changed,
 sync failed or commit is uncertain, reconcile both inventories and the
 actual record before acting. Never delete the guard or select another
 generation to finish a partial restore. No restore command starts a service.
+
+### Last resort: lost preimage
+
+If the preimage is truly gone, disable **all** automatic starts, preserve
+the partial trees and control records separately, and plan manual recovery.
+Check the vault mount first: a missing mount can look like lost data.
+Read the exact `id` in `.host-backup/pending.json` and inspect the affected
+slots. Only if you accept losing automatic rollback, run
+`connectome restore --abandon INTENT-ID` (standalone: add `--data-dir D`).
+It requires the recorded preimage path to be absent and the ID to match.
+For a v1 intent the original local layout is also needed.
+
+Exit 0 (`abandoned`) means **only the guard is cleared**. The unchanged
+intent is retained in `.host-backup/abandoned-INTENT-ID.json`, without
+overwriting an existing record. The JSON `inconsistent` paths may contain
+a mixture of old and new state. Nothing is repaired or verified there.
+Keep stopped until you have recovered and checked every affected path.
+After a sync error check both pending and audit records before proceeding.

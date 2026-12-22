@@ -226,3 +226,38 @@ offlineTest('rollback refuses a substituted target, accepts a safe mode change o
   expect(readFileSync(join(work, 'later'), 'utf8')).toBe('preserve');
   expect(statSync(work).mode & 0o777).toBe(0o750);
 }, 30000);
+
+offlineTest('abandon requires a lost preimage and exact intent; archives without writing targets', async () => {
+  const { data, work, destination, cwd, boot } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  writeFileSync(join(work, 'later'), 'preserve');
+  const { apply } = await import('../src/backup/restore');
+  expect(() => apply(layout, destination, step => {
+    if (step === 'delete') throw new Error('injected');
+  })).toThrow('injected');
+  const pending = join(data, '.host-backup/pending.json');
+  const bytes = readFileSync(pending);
+  const { preimage, id } = JSON.parse(bytes.toString());
+  const abandon = (...args: string[]) => restore(cwd, data, '--abandon', id, ...args);
+  expect(abandon().status).toBe(1);
+  rmSync(preimage, { recursive: true });
+  const partial = inventory(layout);
+  expect(restore(cwd, data, '--rollback').status).toBe(1);
+  expect(restore(cwd, data, '--abandon', crypto.randomUUID()).status).toBe(1);
+  expect(abandon('--rollback').status).toBe(2);
+  expect(abandon('--from', destination).status).toBe(2);
+  expect(() => boot()).toThrow('restore pending');
+  const audit = join(data, '.host-backup/abandoned-' + id + '.json');
+  writeFileSync(audit, 'prior');
+  expect(abandon().status).toBe(1);
+  expect(readFileSync(audit, 'utf8')).toBe('prior');
+  rmSync(audit);
+  const result = abandon();
+  expect(result).toMatchObject({ status: 0, json: { result: 'abandoned', id, audit, inconsistent: [work] } });
+  expect(result.stderr).toContain('WITHOUT rollback');
+  expect(readFileSync(audit)).toEqual(bytes);
+  expect(existsSync(pending)).toBe(false);
+  expect(inventory(layout)).toEqual(partial);
+  expect(abandon().status).toBe(1);
+}, 30000);
