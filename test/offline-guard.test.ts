@@ -1,7 +1,7 @@
 import { test, expect, afterEach } from 'bun:test';
 import { symlinkSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { lockData } from '../src/backup/guard';
+import { GuardRefusal, lockData } from '../src/backup/guard';
 import { constants, tmpdir } from 'node:os';
 import { decide, machineOps } from '../src/update/launcher';
 
@@ -94,4 +94,19 @@ test.skipIf(process.platform !== 'linux')('manual audit locks a directory only o
   const unlock = lockData(data);
   try { expect(host(data, '--audit-stores', alias, data)).toContain('busy'); }
   finally { unlock(); }
+});
+
+test('operator messages distinguish pending recovery from waiting for installed maintenance', async () => {
+  const { root, data } = fixture();
+  const { installPaths } = await import('../src/update/contract');
+  const { maintenanceError } = await import('../src/cli/maintenance-errors');
+  const lock = installPaths(root).lock;
+  writeFileSync(lock, JSON.stringify({ v: 1, pid: process.ppid, bootId: null, at: 'now' }));
+  const ops = { ...machineOps(), dataDir: () => data, pidAlive: () => true };
+  await expect(decide(root, ops)).rejects.toThrow(/maintenance job.*Do not remove a live lock/);
+  rmSync(lock);
+  mkdirSync(join(data, '.host-backup'));
+  writeFileSync(join(data, '.host-backup/pending.json'), '{}');
+  await expect(decide(root, ops)).rejects.toThrow('restore --rollback');
+  expect(maintenanceError(new GuardRefusal('pending', ''), 'exclusion').remedy).toContain('restore --rollback');
 });
