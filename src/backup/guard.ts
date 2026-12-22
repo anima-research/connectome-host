@@ -16,7 +16,7 @@ export function checkPending(data: string): void {
   const control = lstatSync(dir, { throwIfNoEntry: false });
   if (control && !control.isDirectory()) throw new GuardRefusal('control', `Inspect the invalid backup control directory at ${dir}.`);
   if (lstatSync(join(dir, PENDING), { throwIfNoEntry: false })) {
-    throw new GuardRefusal('pending', `restore pending in ${dir}; keep stopped and reconcile the interrupted restore.`);
+    throw new GuardRefusal('pending', `restore pending in ${dir}; keep stopped and check storage and use restore --rollback.`);
   }
 }
 

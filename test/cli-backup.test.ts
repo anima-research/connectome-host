@@ -102,7 +102,7 @@ offlineTest('refusals give distinct remedies without printing untrusted contents
   for (const [name, reason, remedy] of [
     ['headless.pid', 'runtime', 'clean exit'],
     ['.host-backup/stale', 'stale-layout', 'Start normally'],
-    ['.host-backup/pending.json', 'pending', 'Keep stopped'],
+    ['.host-backup/pending.json', 'pending', 'restore --rollback'],
   ]) {
     writeFileSync(join(data, name), 'private marker');
     check(reason, remedy);

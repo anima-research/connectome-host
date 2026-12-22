@@ -4,7 +4,7 @@ import { LockHeld } from '../update/launcher.js';
 
 const remedies: Record<string, string> = {
   busy: 'Wait for the host, store owner or other maintenance job to finish.',
-  pending: 'Keep stopped and reconcile the interrupted restore. Do not remove the pending record.',
+  pending: 'Keep stopped and check storage and use restore --rollback. Do not remove the pending record.',
   control: 'Inspect the backup control directory and its ownership.',
   unsupported: 'Use Linux with glibc and working directory locks.',
   installation: 'Use the matching installed command, release and data directory.',

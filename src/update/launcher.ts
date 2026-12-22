@@ -179,9 +179,8 @@ export function takeLock(root: string, ops: LauncherOps): void {
       }
       if (ops.pidAlive(holder.pid) && (holder.bootId === null || bootId === null || holder.bootId === bootId)) {
         throw new LockHeld(
-          `Another start of this install holds its lock (${lock}): process ${holder.pid}, since ${holder.at}. ` +
-          'An install runs one host at a time. If that process is this install\'s host, stop it first; if it\'s ' +
-          'something else that reused the number, remove the lock file.',
+          `Another start or maintenance job for this install holds its lock (${lock}): process ${holder.pid}, since ${holder.at}. ` +
+          'Wait for maintenance to finish or stop the running host. Do not remove a live lock.',
         );
       }
       if (attempt > 0) {

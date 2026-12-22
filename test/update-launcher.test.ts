@@ -145,7 +145,7 @@ describe('a start with nothing asked', () => {
   test('refuses while another live process holds the lock, and takes over one whose process has ended', async () => {
     writeJsonAtomic(installPaths(root).lock, { v: 1, pid: 4242, bootId: 'boot-1', at: 'x' });
     alive.add(4242);
-    await expect(decide(root, ops())).rejects.toThrow(/process 4242/);
+    await expect(decide(root, ops())).rejects.toThrow(/maintenance job.*process 4242/);
     alive.delete(4242);
     expect(await decide(root, ops())).toEqual({ release: '0.10.2', trial: false });
     expect(readRecord<{ pid: number }>(installPaths(root).lock, 'lock')!.pid).toBe(process.pid);
