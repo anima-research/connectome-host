@@ -13,6 +13,7 @@ export function metadata(path: string) {
   const mode = Number(stat.mode & 0o7777n);
   requireSafe((dir || (stat.isFile() && stat.nlink === 1n)) && Number(stat.uid) === process.getuid!() &&
     stat.size <= BigInt(Number.MAX_SAFE_INTEGER) && !(mode & 0o7000), 'unsupported entry');
+  requireSafe(!dir || !(mode & 0o022), 'shared directory');
   requireSafe(Number(libc.symbols.llistxattr(Buffer.from(path + '\0'), null, 0)) === 0, 'extended attributes');
   return { dir, mode, uid: Number(stat.uid), gid: Number(stat.gid), size: Number(stat.size), mtime: String(stat.mtimeNs) };
 }

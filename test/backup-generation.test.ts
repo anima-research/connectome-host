@@ -157,3 +157,18 @@ offlineTest('dynamic inode counts allow capture; exhausted inodes and ENOSPC sto
   expect(readdirSync(vault)).toEqual([]);
   expect(inventory(layout)).toEqual(before);
 }, 30000);
+
+offlineTest('nested shared directories block both live and generation inventory', () => {
+  const { data, work, destination } = fixture();
+  const nested = join(work, 'one/two');
+  mkdirSync(nested, { recursive: true });
+  const layout = plan(null, data, destination);
+  for (const mode of [0o770, 0o707]) {
+    chmodSync(nested, mode);
+    expect(() => capture(layout, destination)).toThrow('shared directory');
+  }
+  chmodSync(nested, 0o700);
+  capture(layout, destination);
+  chmodSync(join(destination, 'items/1/one/two'), 0o777);
+  expect(() => verify(layout, destination)).toThrow('shared directory');
+}, 20000);

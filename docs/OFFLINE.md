@@ -52,7 +52,10 @@ ext4, XFS or Btrfs without bind aliases or nested mounts. Btrfs must
 be mounted at the top level, not through a subvolume mount. Links, special
 files, extended attributes, external Git stores, shared writable trees,
 fleets, remote recipes, extensions and unrestricted workspace writes aren't
-supported. Keep rotating credentials outside the selected trees.
+supported. No directory in a selected tree may be group- or other-writable.
+The xattr refusal includes `security.selinux`: SELinux-labelled trees
+(such as typical Fedora or RHEL installs) are unsupported. Keep rotating
+credentials outside the selected trees.
 
 ## Generations
 

@@ -15,7 +15,7 @@ const remedies: Record<string, string> = {
   'stale-layout': 'Start normally with the intended configuration, then stop cleanly before backup.',
   recipe: 'Check the local launch and saved recipes against the recorded configuration.',
   runtime: 'Reconcile the running process, clean exit and leftover runtime files.',
-  permissions: 'Check ownership and permissions. Data, control and vault directories must be private (0700).',
+  permissions: 'Check ownership and permissions. No group- or other-writable directories. Data, control and vault directories must be private (0700).',
   filesystem: 'Use local ext4, XFS or top-level Btrfs without bind or nested mounts.',
   scope: 'Check for changed roots, overlapping paths or credentials in the selected trees.',
   entry: 'Check selected files for links, special files, unsupported metadata or external Git state.',
@@ -36,7 +36,7 @@ function safetyReason(message: string) {
     case 'missing layout': return 'missing-layout';
     case 'launch recipe changed': case 'saved recipe changed': return 'recipe';
     case 'runtime artifact': case 'reserved entry': case 'reserved socket': return 'runtime';
-    case 'directory not writable': case 'unsafe directory': case 'unsafe layout': return 'permissions';
+    case 'shared directory': case 'directory not writable': case 'unsafe directory': case 'unsafe layout': return 'permissions';
     case 'unsupported filesystem': case 'bind mount': case 'nested mount': return 'filesystem';
     case 'unsafe scope': case 'overlapping roots': case 'changed root': return 'scope';
     case 'unsupported entry': case 'extended attributes': case 'symbolic link':
