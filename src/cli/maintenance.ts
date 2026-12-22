@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import type { CliContext } from './connectome.js';
 import { dataDirOf } from './host-socket.js';
 import { maintenanceError } from './maintenance-errors.js';
+import { GuardRefusal } from '../backup/guard.js';
 import { offline } from '../backup/offline.js';
 
 export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
@@ -9,6 +10,20 @@ export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
 export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--apply] | --rollback)';
 
 type Operation = 'backup' | 'restore';
+
+function glibcVersion() {
+  const { dlopen } = require('bun:ffi') as typeof import('bun:ffi');
+  const libc = dlopen('libc.so.6', { gnu_get_libc_version: { args: [], returns: 'cstring' } });
+  try { return String(libc.symbols.gnu_get_libc_version()); }
+  finally { libc.close(); }
+}
+
+export function checkPlatform(version = glibcVersion()) {
+  const [major, minor] = version.split('.').map(Number);
+  if (!(major > 2 || (major === 2 && minor >= 28))) {
+    throw new GuardRefusal('unsupported', 'Offline maintenance requires glibc 2.28 or newer.');
+  }
+}
 
 function parse(op: Operation, argv: string[]) {
   const option = op === 'backup' ? '--to' : '--from';
@@ -51,6 +66,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     if (args.data && data !== args.data) throw new Error('conflicting data directory');
     phase = 'platform';
     if (process.platform !== 'linux') throw new Error('unsupported platform');
+    checkPlatform();
     const { plan } = await import('../backup/layout.js');
     const { capture, PublicationUnknown } = await import('../backup/generation.js');
     const { preview } = await import('../backup/preview.js');

@@ -6,7 +6,7 @@ const remedies: Record<string, string> = {
   busy: 'Wait for the host, store owner or other maintenance job to finish.',
   pending: 'Keep stopped and check storage and use restore --rollback. Do not remove the pending record.',
   control: 'Inspect the backup control directory and its ownership.',
-  unsupported: 'Use Linux with glibc and working directory locks.',
+  unsupported: 'Use Linux with glibc 2.28 or newer and working directory locks.',
   installation: 'Use the matching installed command, release and data directory.',
   'go-back': 'Go back areas remain in .connectome-update (set-aside or staging). Check whether a Go back is still offered before cleanup.',
   update: 'Reconcile the update journal, trial and pending requests before maintenance.',

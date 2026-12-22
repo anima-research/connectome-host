@@ -133,3 +133,12 @@ offlineTest('empty Go back parents are excluded and preserved, but real areas bl
     unlinkSync(area);
   }
 }, 30000);
+
+test('older glibc gets the offline floor before loading generation code', async () => {
+  const { checkPlatform } = await import('../src/cli/maintenance');
+  const { maintenanceError } = await import('../src/cli/maintenance-errors');
+  checkPlatform('2.28');
+  checkPlatform('3.0');
+  expect(() => checkPlatform('2.27')).toThrow('glibc 2.28');
+  expect(maintenanceError(new Error(), 'platform').remedy).toContain('glibc 2.28');
+});

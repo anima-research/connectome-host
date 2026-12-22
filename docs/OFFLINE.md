@@ -1,5 +1,7 @@
 # Offline maintenance
 
+Backup and restore require Linux with glibc 2.28 or newer (for `renameat2`).
+
 On Linux (Bun with glibc), host starts and manual store audits now take an
 exclusive, non-waiting flock on the data directory itself. A busy directory
 stops the operation. Don't remove a file to break a lock: the kernel
