@@ -72,7 +72,8 @@ offlineTest('rejects runtime artifacts, update scratch, credential overlap, bind
     unlinkSync(join(data, name));
   }
   mkdirSync(join(work, '.connectome-update'));
-  expect(() => inventory(layout)).toThrow('update scratch');
+  mkdirSync(join(work, '.connectome-update/staging/mark'), { recursive: true });
+  expect(() => inventory(layout)).toThrow('go back areas');
   expect(() => plan(null, data, destination, false, [{ root: '/elsewhere', path: work }])).toThrow('bind mount');
   expect(() => plan(null, data, destination, false, [{ root: '/', path: join(work, 'nested') }])).toThrow('nested mount');
   Object.assign(env, { ANTHROPIC_OAUTH_CREDENTIALS_FILE: join(work, 'credential') });

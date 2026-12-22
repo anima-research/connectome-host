@@ -2207,6 +2207,17 @@ describe('a Go back', () => {
 });
 
 describe('leftovers', () => {
+  test('removing the last abandoned preparation clears empty update scaffolding', async () => {
+    await committedSwitch();
+    mkdirSync(setAsideDir(root, 'stale'), { recursive: true });
+    writeJsonAtomic(join(setAsideDir(root, 'stale'), 'places.json'),
+      { v: 1, places: [{ path: data, name: '0-data', before: 'dir', target: 'dir' }] });
+    mkdirSync(itemSetAsideDir(data, 'stale'), { recursive: true });
+    mkdirSync(itemStagingDir(data, 'stale'), { recursive: true });
+    await decide(root, ops());
+    expect(existsSync(join(data, ITEM_UPDATE_DIR))).toBe(false);
+  });
+
   test('a start removes what a request prepared under an id no successful line names, and nothing else', async () => {
     await committedSwitch();
     mkdirSync(join(setAsideDir(root, 'stale'), 'x'), { recursive: true });

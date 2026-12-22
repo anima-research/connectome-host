@@ -1,7 +1,7 @@
 import { checkPending, lockExisting } from '../backup/guard.js';
 import {
   accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
-  renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync,
+  renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
@@ -600,7 +600,18 @@ function clearGoBack(root: string, markId: string, ops: LauncherOps): void {
     for (const place of places.filter((p) => kindOf(p.path) === 'dir')) {
       for (const area of [itemSetAsideDir(place.path, markId), itemStagingDir(place.path, markId)]) {
         for (const suffix of ['', '.tmp', '.filling', '.emptying']) removeTree(area + suffix);
-        if (existsSync(dirname(area))) syncPath(dirname(area));
+        const parent = dirname(area);
+        if (!existsSync(parent)) continue;
+        syncPath(parent);
+        if (!readdirSync(parent).length) {
+          rmdirSync(parent);
+          syncPath(dirname(parent));
+        }
+      }
+      const scratch = join(place.path, ITEM_UPDATE_DIR);
+      if (existsSync(scratch) && !readdirSync(scratch).length) {
+        rmdirSync(scratch);
+        syncPath(place.path);
       }
     }
     removeTree(setAsideDir(root, markId));

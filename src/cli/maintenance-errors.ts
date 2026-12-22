@@ -8,6 +8,7 @@ const remedies: Record<string, string> = {
   control: 'Inspect the backup control directory and its ownership.',
   unsupported: 'Use Linux with glibc and working directory locks.',
   installation: 'Use the matching installed command, release and data directory.',
+  'go-back': 'Go back areas remain in .connectome-update (set-aside or staging). Check whether a Go back is still offered before cleanup.',
   update: 'Reconcile the update journal, trial and pending requests before maintenance.',
   layout: 'Check the private layout and recorded paths against the service configuration.',
   'missing-layout': 'Initialize the host normally with the supporting release before backup.',
@@ -29,7 +30,8 @@ const remedies: Record<string, string> = {
 function safetyReason(message: string) {
   switch (message) {
     case 'wrong installation': return 'installation';
-    case 'update pending': case 'incomplete update journal': case 'update scratch': return 'update';
+    case 'update pending': case 'incomplete update journal': return 'update';
+    case 'go back areas': return 'go-back';
     case 'stale layout': return 'stale-layout';
     case 'missing layout': return 'missing-layout';
     case 'launch recipe changed': case 'saved recipe changed': return 'recipe';

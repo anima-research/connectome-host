@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, cpSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, chmodSync, cpSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { offlineTest, fixtureDisk, fixture } from './backup-fixture';
+import { offlineTest, fixtureDisk, fixture, restore } from './backup-fixture';
 import { lockData } from '../src/backup/guard';
 import { installPaths } from '../src/update/contract';
 import { RELEASE_HOST, machineOps, releaseLock, takeLock } from '../src/update/launcher';
@@ -114,3 +114,22 @@ test('an overlay-only machine has no offline fixture disk; missing candidates ar
   expect(fixtureDisk(() => ({ type: 0x794c7630 } as never))).toBeUndefined();
   expect(fixtureDisk(() => { throw new Error('missing'); })).toBeUndefined();
 });
+
+offlineTest('empty Go back parents are excluded and preserved, but real areas block maintenance', () => {
+  const { data, cwd, destination, vault } = fixture();
+  const scratch = join(data, '.connectome-update');
+  const backup = (to: string) => run(cwd, cli, '--data-dir', data, '--to', to);
+  for (const name of ['set-aside', 'staging']) mkdirSync(join(scratch, name), { recursive: true });
+  expect(backup(destination).status).toBe(0);
+  expect(existsSync(join(destination, 'items/0/.connectome-update'))).toBe(false);
+  expect(restore(cwd, data, '--apply', '--from', destination).status).toBe(0);
+  for (const name of ['set-aside', 'staging']) {
+    const area = join(scratch, name, 'mark.tmp');
+    writeFileSync(area, 'kept');
+    const result = backup(join(vault, 'next'));
+    expect(result.json.reason).toBe('go-back');
+    expect(result.stderr).toContain('Go back');
+    expect(restore(cwd, data, '--from', destination).json.reason).toBe('go-back');
+    unlinkSync(area);
+  }
+}, 30000);

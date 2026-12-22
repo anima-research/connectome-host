@@ -34,7 +34,11 @@ sidecars), declared workspaces including read-only mounts and dirty Git files,
 the two MCPL configuration files, installed extra state and configured key,
 observer and heartbeat files. Missing optional files count as absent.
 The backup control directory is excluded. Reconcile runtime files, update
-scratch and incomplete sessions before capture. Don't remove a store LOCK.
+scratch and incomplete sessions before capture. At each tree root,
+`.connectome-update` is reserved for the updater and excluded, even on
+restore. Empty scaffolding is fine. Entries in its `set-aside` or `staging`
+areas block maintenance: check the Go back offer, journal and retained
+data before considering cleanup. Don't remove a store LOCK.
 
 Neither fleet parents nor their children can record a backup layout,
 including children launched from a checkout or package. Keep both the
