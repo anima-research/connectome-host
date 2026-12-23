@@ -10,16 +10,13 @@ import { copyFile, publish, withRoots } from './copy.js';
 import { atomic, digest, identity, present, requireSafe, sync } from './files.js';
 import { capture, inspect, match, verify, verifyPreimage } from './generation.js';
 import { inventory, metadata, type Entry } from './inventory.js';
-import { ensureControl, layoutSchema, plan, readLayout, recoveryLayout, requestLayout, type Adoption, type Layout } from './layout.js';
+import { ensureControl, layoutSchema, plan, recoveryLayout, requestLayout, type Adoption, type Layout } from './layout.js';
 import { key, keepRootModes, preflight } from './preview.js';
 
-const legacy = z.strictObject({
-  v: z.literal(1), id: z.uuid(), layoutHash: z.hash('sha256'), preimage: z.string(), hash: z.hash('sha256'),
+const intent = z.strictObject({
+  v: z.literal(2), id: z.uuid(), layoutHash: z.hash('sha256'), preimage: z.string(), hash: z.hash('sha256'),
+  layout: layoutSchema, changed: z.array(z.int().nonnegative()),
 });
-const intent = z.discriminatedUnion('v', [
-  legacy,
-  legacy.extend({ v: z.literal(2), layout: layoutSchema, changed: z.array(z.int().nonnegative()) }),
-]);
 type Intent = z.infer<typeof intent>;
 type Progress = (step: 'intent' | 'delete' | 'root' | 'post-check') => void;
 export class CommitUnknown extends Error {}
@@ -36,10 +33,8 @@ function readIntent(data: string) {
   requireSafe(!info.dir && info.mode === 0o600, 'invalid restore intent');
   const record = intent.parse(JSON.parse(readFileSync(path, 'utf8')));
   match(join(dirname(record.preimage), 'preimage-' + record.id), record.preimage);
-  if (record.v === 2) {
-    match(digest(JSON.stringify([record.layout, record.changed])), record.layoutHash);
-    requireSafe(record.changed.every(i => i < record.layout.slots.length), 'invalid restore intent');
-  }
+  match(digest(JSON.stringify([record.layout, record.changed])), record.layoutHash);
+  requireSafe(record.changed.every(i => i < record.layout.slots.length), 'invalid restore intent');
   return record;
 }
 
@@ -145,9 +140,8 @@ export function rollback(root: string | null, data: string, progress: Progress =
   const saved = verifyPreimage(preimage, hash);
   const bound = saved.layout;
   match([bound.root, bound.data], [root, data]);
-  if (record.v === 1) match(digest(JSON.stringify(bound)), record.layoutHash);
-  else match(bound, record.layout);
-  const selected = new Set(record.v === 1 ? bound.slots.map((_, i) => i) : record.changed);
+  match(bound, record.layout);
+  const selected = new Set(record.changed);
   const layout = recoveryLayout(bound, selected);
   const current = () => inventory(layout, undefined, selected);
   return withRoots(layout, roots => {
@@ -175,12 +169,10 @@ export function rollback(root: string | null, data: string, progress: Progress =
 export function abandon(root: string | null, data: string, id: string) {
   const record = readIntent(data);
   requireSafe(record.id === id, 'wrong intent');
-  const bound = record.v === 2 ? record.layout : readLayout(data);
-  if (record.v === 1) match(digest(JSON.stringify(bound)), record.layoutHash);
+  const bound = record.layout;
   match([bound.root, bound.data], [root, data]);
   requireSafe(!present(record.preimage), 'preimage present');
-  const affected = record.v === 2 ? record.changed : bound.slots.map((_, i) => i);
-  const inconsistent = affected.map(i => bound.slots[i]!.path);
+  const inconsistent = record.changed.map(i => bound.slots[i]!.path);
   const audit = join(data, CONTROL, 'abandoned-' + id + '.json');
   match(readIntent(data), record);
   publish(pending(data), audit);

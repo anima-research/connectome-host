@@ -281,3 +281,23 @@ offlineTest('interrupted adoption rolls back to empty roots without needing a lo
   expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
   expect(inventory(layout)).toEqual(before);
 }, 30000);
+
+offlineTest('neither rollback nor abandon consumes an unreleased v1 intent', async () => {
+  const { data, work, destination, cwd } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  writeFileSync(join(work, 'later'), 'preserve');
+  const { apply } = await import('../src/backup/restore');
+  expect(() => apply(layout, destination, step => {
+    if (step === 'delete') throw new Error('injected');
+  })).toThrow('injected');
+  const pending = join(data, '.host-backup/pending.json');
+  const { preimage, hash, id } = JSON.parse(readFileSync(pending, 'utf8'));
+  const legacy = JSON.stringify({ v: 1, id, preimage, hash, layoutHash: digest(JSON.stringify(layout)) });
+  writeFileSync(pending, legacy);
+  expect(restore(cwd, data, '--rollback').status).toBe(1);
+  expect(existsSync(join(work, 'later'))).toBe(false);
+  renameSync(preimage, preimage + '-aside');
+  expect(restore(cwd, data, '--abandon', id).status).toBe(1);
+  expect(readFileSync(pending, 'utf8')).toBe(legacy);
+}, 30000);

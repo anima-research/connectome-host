@@ -258,7 +258,6 @@ slots apply could change. It uses the layout bound by the intent and
 preimage, not today's layout file, launch recipe or package versions.
 The data directory and affected roots must still be the same directories
 (device, inode, owner and group); safe changes to their modes are preserved.
-Older v1 intents don't identify affected slots, so require all roots.
 Installed recovery still takes the install lock and checks the data
 directory but doesn't gate on the current release or journal. Keep updates
 disabled and reconcile update state before restarting. Rollback only reads
@@ -280,7 +279,6 @@ Read the exact `id` in `.host-backup/pending.json` and inspect the affected
 slots. Only if you accept losing automatic rollback, run
 `connectome restore --abandon INTENT-ID` (standalone: add `--data-dir D`).
 It requires the recorded preimage path to be absent and the ID to match.
-For a v1 intent the original local layout is also needed.
 
 Exit 0 (`abandoned`) means **only the guard is cleared**. The unchanged
 intent is retained in `.host-backup/abandoned-INTENT-ID.json`, without
