@@ -34,6 +34,13 @@ No backup exists yet. Start normally, stop cleanly and retry the command.
 Starts without that marker still check for pending restores but don't
 expire or record layouts.
 
+To opt out, stop the host and all maintenance, disable scheduled backups
+and confirm **no restore is pending** (no `.host-backup/pending.json`).
+Remove only `enabled`, `layout.json` and `stale`, if present, from
+`.host-backup`. Leave the directory and any audit records alone. This
+discards the local layout ID; restoring older backups may require explicit
+adoption. A later backup request enables recording again.
+
 After opt-in, a normal supporting Linux start records a private layout in
 `.host-backup/layout.json`. Keep that local record safe from other writers.
 It records paths, package versions, recipe hashes and directory identities,
