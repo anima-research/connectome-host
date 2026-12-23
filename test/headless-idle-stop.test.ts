@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { connectWhenAccepting } from './ipc-connect.ts';
 
 const FIXTURE = join(import.meta.dir, 'mock-headless-idle-stop-child.ts');
+const MCP_SERVER = join(import.meta.dir, 'idle-stop-mcp-server.mjs');
 
 type Host = ReturnType<typeof start>;
 
@@ -157,7 +158,7 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
       ['pending', 'pending-requests'], ['stream', 'stream'], ['gate', 'gate'], ['provider', 'provider'], ['budget', 'budget-hold'],
       ['maintenance', 'context-maintenance'], ['not-ready', 'context-maintenance'], ['update', 'update'], ['switching', 'switch'],
       ['wake-debounce', 'gate'], ['wake-judge-batch', 'gate'], ['wake-self-wake', 'gate'], ['wake-queued', 'gate'],
-      ['wake-provider-hold', 'gate'], ['wakes-unknown', 'gate'], ['wakes-eight', 'gate'], ['judge-rule', 'gate'],
+      ['wake-provider-hold', 'gate'], ['wake-not-known-yet', 'gate'], ['judge-rule', 'gate'],
     ] as const) {
       host.hold(kind);
       expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason });
@@ -183,6 +184,45 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
     await host.finish();
   }
 }, 30_000);
+
+for (const [name, holds] of [
+  ['a heartbeat server that leaves the health snapshot\'s wakes out', ['heartbeat-server']],
+  ['more reminders than the health snapshot lists', ['reminders-eight']],
+] as const) {
+  test.concurrent(`with ${name}, only what the gate itself holds is busy: a batch, a self-wake or a list that can't be read`, async () => {
+    const host = start();
+    try {
+      await host.listening();
+      for (const hold of holds) host.hold(hold);
+      await Bun.sleep(700);
+      for (const kind of ['wake-debounce', 'wake-judge-batch', 'wake-self-wake', 'wake-not-known-yet', 'judge-rule']) {
+        host.hold(kind);
+        expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'gate' });
+        host.release(kind);
+      }
+      host.hold('gate-wakes-throw');
+      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'unreadable' });
+      host.release('gate-wakes-throw');
+      expect(host.stopCalls()).toBe(0);
+      expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+      expect(await host.closed).toEqual({ code: 0, signal: null });
+    } finally {
+      await host.finish();
+    }
+  }, 20_000);
+}
+
+test.concurrent('a gate without a list of its wakes is refused unreadable, never taken for an idle one', async () => {
+  const host = start({}, (dir) => { for (const kind of ['heartbeat-server', 'gate-wakes-missing']) writeFileSync(join(dir, `hold-${kind}`), ''); });
+  try {
+    await host.listening();
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'unreadable' });
+    expect(host.stopCalls()).toBe(0);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
 
 test.concurrent('an event is busy from its process:received to its process:completed; a tool result\'s missing completion isn\'t', async () => {
   const host = start();
@@ -567,6 +607,32 @@ for (const gated of ['debounce', 'self-wake', 'judge'] as const) {
       expect(host.child.exitCode).toBeNull();
       expect(host.log()).not.toContain('shutdown: stop-if-idle');
       ipc.close();
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}
+
+for (const gated of ['open', 'debounce', 'self-wake'] as const) {
+  test.concurrent(`against a real agent-framework with a heartbeat server: ${gated === 'open' ? 'closed when nothing else is pending' : `a ${gated} is still busy, gate`}`, async () => {
+    const host = start({ FIXTURE_GATE: gated, FIXTURE_HEARTBEAT_SERVER: MCP_SERVER }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+    try {
+      await host.listening();
+      expect(readFileSync(join(host.dir, 'health-wakes'), 'utf8')).toBe('left out');
+      const ipc = await ipcClient(host);
+      await ipc.next((e) => e.phase === 'ready', 'ready');
+      if (gated === 'debounce') {
+        ipc.send({ type: 'text', content: 'hello' });
+        await host.until(() => host.has('processed-at'), 'the text\'s processing');
+      }
+      const heard = await askOnceQuiet(host);
+      if (gated === 'open') {
+        expect(heard.reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+        expect(await host.closed).toEqual({ code: 0, signal: null });
+      } else {
+        expect(heard.reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'gate' });
+        expect(host.child.exitCode).toBeNull();
+      }
     } finally {
       await host.finish();
     }

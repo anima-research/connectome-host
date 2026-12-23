@@ -28,12 +28,15 @@ const heldProcessing = {
   },
 };
 const gated = process.env.FIXTURE_GATE;
-const rule = gated === 'debounce' ? { debounce: 60_000 } : gated === 'judge' ? { judge: { debounceMs: 60_000 } } : gated === 'self-wake' ? 'always' : null;
+const rule = gated === 'debounce' ? { debounce: 60_000 } : gated === 'judge' ? { judge: { debounceMs: 60_000 } } : gated === 'self-wake' || gated === 'open' ? 'always' : null;
+const heartbeatServer = process.env.FIXTURE_HEARTBEAT_SERVER;
+const mcplServers = heartbeatServer ? [{ id: 'heartbeat', command: process.execPath, args: [heartbeatServer, '--stdio'] }] : [];
 const framework = await AgentFramework.create({
   storePath: join(dataDir, 'store'),
   membrane: new Membrane(new MockAdapter({ defaultResponse: 'heard' }), { formatter: new NativeFormatter() }),
   agents: [{ name: 'resident', model: 'mock', systemPrompt: 'test', maxTokens: 64 }],
   modules: [heldProcessing as never, ...(rule !== null ? [new TuiModule()] : [])],
+  ...(mcplServers.length > 0 ? { mcplServers } : {}),
   ...(rule !== null ? { gate: { config: { policies: [{ name: 'held', match: { scope: ['external-message'] }, behavior: rule }] } } } : {}),
 });
 const boot = process.env.FIXTURE_BOOT;
@@ -71,6 +74,10 @@ if (boot === 'throws' || boot === 'throws-then-later') {
 }
 if (gated === 'self-wake') {
   (framework as unknown as { eventGate: { armSelfWake(agent: string, seconds: number): unknown } }).eventGate.armSelfWake('resident', 120);
+}
+if (heartbeatServer) {
+  const [agent] = (framework.healthSnapshot() as { agents: Array<{ upcomingWakes?: unknown }> }).agents;
+  writeFileSync(join(dataDir, 'health-wakes'), agent!.upcomingWakes === undefined ? 'left out' : 'listed');
 }
 await runHeadless({
   recipe: { name: 'Real framework test', agent: { name: 'resident' } },

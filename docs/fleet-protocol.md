@@ -204,18 +204,30 @@ connection carries one request line and gets one answer line, then closes:
   ordinary way. `notices` is a post the notices module is making, and
   `tts-relay` an interruption the voice relay is still handling.
 - `gate` is the event gate holding work. Beside what it is deciding now,
-  that is a wake it holds on a timer, as an agent's `healthSnapshot()`
-  `upcomingWakes` lists it: a `debounce` batch, a `judge-batch` in its
+  that is a wake it holds on a timer, as the gate itself lists it
+  (`eventGate.upcomingWakes()`): a `debounce` batch, a `judge-batch` in its
   quiet period, a `self-wake` (`skip_reply`'s), and any other kind but
-  `heartbeat`, `reminder` and `sleep-end`. The heartbeat keeps its ticks and
-  reminders in its file, and they come after a restart. A `sleep-end` isn't
-  counted: a pending sleep, and the wake at its end, are lost by this stop
+  `heartbeat`, `reminder` and `sleep-end`. agent-framework's own heartbeat
+  keeps its ticks and reminders in its file, and they come after a restart. A
+  `sleep-end` isn't counted: a pending sleep, and the wake at its end, are lost by this stop
   just as by a restart, and counting it would keep the host up for as long
-  as the agent sleeps. When the list can't say, the host answers `gate` too:
-  when the field is absent (an MCPL heartbeat server is configured, so its
-  next tick isn't known here, or the read failed), and when it holds 8
-  entries, its cap, so that more may have been cut. A host with an MCPL
-  heartbeat server therefore always answers `busy`.
+  as the agent sleeps. An agent's `healthSnapshot()` `upcomingWakes` is read
+  too, where it is there, for the same kinds. It is absent when an MCPL
+  heartbeat server is configured, whose next tick isn't known here, and that
+  isn't busy: what else the field would list is in the gate's list,
+  `pending-requests` or `provider`. When the gate's list can't be read, the
+  host answers `refused`, `unreadable`.
+- With heartbeat-mcpl 0.4.1, a tick that falls due while the host is down is
+  skipped, not made up: the server saves its interval but not its next tick,
+  and counts a full interval from each start. So a host stopped more often
+  than its interval, such as by a nightly job beside a 24-hour heartbeat,
+  never gets a tick. A reminder that falls due while the host is down isn't
+  lost: it is saved with its time, and fires once the server is running again
+  and may send wakes, a recurring one once for all the times it missed.
+  One whose push the host hadn't answered when it stopped is sent again, so
+  the agent can hear it twice. The exception is a reminder that the server
+  couldn't save, as its reply to the agent then said: that one is lost, as at
+  any restart.
 - A limit until agent-framework counts it: a `judge` rule's batch whose model
   call is open is counted nowhere in agent-framework 0.37.2. So a host whose
   gate has any `judge` rule in force answers `busy`, `gate`, whatever its

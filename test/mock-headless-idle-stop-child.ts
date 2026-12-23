@@ -86,21 +86,22 @@ const modules: Record<string, unknown> = {
     : null,
 };
 
-const upcomingWakes = (): Array<{ at?: number; kind: string; certain: boolean }> => {
+type Wake = { at?: number; kind: string; certain: boolean };
+const wakesHeld = (kinds: readonly string[]): Wake[] => kinds.filter((kind) => held(`wake-${kind}`))
+  .map((kind) => ({ at: Date.now() + 60_002, kind, certain: kind !== 'judge-batch' }));
+const gateWakes = (names: string[]): Wake[] => {
+  if (held('gate-wakes-throw')) throw new Error('injected unreadable gate wakes');
+  return names.includes('fixture') ? wakesHeld(['debounce', 'judge-batch', 'self-wake', 'sleep-end', 'not-known-yet']) : [];
+};
+const upcomingWakes = (): Wake[] => {
   const due = Date.now() + 60_000;
-  if (held('wakes-eight')) {
-    return Array.from({ length: 8 }, (_, i) => ({ at: due + i, kind: i % 2 === 0 ? 'reminder' : 'heartbeat', certain: true }));
-  }
-  return [
-    { at: due, kind: 'heartbeat', certain: true },
-    { at: due + 1, kind: 'reminder', certain: true },
-    ...(['debounce', 'judge-batch', 'self-wake', 'sleep-end', 'queued', 'provider-hold'] as const)
-      .filter((kind) => held(`wake-${kind}`)).map((kind) => ({ at: due + 2, kind, certain: kind !== 'judge-batch' })),
-  ];
+  const reminders = Array.from({ length: held('reminders-eight') ? 8 : 1 }, (_, i) => ({ at: due + i / 10, kind: 'reminder', certain: true }));
+  return [{ at: due, kind: 'heartbeat', certain: true }, ...reminders, ...wakesHeld(['queued', 'provider-hold']), ...gateWakes(['fixture'])].slice(0, 8);
 };
 
 const framework = {
   eventGate: {
+    ...(held('gate-wakes-missing') ? {} : { upcomingWakes: gateWakes }),
     policiesInForce: () => [
       { name: 'quiet', match: {}, behavior: { debounce: 1000 } },
       ...(held('judge-rule') ? [{ name: 'judged', match: {}, behavior: { judge: { debounceMs: 1000 } } }] : []),
@@ -142,7 +143,7 @@ const framework = {
           primaryActive: false, primaryPending: false, auxiliaryInFlight: held('provider') ? 1 : 0, auxiliaryDeferred: 0,
           heldRequests: 0,
         },
-        ...(held('wakes-unknown') ? {} : { upcomingWakes: upcomingWakes() }),
+        ...(held('heartbeat-server') ? {} : { upcomingWakes: upcomingWakes() }),
       }],
     };
   },

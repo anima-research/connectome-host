@@ -202,13 +202,18 @@ export interface IdleStopFramework {
   readonly eventGate?: unknown;
 }
 
-export const HEALTH_UPCOMING_WAKES_SHOWN = 8;
 const WAKES_THAT_DONT_BLOCK = new Set<unknown>(['heartbeat', 'reminder', 'sleep-end']);
+const wakeBlocks = (wake: unknown): boolean => !WAKES_THAT_DONT_BLOCK.has(record(wake, 'an upcoming wake').kind);
 
 class UnreadableState extends Error {}
 
 function count(value: unknown, what: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw new UnreadableState(`${what} isn't a count`);
+  return value;
+}
+
+function text(value: unknown, what: string): string {
+  if (typeof value !== 'string') throw new UnreadableState(`${what} isn't text`);
   return value;
 }
 
@@ -236,19 +241,19 @@ export function frameworkIdleStopBlocker(framework: IdleStopFramework): IdleStop
   const health = record(framework.healthSnapshot(), 'health snapshot');
   if (count(health.pendingRequests, 'pendingRequests') > 0) return 'pending-requests';
   if (list(health.activeStreams, 'activeStreams').length > 0) return 'stream';
-  if (health.gate !== null) {
+  const eventGate = health.gate === null ? null : record(framework.eventGate, 'the event gate');
+  if (eventGate !== null) {
     const gate = record(health.gate, 'gate');
     if (list(gate.inferring, 'gate.inferring').length > 0 || count(gate.bufferedEvents, 'gate.bufferedEvents') > 0 ||
       count(gate.judgeHeldEvents, 'gate.judgeHeldEvents') > 0) return 'gate';
-    const eventGate = record(framework.eventGate, 'the event gate');
     if (typeof eventGate.policiesInForce !== 'function') throw new UnreadableState('the gate\'s rules can\'t be read');
     for (const each of list(eventGate.policiesInForce(), 'the gate\'s rules')) {
       const behavior = record(each, 'a gate rule').behavior;
       if (typeof behavior === 'object' && behavior !== null && 'judge' in behavior) return 'gate';
     }
   }
-  for (const each of list(health.agents, 'health agents')) {
-    const agent = record(each, 'health agent');
+  const agents = list(health.agents, 'health agents').map((each) => record(each, 'health agent'));
+  for (const agent of agents) {
     if (agent.turnAlive !== false) return 'turn';
     if (agent.retrying !== null) return 'retry';
     if (agent.budgetHold !== null) return 'budget-hold';
@@ -256,10 +261,11 @@ export function frameworkIdleStopBlocker(framework: IdleStopFramework): IdleStop
     if (admission.primaryActive !== false || admission.primaryPending !== false ||
       count(admission.auxiliaryInFlight, 'auxiliaryInFlight') > 0 || count(admission.auxiliaryDeferred, 'auxiliaryDeferred') > 0 ||
       count(admission.heldRequests, 'heldRequests') > 0) return 'provider';
-    if (agent.upcomingWakes === undefined) return 'gate';
-    const wakes = list(agent.upcomingWakes, 'upcomingWakes');
-    if (wakes.length >= HEALTH_UPCOMING_WAKES_SHOWN) return 'gate';
-    if (wakes.some((wake) => !WAKES_THAT_DONT_BLOCK.has(record(wake, 'an upcoming wake').kind))) return 'gate';
+    if (agent.upcomingWakes !== undefined && list(agent.upcomingWakes, 'upcomingWakes').some(wakeBlocks)) return 'gate';
+  }
+  if (eventGate !== null) {
+    if (typeof eventGate.upcomingWakes !== 'function') throw new UnreadableState('the gate\'s wakes can\'t be read');
+    if (list(eventGate.upcomingWakes(agents.map((agent) => text(agent.name, 'an agent\'s name'))), 'the gate\'s wakes').some(wakeBlocks)) return 'gate';
   }
 
   const maintenance = record(framework.getContextMaintenanceSnapshot(), 'context maintenance snapshot');
