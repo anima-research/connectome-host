@@ -29,3 +29,7 @@ pre, code, kbd, samp { font-family: ui-monospace, SFMono-Regular, Menlo, monospa
 .prose-mini pre code { background: transparent; padding: 0; }
 .prose-mini a { color: rgb(96 165 250); text-decoration: underline; }
 .prose-mini blockquote { border-left: 2px solid rgba(255,255,255,0.2); padding-left: 0.8em; margin: 0.4em 0; color: rgba(255,255,255,0.7); }
+.prose-mini table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0.5em 0; }
+.prose-mini th, .prose-mini td { border: 1px solid rgba(255,255,255,0.15); padding: 0.3em 0.7em; vertical-align: top; }
+.prose-mini th { background: rgba(255,255,255,0.08); font-weight: 600; }
+.prose-mini th:not([align]) { text-align: left; }
