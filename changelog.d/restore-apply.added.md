@@ -1,2 +1,3 @@
 - Added in-place `restore --apply` and repeatable `restore --rollback` with a verified preimage and durable startup guard.
 - Added explicit `restore --abandon INTENT-ID` for lost preimages. It archives the guard without repairing partial data.
+- Recovery now reports `refused / nothing-pending` when no restore intent exists.

@@ -265,7 +265,9 @@ the vault. It checks space on target devices for changed entries, not
 another preimage or probe copies. Actual write or sync failures can still
 require operator intervention. Resolve storage problems and retry this
 same command after an interrupted rollback. Exit 0 with `rolled-back` does not
-mean those originals are bootable. If evidence is missing, a root changed,
+mean those originals are bootable. A retry with no intent returns
+`refused / nothing-pending`; that alone doesn't establish what committed.
+Check the data path, inventories and any audit records. If evidence is missing, a root changed,
 sync failed or commit is uncertain, reconcile both inventories and the
 actual record before acting. Never delete the guard or select another
 generation to finish a partial restore. No restore command starts a service.

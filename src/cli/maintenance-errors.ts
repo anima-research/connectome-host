@@ -3,6 +3,7 @@ import { GuardRefusal } from '../backup/guard.js';
 import { LockHeld } from '../update/launcher.js';
 
 const remedies: Record<string, string> = {
+  'nothing-pending': 'Nothing pending. Check the data path and reconcile the last result and inventories before starting.',
   abandon: 'Keep stopped. Check the pending intent ID and audit records. If the preimage exists, use restore --rollback.',
   busy: 'Wait for the host, store owner or other maintenance job to finish.',
   pending: 'Keep stopped and check storage and use restore --rollback. Do not remove the pending record.',
@@ -31,6 +32,7 @@ const remedies: Record<string, string> = {
 
 function safetyReason(message: string) {
   switch (message) {
+    case 'nothing pending': return 'nothing-pending';
     case 'wrong intent': case 'preimage present': return 'abandon';
     case 'wrong installation': return 'installation';
     case 'update pending': case 'incomplete update journal': return 'update';

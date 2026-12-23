@@ -128,6 +128,10 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     }
   } catch (error) {
     const { reason, remedy } = maintenanceError(error, phase);
+    if (reason === 'nothing-pending') {
+      ctx.err(remedy);
+      return print(1, 'refused', { reason });
+    }
     if (op === 'restore' && reason === 'missing-layout') {
       ctx.err('Do not start fresh: that can make the layout mismatch permanent. Verify the trusted generation and preview with --adopt-layout. See docs/OFFLINE.md.');
     } else if (reason === 'identity' && (op === 'backup' || args.rollback)) {

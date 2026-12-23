@@ -85,6 +85,9 @@ for (const step of ['delete', 'root', 'post-check']) {
     interrupt('rollback', 'root');
     expect(() => boot()).toThrow('restore pending');
     expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
+    const retry = restore(cwd, data, '--rollback');
+    expect(retry).toMatchObject({ status: 1, json: { result: 'refused', reason: 'nothing-pending' } });
+    expect(retry.stderr).not.toContain('--rollback');
     expect(inventory(layout)).toEqual(before);
     expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(false);
   }, 60000);
@@ -300,4 +303,12 @@ offlineTest('neither rollback nor abandon consumes an unreleased v1 intent', asy
   renameSync(preimage, preimage + '-aside');
   expect(restore(cwd, data, '--abandon', id).status).toBe(1);
   expect(readFileSync(pending, 'utf8')).toBe(legacy);
+}, 30000);
+
+offlineTest('rollback reports nothing pending even before layout opt-in', () => {
+  const { cwd, data } = fixture(undefined, false);
+  const retry = restore(cwd, data, '--rollback');
+  expect(retry).toMatchObject({ status: 1, json: { result: 'refused', reason: 'nothing-pending' } });
+  expect(retry.stderr).not.toContain('--rollback');
+  expect(existsSync(join(data, '.host-backup'))).toBe(false);
 }, 30000);

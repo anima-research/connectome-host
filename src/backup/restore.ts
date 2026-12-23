@@ -25,10 +25,13 @@ function pending(data: string) {
   return join(data, CONTROL, PENDING);
 }
 
-function readIntent(data: string) {
+function readIntent(data: string, recovering = false) {
   identity(data, true);
-  identity(join(data, CONTROL), true);
+  const control = join(data, CONTROL);
+  if (recovering) requireSafe(present(control), 'nothing pending');
+  identity(control, true);
   const path = pending(data);
+  if (recovering) requireSafe(present(path), 'nothing pending');
   const info = metadata(path);
   requireSafe(!info.dir && info.mode === 0o600, 'invalid restore intent');
   const record = intent.parse(JSON.parse(readFileSync(path, 'utf8')));
@@ -135,7 +138,7 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
 }
 
 export function rollback(root: string | null, data: string, progress: Progress = () => {}) {
-  const record = readIntent(data);
+  const record = readIntent(data, true);
   const { preimage, hash, id } = record;
   const saved = verifyPreimage(preimage, hash);
   const bound = saved.layout;
@@ -167,7 +170,7 @@ export function rollback(root: string | null, data: string, progress: Progress =
 }
 
 export function abandon(root: string | null, data: string, id: string) {
-  const record = readIntent(data);
+  const record = readIntent(data, true);
   requireSafe(record.id === id, 'wrong intent');
   const bound = record.layout;
   match([bound.root, bound.data], [root, data]);
