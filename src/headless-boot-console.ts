@@ -12,42 +12,32 @@
  * this they reached the supervisor's stderr alone. main() installs this
  * capture as soon as the data directory exists; runHeadless takes the buffer
  * after its session marker, writes it, and routes the levels live from then.
- *
- * Kept small and dependency-free: index.ts imports it eagerly.
  */
-import { format } from 'node:util';
+import { watchConsole } from './headless-console.js';
+import { stampHeadlessOutput } from './headless-stamp.js';
 
 export const MAX_BOOT_CONSOLE_LINES = 1_000;
 
-type Level = 'error' | 'warn';
-type Print = (...args: unknown[]) => void;
+export interface BootLine { text: string; at: string; printed: number }
 
-let capture: { lines: string[]; dropped: number; print: Record<Level, Print> } | null = null;
+let capture: { lines: BootLine[]; dropped: number; stop: () => void } | null = null;
 
-/** Buffer console.error and console.warn lines, still printing each one. */
-export function captureBootConsole(): void {
+export function captureBootConsole(install: () => void = stampHeadlessOutput): void {
   if (capture) return;
-  const print = { error: console.error, warn: console.warn };
-  const state = { lines: [] as string[], dropped: 0, print };
-  for (const level of ['error', 'warn'] as const) {
-    console[level] = (...args: unknown[]) => {
-      if (state.lines.length < MAX_BOOT_CONSOLE_LINES) state.lines.push(format(...args));
-      else state.dropped++;
-      print[level](...args);
-    };
-  }
+  install();
+  const state: { lines: BootLine[]; dropped: number; stop: () => void } = { lines: [], dropped: 0, stop: () => {} };
+  state.stop = watchConsole(({ method, text, at, printed }) => {
+    if (method !== 'error' && method !== 'warn') return;
+    if (state.lines.length < MAX_BOOT_CONSOLE_LINES) state.lines.push({ text: text.replace(/\n$/, ''), at, printed });
+    else state.dropped++;
+  });
   capture = state;
 }
 
-/**
- * Stop capturing, put the console methods back as they were when the capture
- * was installed, and hand over what was said. Without a capture: nothing.
- */
-export function takeBootConsole(): { lines: string[]; dropped: number } {
+export function takeBootConsole(): { lines: BootLine[]; dropped: number } {
   const state = capture;
   if (!state) return { lines: [], dropped: 0 };
   capture = null;
-  console.error = state.print.error;
-  console.warn = state.print.warn;
+  state.stop();
   return { lines: state.lines, dropped: state.dropped };
 }

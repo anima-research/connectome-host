@@ -533,7 +533,9 @@ else:
     else:
         last = said[-1]
         if re.search(DELIVERED, last):
-            del_ts = os.path.getmtime(agent_log)  # agent.log lines lack timestamps
+            # https://github.com/anima-research/connectome-host/issues/836
+            timed = re.match(r"\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)\] ", last)
+            del_ts = (parse_iso(timed.group(1)) if timed else None) or os.path.getmtime(agent_log)
         else:
             unknown.add(DELIVERY)
 if last is not None and re.search(DELIVERED, last):

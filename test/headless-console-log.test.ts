@@ -376,9 +376,106 @@ test("a start whose headless.log can't be opened runs with its lines on stderr, 
     expect(Number(opened![1])).toBeGreaterThan(100 * 1000);
     expect(log.match(/^--- session .* ---$/gm)).toHaveLength(1);
     const inLog = pulseNumbers(log);
+    // The count is of the bytes stderr took, times included (R1-5): all it
+    // took before the line the file opened at, but the host's own line saying
+    // it couldn't open the file, which comes before the count starts.
+    const hostLine = stderr.match(/\[[^\]\n]*\] \[host\] headless\.log couldn't be opened \([^\n]*\n/)![0];
+    const opensAt = stderr.search(new RegExp(`\\[[^\\]\\n]*\\] \\[probe\\] pulse ${inLog[0]} `));
+    expect(/^[\x00-\x7f]*$/.test(stderr.slice(0, opensAt))).toBe(true);
+    expect(Number(opened![1])).toBe(opensAt - hostLine.length);
     expect(inLog[0]).toBeGreaterThan(fixedAt - 1200);
     expect(inLog[0]).toBeLessThanOrEqual(fixedAt + 1200);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 25000);
+
+const STAMPED = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] /;
+const STAMP_INSIDE = /.\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] /;
+
+test("a host log() line or console line written while headless.log is in the middle of another writer's line ends that line and opens its own, with its own time (R1-3)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  try {
+    const { code, log } = await runChild(dir, { PARTIAL: '1' }, async (socket) => {
+      const deadline = performance.now() + 5000;
+      while (!existsSync(join(dir, 'partial.txt'))) {
+        if (performance.now() >= deadline) throw new Error('the child never wrote its partial lines');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      socket.write('{"type":"zz-unknown"}\n');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      shutdown(socket);
+    });
+    expect(code).toBe(0);
+    const lines = currentSession(log).split('\n').filter((line) => line !== '');
+    for (const line of lines) {
+      expect(line).toMatch(STAMPED);
+      expect(line).not.toMatch(STAMP_INSIDE);
+    }
+    const body = lines.map((line) => line.replace(STAMPED, ''));
+    const from = body.indexOf('[probe] partial ');
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(body.slice(from, from + 4)).toEqual([
+      '[probe] partial ',
+      '[probe] console line after a partial',
+      '[probe] second partial ',
+      'unknown command type: zz-unknown',
+    ]);
+    const time = (i: number) => Date.parse(lines[from + i]!.slice(1, 25));
+    expect(time(1) - time(0)).toBeGreaterThanOrEqual(100);
+    expect(time(3) - time(2)).toBeGreaterThanOrEqual(250);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('a write that continues a partial line and crosses the cap opens the new headless.log on a line with its time (#836)', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  try {
+    sparseLog(dir, HEADLESS_LOG_MAX_BYTES - 50_000);
+    const { code, log, rolled } = await runChild(dir, { CROSSING: '100000' }, async (socket) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      shutdown(socket);
+    });
+    expect(code).toBe(0);
+    expect(rolled!.endsWith('[probe] crossing ')).toBe(true);
+    const session = currentSession(log);
+    expect(rolledOverLive(session)).toBe(true);
+    const lines = session.split('\n').filter((line) => line !== '');
+    for (const line of lines) expect(line).toMatch(STAMPED);
+    const body = lines.map((line) => line.replace(STAMPED, ''));
+    expect(body).toContain(`${'x'.repeat(100000)} continued`);
+    expect(body).toContain('[probe] after the crossing');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("a line start held back at the exit, in case it opens a time, still reaches headless.log, and a time split over two writes stays the line's only one (#836)", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  try {
+    const { code, log } = await runChild(dir, { TRAILING: '1' }, () => {});
+    expect(code).toBe(1);
+    const lines = currentSession(log).split('\n');
+    expect(lines).toContain('[2026-12-18T13:00:00.000Z] [probe] a time split over two writes');
+    expect(lines.at(-1)).toMatch(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test('headless.log takes a console.error line with the time the console printed it at, not the time the line reached the log (#836)', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-console-')));
+  try {
+    const { code, log } = await runChild(dir, { SLOW_WATCHER: '1' }, async (socket) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      shutdown(socket);
+    });
+    expect(code).toBe(0);
+    const at = readFileSync(join(dir, 'timed-at.txt'), 'utf8');
+    expect(currentSession(log).split('\n')).toContain(`[${at}] [probe] timed`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
