@@ -147,9 +147,10 @@ thing it found and keeps serving: nothing is armed for later. Otherwise it
 starts its ordinary stop in the same step, refuses texts and commands from
 then on, and answers `closed` only after the framework has stopped and its
 store is closed, then exits 0. A stop that fails answers `failed` and exits 1.
-The command prints one JSON line and exits 0 once the host answered `closed`
-and its process has gone, 3 when the host was busy, 2 for words it doesn't
-take, and 1 otherwise. It waits at most 180 s, never retries and never kills.
+On a usage error the command prints help on stderr and exits 2
+without asking the host. Otherwise it prints one JSON line and exits 0 once
+the host answered `closed` and its process has gone, 3 when the host was busy,
+and 1 otherwise. It waits at most 180 s, never retries and never kills.
 Exit 1 after the request was sent can still mean the host is stopping: ask its
 supervisor. The host refuses this path when it runs with `--exit-when-idle`,
 a fleet, the Web UI, a notices home, recipe extensions or `conversations`;
@@ -177,6 +178,11 @@ copies the data directory next would copy a live store. So have the job
 check that the service is down before it copies (for example, that
 `systemctl --user is-active <unit>` says `inactive`, or that the container is
 stopped), and skip the copy when it isn't.
+
+For a [supervised offline backup](./OFFLINE.md#backup-when-idle), prevent
+competing starts throughout the job. A single check that the service is down
+doesn't reserve it. Confirm the original process exited cleanly and arrange
+to restart safe originals even if the backup fails.
 
 A restart can make auxiliary model calls before any user message:
 agent-framework at once drains the compression and merge debt of the restored

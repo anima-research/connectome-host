@@ -82,7 +82,7 @@ export class CodexAppServerAuth implements CodexAuthProvider {
 
   constructor(config: CodexAppServerAuthConfig = {}) {
     this.codexBinary = config.codexBinary ?? process.env.CODEX_BINARY ?? 'codex';
-    this.codexHome = expandHome(config.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'));
+    this.codexHome = resolveCodexHome(config.codexHome);
     this.loginTimeoutMs = config.loginTimeoutMs ?? 10 * 60_000;
     this.requireExistingLogin = config.requireExistingLogin ?? false;
     this.onLoginRequired = config.onLoginRequired ?? (({ verificationUrl, userCode }) => {
@@ -587,7 +587,8 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function expandHome(path: string): string {
+export function resolveCodexHome(configured?: string): string {
+  const path = configured ?? process.env.CODEX_HOME ?? join(homedir(), '.codex');
   if (path === '~') return homedir();
   return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 }

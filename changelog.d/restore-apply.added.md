@@ -1,0 +1,4 @@
+- Added in-place `restore --apply` and repeatable `restore --rollback` with a verified preimage and durable startup guard.
+- Added explicit `restore --abandon INTENT-ID` for lost or damaged preimages and roots that cannot be reinstated. It archives the guard without repairing partial data.
+- Recovery now reports `refused / nothing-pending` when no restore intent exists.
+- Added an identity preview and explicit `restore --rollback --adopt-layout` for renumbered devices. Layouts now bind filesystem type.

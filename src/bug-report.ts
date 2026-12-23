@@ -793,9 +793,9 @@ function dependencyVersion(name: string, from: string): string | null {
 
 const STACK_PACKAGES = ['@animalabs/agent-framework', '@animalabs/membrane', '@animalabs/context-manager', '@animalabs/chronicle'];
 
-export function readHostVersions(root: string = ROOT): HostVersions {
+export function readHostVersions(root: string = ROOT, git = true): HostVersions {
   return {
-    host: { version: version(readJson(join(root, 'package.json'))?.version), commit: hostCommit(root) },
+    host: { version: version(readJson(join(root, 'package.json'))?.version), commit: git ? hostCommit(root) : null },
     packages: STACK_PACKAGES.map((name) => ({ name, version: dependencyVersion(name, root) })),
   };
 }

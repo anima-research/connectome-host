@@ -71,7 +71,7 @@ interface HeadlessOptions {
   exitWhenIdle?: boolean;
 }
 
-function parseHeadlessArgs(argv: string[]): HeadlessOptions {
+export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
   const opts: HeadlessOptions = {};
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--socket-path' && i + 1 < argv.length) {

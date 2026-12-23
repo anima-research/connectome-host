@@ -1,0 +1,1 @@
+- Offline maintenance ignores empty update scaffolding. Go back cleanup removes empty parents and leaves other marks alone.

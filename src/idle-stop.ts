@@ -106,20 +106,20 @@ export function serveIdleStopRequests(
   const sockets = new Set<Socket>();
   let claimant: { socket: Socket; id: string } | null = null;
 
-  const answerAndEnd = (socket: Socket, id: string | null, answer: IdleStopAnswer): Promise<void> =>
+  const answerAndEnd = (socket: Socket, id: string | null, answer: IdleStopAnswer): Promise<'gone' | 'not-gone'> =>
     new Promise((done) => {
       if (socket.destroyed || socket.writableEnded) {
-        done();
+        done('gone');
         return;
       }
       const limit = setTimeout(() => {
         log(`idle-stop socket: the ${answer.result} answer wasn't taken within ${flushLimitMs / 1000} s; closed`);
+        done('not-gone');
         socket.destroy();
-        done();
       }, flushLimitMs);
-      socket.end(idleStopReplyLine(id, answer), () => {
+      socket.end(idleStopReplyLine(id, answer), (error?: Error | null) => {
         clearTimeout(limit);
-        done();
+        done(error ? 'gone' : 'not-gone');
       });
     });
 
@@ -183,11 +183,9 @@ export function serveIdleStopRequests(
       const to = claimant;
       if (to === null) return;
       claimant = null;
-      if (to.socket.destroyed || to.socket.writableEnded) {
+      if (await answerAndEnd(to.socket, to.id, outcome) === 'gone') {
         log(`stop-if-idle ${to.id}: ${outcome.result}, but its client had gone`);
-        return;
       }
-      await answerAndEnd(to.socket, to.id, outcome);
     },
     close: () => {
       for (const socket of sockets) socket.destroy();
