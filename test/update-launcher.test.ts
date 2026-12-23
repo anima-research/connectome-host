@@ -5,7 +5,8 @@ import {
   rmdirSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { lockData } from '../src/backup/guard';
 import {
   ContractError, ENTRY_POINT, ITEM_UPDATE_DIR, appendJournal, childrenFilePath, copyLabelPath, goBackListPath, installPaths,
   itemSetAsideDir, lastCopy,
@@ -14,7 +15,7 @@ import {
 import {
   CHILDREN_WAIT_MS, GO_BACK_LOCK_WAIT_MS, HOST_ENTRY, KEEP_DATA_FLAG, LAUNCHER, LockHeld, dataItems, decide,
   goBackFromShell, goBackFromStart, goBackLine, goBackOffer, itemStagingDir, linuxMountPoints, machineMountPoints, machineOps,
-  macMountPoints, takeLock, type LauncherOps,
+  macMountPoints, releaseLock, takeLock, type LauncherOps,
 } from '../src/update/launcher.js';
 import * as installCommandName from '../src/update/install-command-name.js';
 import { shellWord } from '../src/update/install-command-name.js';
@@ -2010,6 +2011,57 @@ describe('a Go back', () => {
     mark({ id: 'g1', to: '0.10.2', why: 'go-back' });
     expect(await decide(root, ops())).toEqual({ release: '0.11.0', trial: false });
     expect(reports.find((l) => l.includes("didn't go ahead"))).toContain('whether a file the Go back takes away is a mount');
+  });
+
+  test.skipIf(process.platform !== 'linux')('Go back stops if an audit locks newly created data, then resumes under lock', async () => {
+    await committedSwitch();
+    rmSync(data, { recursive: true });
+    mark({ id: 'g1', to: '0.10.2', why: 'go-back' });
+    const mkdir = fs.mkdirSync;
+    let unlock: (() => void) | undefined;
+    const spy = spyOn(fs, 'mkdirSync').mockImplementation((path, options) => {
+      const result = mkdir(path, options);
+      if (path === data) unlock = lockData(data, 'offline');
+      return result;
+    });
+    try {
+      await expect(decide(root, ops())).rejects.toThrow('busy');
+      expect(readdirSync(data)).toEqual([]);
+      expect(steps().at(-1)).toBe('go-back ok g1');
+    } finally {
+      spy.mockRestore();
+      unlock?.();
+    }
+    rmSync(data, { recursive: true });
+    let checked = false;
+    await syncedDuring(() => decide(root, ops()), path => {
+      if (!checked && path.startsWith(data + '/')) {
+        expect(() => lockData(data, 'offline')).toThrow('busy');
+        checked = true;
+      }
+    });
+    expect(checked).toBe(true);
+    expect(store()).toBe('A wrote this');
+    lockData(data, 'offline')();
+  });
+
+  test.skipIf(process.platform !== 'linux')('trial fallback holds recreated data through the exec handoff', async () => {
+    mark({ to: '0.11.0', why: 'update' });
+    await decide(root, ops());
+    rmSync(data, { recursive: true });
+    releaseLock(root);
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      import { decide, machineOps } from '${resolve('src/update/launcher.ts')}';
+      import { lockData } from '${resolve('src/backup/guard.ts')}';
+      const ops = { ...machineOps(), dataDir: () => '${data}', mountPoints: () => [] };
+      await decide('${root}', ops, true);
+      try { lockData('${data}', 'offline')(); }
+      catch (error) { console.log(error.reason); }
+    `]);
+    expect(child.exitCode).toBe(0);
+    expect(child.stdout.toString().trim()).toBe('busy');
+    expect(store()).toBe('A wrote this');
+    lockData(data, 'offline')();
   });
 
   test("a restoring Go back over a data directory that isn't there needs no list of mounts, since it moves nothing out", async () => {

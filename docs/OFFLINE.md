@@ -11,9 +11,14 @@ requires working locks for every participant; don't mix runtimes or run
 maintenance where lock support is unreliable.
 
 An installed start takes the install lock first and checks the directory
-before update recovery. The install lock covers exec; the host takes the
-directory lock again before writing. Don't mix direct and installed starts
-or use older binaries. This doesn't exclude unrelated writers.
+before update recovery. If recovery recreates a missing data directory,
+the launcher takes the directory lock immediately after creation, before
+filling it. It holds that lock until exec. The install lock covers exec;
+the host takes the directory lock again before writing. A manual audit
+refuses missing data directories before auditing any supplied path. On
+Linux, failure to open the directory stops the operation; it isn't a
+fallback to unlocked access. Don't mix direct and installed starts or
+use older binaries. This doesn't exclude unrelated writers.
 
 Reserve `.host-backup` inside the data directory. A pending restore there
 inhibits startup, audit and updates. Keep the supervisor disabled until

@@ -1,4 +1,4 @@
-import { checkPending, lockExisting } from '../backup/guard.js';
+import { checkPending, GuardRefusal, lockExisting } from '../backup/guard.js';
 import {
   accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
   renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync, writeSync,
@@ -545,7 +545,10 @@ function copyTargets(copy: string, label: CopyLabel): Array<Place & { target: Ki
   ];
 }
 
-function restorePlace(root: string, from: string, place: Place, target: Kind, markId: string, ops: LauncherOps): void {
+type Recovery = InstallRecord & { lockDataIfPresent(): void };
+
+function restorePlace(root: string, from: string, place: Place, target: Kind, markId: string, ops: LauncherOps,
+  recovery: Recovery): void {
   const now = kindOf(place.path);
   if (now !== 'none' && target !== 'none' && now !== target) {
     throw new ContractError(`${place.path} is a ${kindWord(now)}, and what's restored there is a ${kindWord(target)}, so ` +
@@ -566,8 +569,10 @@ function restorePlace(root: string, from: string, place: Place, target: Kind, ma
     makeDirs(dirname(place.path));
     const mode = (lstatSync(join(from, place.name)).mode & 0o7777) | 0o700;
     mkdirSync(place.path, { mode });
+    recovery.lockDataIfPresent();
     if ((lstatSync(place.path).mode & 0o7777) !== mode) chmodSync(place.path, mode);
   } else {
+    recovery.lockDataIfPresent();
     stopForMounts(place.path, ops);
   }
   const { setAside, staging, any } = areas(place.path, markId);
@@ -904,7 +909,7 @@ async function checkGoBack(root: string, record: InstallRecord, mark: Mark, ops:
   return { places, source };
 }
 
-async function goBack(root: string, record: InstallRecord, mark: Mark, current: string, ops: LauncherOps): Promise<Start> {
+async function goBack(root: string, record: Recovery, mark: Mark, current: string, ops: LauncherOps): Promise<Start> {
   let checked: Refusal | { places: GoBackList['places']; source: string | null };
   try {
     checked = await checkGoBack(root, record, mark, ops);
@@ -937,7 +942,7 @@ async function goBack(root: string, record: InstallRecord, mark: Mark, current: 
   return finishGoBack(root, record, { v: 1, ...goBackLine }, current, ops);
 }
 
-async function finishGoBack(root: string, record: InstallRecord, goBackLine: JournalLine, current: string,
+async function finishGoBack(root: string, record: Recovery, goBackLine: JournalLine, current: string,
   ops: LauncherOps): Promise<Start> {
   const markId = goBackLine.mark;
   if (typeof markId !== 'string') {
@@ -950,10 +955,12 @@ async function finishGoBack(root: string, record: InstallRecord, goBackLine: Jou
   try {
     if (!goBackLine.keptData) {
       const { copy } = installPaths(root);
-      for (const place of readGoBackList(root, markId)) restorePlace(root, copy, place, place.target, markId, ops);
+      for (const place of readGoBackList(root, markId)) restorePlace(root, copy, place, place.target, markId, ops, record);
     }
     await checkRelease(root, goBackLine.to, ops);
   } catch (error) {
+    if (error instanceof GuardRefusal) throw error;
+    record.lockDataIfPresent();
     appendJournal(root, line(ops, {
       step: 'trial-start', from: current, to: goBackLine.to, outcome: 'refused', reason: errorText(error), mark: markId, ...askedBy(goBackLine.by),
     }));
@@ -989,7 +996,7 @@ function fallBackGoBack(root: string, goBackLine: JournalLine, current: string, 
   return { release: current, trial: false };
 }
 
-function fallBackTrial(root: string, record: InstallRecord, trial: JournalLine, current: string, lines: JournalLine[],
+function fallBackTrial(root: string, record: Recovery, trial: JournalLine, current: string, lines: JournalLine[],
   ops: LauncherOps): Start {
   const markId = trial.mark;
   const why = `${trial.to} ended before its commit`;
@@ -1008,7 +1015,7 @@ function fallBackTrial(root: string, record: InstallRecord, trial: JournalLine, 
         throw new ContractError(`the copy at ${copy} holds ${label.from}'s data for mark ${label.mark}, ` +
           `not ${current}'s for this switch's mark ${markId}`);
       }
-      for (const place of copyTargets(copy, label)) restorePlace(root, copy, place, place.target, markId, ops);
+      for (const place of copyTargets(copy, label)) restorePlace(root, copy, place, place.target, markId, ops, record);
     }
   } catch (error) {
     appendJournal(root, line(ops, {
@@ -1056,15 +1063,16 @@ function clearLeftovers(root: string, lines: JournalLine[], ops: LauncherOps): v
 export async function decide(root: string, ops: LauncherOps, untilExec = false): Promise<Start> {
   takeLock(root, ops);
   const record = readInstall(root, ops);
-  const release = lockExisting(record.dataDir);
+  let release = lockExisting(record.dataDir);
+  const lockDataIfPresent = () => { release ??= lockExisting(record.dataDir); };
   try {
-    return await decideLocked(root, ops, record);
+    return await decideLocked(root, ops, { ...record, lockDataIfPresent });
   } finally {
-    if (!untilExec) release();
+    if (!untilExec) release?.();
   }
 }
 
-async function decideLocked(root: string, ops: LauncherOps, record: InstallRecord): Promise<Start> {
+async function decideLocked(root: string, ops: LauncherOps, record: Recovery): Promise<Start> {
   settleCopy(root, ops);
   // A start cut between a line's write and its sync leaves it in the page
   // cache, where this start would read it and a power cut could still take

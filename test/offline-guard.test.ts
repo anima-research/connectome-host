@@ -112,3 +112,22 @@ test('operator messages distinguish pending recovery from waiting for installed 
   await expect(decide(root, ops)).rejects.toThrow('restore --rollback');
   expect(maintenanceError(new GuardRefusal('pending', ''), 'exclusion').remedy).toContain('restore --rollback');
 });
+
+test('manual audit rejects a missing path before auditing any supplied directory', () => {
+  const { root, data } = fixture();
+  const missing = join(root, 'missing');
+  const stderr = host(data, '--audit-stores', data, missing);
+  expect(stderr).toContain(missing);
+  expect(stderr).toContain("isn't there");
+  expect(stderr).not.toContain(join(data, 'store'));
+  writeFileSync(missing, 'file');
+  const notDir = host(data, '--audit-stores', data, missing);
+  expect(notDir).toContain("isn't a directory");
+  expect(notDir).not.toContain(join(data, 'store'));
+});
+
+test.skipIf(process.platform !== 'linux')('a directory disappearing before open is not unsupported flock', () => {
+  const { data } = fixture();
+  rmSync(data, { recursive: true });
+  expect(() => lockData(data)).toThrow('ENOENT');
+});

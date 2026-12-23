@@ -57,7 +57,7 @@ export function lockData(data: string, operation: 'start' | 'offline' | 'rollbac
     linuxLock(fd, acquire, resolve(data));
   } catch (error) {
     if (fd !== undefined) closeSync(fd);
-    if (operation !== 'start' || (error instanceof GuardRefusal && error.reason === 'busy')) throw error;
+    if (operation !== 'start' || !(error instanceof GuardRefusal) || error.reason !== 'unsupported') throw error;
     checkPending(data);
     return () => {};
   }
@@ -70,6 +70,6 @@ export function lockData(data: string, operation: 'start' | 'offline' | 'rollbac
   }
 }
 
-export function lockExisting(data: string): () => void {
-  return statSync(data, { throwIfNoEntry: false })?.isDirectory() ? lockData(data) : () => {};
+export function lockExisting(data: string): (() => void) | undefined {
+  return statSync(data, { throwIfNoEntry: false })?.isDirectory() ? lockData(data) : undefined;
 }

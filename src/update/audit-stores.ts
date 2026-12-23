@@ -130,7 +130,8 @@ export async function auditStoresFromEntry(args: string[]): Promise<number> {
       const locked = new Set<string>();
       for (const data of dataDirs.map(path => resolve(path))) {
         const stat = statSync(data, { bigint: true, throwIfNoEntry: false });
-        if (!stat?.isDirectory()) continue;
+        if (!stat) throw new Error(`${data}: it isn't there. Check the path before auditing.`);
+        if (!stat.isDirectory()) throw new Error(`${data}: it isn't a directory. Supply the data directory.`);
         const key = stat.dev + ':' + stat.ino;
         if (!locked.has(key)) lockData(data);
         locked.add(key);
