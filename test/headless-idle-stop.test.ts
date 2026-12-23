@@ -260,6 +260,126 @@ test.concurrent('a notices post or a tts-relay interruption under way is busy', 
   }
 }, 20_000);
 
+async function openTab(host: Host) {
+  await host.until(() => host.has('web-port'), 'the Web UI');
+  const origin = `http://127.0.0.1:${readFileSync(join(host.dir, 'web-port'), 'utf8')}`;
+  const page = new WebSocket(`${origin.replace('http', 'ws')}/ws`, { headers: { origin } } as unknown as undefined);
+  const frames: Array<Record<string, unknown>> = [];
+  page.addEventListener('message', (event) => { frames.push(JSON.parse(String(event.data))); });
+  await host.until(() => frames.some((frame) => frame.type === 'welcome'), 'the welcome');
+  return { origin, frames, send: (message: object) => page.send(JSON.stringify(message)), close: () => page.close() };
+}
+
+test.concurrent('an open Web UI tab, its polls and its reads that have ended don\'t keep the host up', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    await Bun.sleep(700);
+    for (const path of ['/healthz', '/quota', '/nothing']) await fetch(`${tab.origin}${path}`);
+    tab.send({ type: 'ping' });
+    tab.send({ type: 'request-host-mode', corrId: 'mode' });
+    tab.send({ type: 'request-workspace-mounts' });
+    await host.until(() => tab.frames.some((frame) => frame.type === 'workspace-mounts'), 'the mounts');
+    expect((await ask(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('whatever a Web UI client started is busy, web-ui, while it runs, also once its tab has closed', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const web = (path: string) => (): void => { void fetch(`${tab.origin}${path}`).catch(() => {}); };
+    const wire = (message: object) => (): void => { tab.send(message); };
+    for (const [kind, begin] of [
+      ['read', wire({ type: 'request-workspace-mounts' })],
+      ['read', wire({ type: 'request-workspace-tree', mount: 'm' })],
+      ['read', wire({ type: 'request-workspace-file', path: 'm/x.txt' })],
+      ['file', web('/files/m/x.txt')],
+      ['preview', web('/debug/context?injections=1')],
+      ['preview', web('/debug/context/makeup')],
+      ['compile', web('/debug/context/curve')],
+      ['peek', wire({ type: 'subscribe-peek', scope: 'reader', active: true })],
+      ['session', wire({ type: 'command', command: '/session new', corrId: 'c1' })],
+    ] as const) {
+      host.hold(kind);
+      begin();
+      await host.until(() => host.has(`reached-${kind}`), kind);
+      if (kind === 'session') tab.close();
+      await Bun.sleep(700);
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+      host.release(kind);
+      unlinkSync(join(host.dir, `reached-${kind}`));
+      await Bun.sleep(50);
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
+
+test.concurrent('a Web UI message under way is busy, and one just handled keeps the host up for 500 ms', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const pushed = (content: string) => host.has('pushes') && readFileSync(join(host.dir, 'pushes'), 'utf8').includes(`${content}\n`);
+    tab.send({ type: 'user-message', content: 'slow' });
+    await host.until(() => pushed('slow'), 'the slow message');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+    host.write('release-text');
+    await Bun.sleep(700);
+    for (const message of [{ type: 'user-message', content: 'quick' }, { type: 'command', command: '/no-such-command', corrId: 'c1' }]) {
+      tab.send(message);
+      await host.until(() => (message.corrId ? tab.frames.some((frame) => frame.corrId === message.corrId) : pushed('quick')), message.type);
+      expect((await ask(host)).reply, message.type).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'not-yet-quiet' });
+      await Bun.sleep(700);
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('after the claim, a Web UI message, command, change or read is refused and reaches no framework', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui', FIXTURE_STOP: 'slow' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    await Bun.sleep(700);
+    const heard = ask(host);
+    await host.until(() => host.has('stop-entered'), 'the claim');
+    const refused = 'the host is stopping, so nothing was done; try again once it is back';
+    tab.send({ type: 'user-message', content: 'after the claim' });
+    tab.send({ type: 'command', command: '/session new', corrId: 'late' });
+    tab.send({ type: 'rollback', corrId: 'surgery', messageId: 'm1', sessionId: 'session-1' });
+    await host.until(() => tab.frames.some((frame) => frame.corrId === 'surgery'), 'the last refusal');
+    expect(tab.frames.filter((frame) => frame.type === 'error')).toEqual([
+      { type: 'error', message: refused }, { type: 'error', corrId: 'late', message: refused },
+    ]);
+    expect(tab.frames.find((frame) => frame.corrId === 'surgery')).toEqual(
+      { type: 'surgery-result', corrId: 'surgery', op: 'rollback', ok: false, error: `rollback refused: ${refused}` },
+    );
+    const read = await fetch(`${tab.origin}/debug/context?injections=1`);
+    expect([read.status, await read.json()]).toEqual([503, { error: refused }]);
+    for (const name of ['pushes', 'reached-session', 'reached-preview']) expect(host.has(name), name).toBe(false);
+    host.write('release-stop');
+    expect((await heard).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
 test.concurrent('a line still arriving on ipc.sock is busy, command; once it is whole the text goes through', async () => {
   const host = start();
   try {
@@ -488,7 +608,6 @@ test.concurrent('a request never takes the interactive client\'s place on ipc.so
 for (const [env, reason] of [
   [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],
   [{ FIXTURE_CONFIG: 'fleet' }, 'fleet'],
-  [{ FIXTURE_CONFIG: 'webui' }, 'web-ui'],
   [{ FIXTURE_CONFIG: 'notices-home' }, 'notices-home'],
   [{ FIXTURE_CONFIG: 'extensions' }, 'extensions'],
   [{ FIXTURE_CONFIG: 'conversations' }, 'conversations'],
@@ -612,6 +731,29 @@ for (const gated of ['debounce', 'self-wake', 'judge'] as const) {
     }
   }, 30_000);
 }
+
+test.concurrent('against a real agent-framework with the Web UI: busy while its message or its context read is under way, then closed with a tab open', async () => {
+  const host = start({ FIXTURE_WEB_UI: '1' }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    await Bun.sleep(700);
+    const read = fetch(`${tab.origin}/debug/context?injections=1`);
+    await host.until(() => host.has('gathering'), 'the read');
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    host.write('release-gather');
+    expect((await read).status).toBe(200);
+    tab.send({ type: 'user-message', content: 'hello' });
+    await Bun.sleep(700);
+    expect(host.has('processed-at')).toBe(false);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+    await host.until(() => host.has('processed-at'), 'the message\'s processing');
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
 
 for (const gated of ['open', 'debounce', 'self-wake'] as const) {
   test.concurrent(`against a real agent-framework with a heartbeat server: ${gated === 'open' ? 'closed when nothing else is pending' : `a ${gated} is still busy, gate`}`, async () => {

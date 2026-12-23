@@ -2,6 +2,7 @@ import { runHeadless } from '../src/headless.ts';
 import type { AppContext } from '../src/index.ts';
 import { NoticesModule } from '../src/modules/notices-module.ts';
 import { TtsRelayModule } from '../src/modules/tts-relay-module.ts';
+import { WebUiModule, __getSharedServerPortForTests } from '../src/modules/web-ui-module.ts';
 import { selfRestart } from '../src/self-restart.ts';
 import { trackOperatorWork } from '../src/session-switch.ts';
 import { hostUpdate } from '../src/update/update.ts';
@@ -61,6 +62,7 @@ whenWritten('complete-event', () => {
 let storeClosed = false;
 const pushEvent = (event: { content?: string }): void => {
   appendFileSync(at('pushes'), `${event.content}\n`);
+  trace({ type: 'process:received', processEvent: event });
   if (event.content === 'slow') {
     whenWritten('release-text', () => {
       trace({ type: 'process:completed', processEvent: event });
@@ -70,10 +72,33 @@ const pushEvent = (event: { content?: string }): void => {
   trace({ type: 'process:completed', processEvent: event });
 };
 
-const resident = { name: 'fixture', state: { status: 'idle' as string } };
+const whileHeld = async (kind: string): Promise<void> => {
+  mark(`reached-${kind}`);
+  while (held(kind)) await Bun.sleep(10);
+};
+const webUi = config === 'webui' ? new WebUiModule({ port: 0, host: '127.0.0.1' }) : null;
+const workspace = {
+  name: 'workspace',
+  handleToolCall: async () => { await whileHeld('read'); return { success: true, data: { mounts: [], entries: [] } }; },
+  readFileFromDisk: async () => { await whileHeld('file'); return { bytes: new Uint8Array(), realPath: 'x.txt' }; },
+};
+const contextManager = {
+  getAllMessages: () => [],
+  currentBranch: () => ({ id: 'b1', name: 'main' }),
+  compile: async () => { await whileHeld('compile'); throw new Error('no context in this fixture'); },
+};
+const subagents = {
+  name: 'subagent',
+  getConcurrencyStatus: () => ({ active: 0, queued: 0 }),
+  isSubagentAgent: () => false,
+  onPeekStream: () => () => {},
+  peek: async () => { await whileHeld('peek'); return []; },
+};
+const resident = { name: 'fixture', model: 'mock', state: { status: 'idle' as string }, getContextManager: () => contextManager };
 const modules: Record<string, unknown> = {
   fleet: config === 'fleet' ? { name: 'fleet' } : null,
-  webui: config === 'webui' ? { name: 'webui' } : null,
+  webui: webUi,
+  workspace: webUi ? workspace : null,
   notices: config === 'notices-home'
     ? Object.create(NoticesModule.prototype, { homeState: { value: () => ({ state: 'idle' }) } })
     : config === 'busy-modules'
@@ -153,7 +178,10 @@ const framework = {
     agents: [{ agentName: 'fixture', ready: !held('not-ready') }],
   }),
   pushEvent,
-  getAllModules: () => held('subagent')
+  getAgent: () => resident,
+  getSessionUsage: () => { throw new Error('no usage in this fixture'); },
+  previewActivation: async () => { await whileHeld('preview'); return {}; },
+  getAllModules: () => webUi ? [workspace, subagents] : held('subagent')
     ? [{ name: 'subagent', getConcurrencyStatus: () => ({ active: 1, queued: 0 }), isSubagentAgent: () => false }]
     : [],
   getModule: (name: string) => modules[name] ?? null,
@@ -185,11 +213,23 @@ const app = {
   agentName: 'fixture',
   framework,
   credentials: null,
-  sessionManager: { getActiveSession: () => ({ id: 'session-1' }) },
+  frameworkSessionId: 'session-1',
+  sessionManager: {
+    getActiveSession: () => ({ id: 'session-1', name: 'first' }),
+    findSession: () => null,
+    createSession: () => ({ id: 'session-2', name: 'second' }),
+  },
+  branchState: { checkpoints: new Map(), undoStack: [], redoStack: [] },
+  switchSession: () => whileHeld('session'),
   get switching(): boolean { return held('switching'); },
   set switching(_value: boolean) {},
 };
 
+if (webUi) {
+  await webUi.start({} as never);
+  webUi.setApp(app as never);
+  mark('web-port', String(__getSharedServerPortForTests()));
+}
 await runHeadless(app as unknown as AppContext, [
   ...(process.env.FIXTURE_EXIT_WHEN_IDLE === '1' ? ['--exit-when-idle'] : []),
   ...(process.env.FIXTURE_SOCKET_PATH ? ['--socket-path', process.env.FIXTURE_SOCKET_PATH] : []),

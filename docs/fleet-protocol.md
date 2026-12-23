@@ -168,7 +168,7 @@ connection carries one request line and gets one answer line, then closes:
   `switch`, `operator`, `credential`, `quarantine-release`, `update`,
   `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
   `stream`, `provider`, `budget-hold`, `gate`, `processing`,
-  `processing-unseen`, `notices`, `tts-relay`, `context-maintenance`, or
+  `processing-unseen`, `notices`, `tts-relay`, `web-ui`, `context-maintenance`, or
   `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
   idle and nothing in flight, a background script included) since it last saw
   work: an inference start, a text, a command that isn't a read, a session
@@ -203,6 +203,17 @@ connection carries one request line and gets one answer line, then closes:
   above. Until such an event comes, the host stays busy; stop it the
   ordinary way. `notices` is a post the notices module is making, and
   `tts-relay` an interruption the voice relay is still handling.
+- `web-ui` is a Web UI client's command, workspace or `/files/` read, or
+  `/debug/context`, `/debug/context/makeup` or `/debug/context/curve` read
+  under way, also once its tab has closed. The page's other work shows under
+  the reason it has on `ipc.sock`: a message is `processing`, then a turn; a
+  rollback, a suppress, a quiesce or a resume is `operator`; a credential
+  action is `credential`. As there, anything but a read also restarts the
+  500 ms of quiet. An open tab alone isn't busy, nor is what it asks for by
+  itself: its welcome, `/healthz` and `/quota`. From the claim on, the Web UI
+  refuses every message with an error and its data routes with a 503. A
+  message still arriving at that moment isn't seen, since the server gets it
+  only once it is whole: it is refused, or its connection closes unanswered.
 - `gate` is the event gate holding work. Beside what it is deciding now,
   that is a wake it holds on a timer, as the gate itself lists it
   (`eventGate.upcomingWakes()`): a `debounce` batch, a `judge-batch` in its
@@ -256,7 +267,7 @@ connection carries one request line and gets one answer line, then closes:
   a channel registered after boot (agent-framework#900), so the reader may
   not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
-  started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
+  started first), `exit-when-idle`, `fleet`, `notices-home`,
   `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
   can't be read.
 - Otherwise, in the same synchronous step, the host marks itself stopping

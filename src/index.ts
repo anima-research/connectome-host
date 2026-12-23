@@ -195,6 +195,7 @@ interface AppContext {
    */
   bootTraces?: BootTraceHold;
   stopping?: boolean;
+  idleStopping?: boolean;
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;
   onFrameworkReplaced?: () => void;

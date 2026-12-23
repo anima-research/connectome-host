@@ -142,6 +142,7 @@ export interface WebUiAppRef {
   branchState: BranchState;
   switchSession(id: string): Promise<unknown>;
   switching?: boolean;
+  idleStopping?: boolean;
 }
 
 export interface WebUiModuleConfig {
@@ -176,6 +177,8 @@ interface ClientState {
 }
 
 const DEFAULT_PORT = 7340;
+
+const STOPPING = 'the host is stopping, so nothing was done; try again once it is back';
 
 const REPLY_FLUSH_BEFORE_SIGTERM_MS = 150;
 
@@ -447,6 +450,7 @@ interface SharedServerState {
   autoStartRecords: Promise<void> | null;
   bindGeneration: number;
   pendingFleetRequests: Map<string, { clientId: number; kind: string; expiresAt: number }>;
+  clientWork: { open: number; askedAt: number };
 }
 
 let sharedServer: SharedServerState | null = null;
@@ -535,6 +539,7 @@ export class WebUiModule implements Module {
       agentPhases: new AgentPhases(),
       callLedgerDetacher: null,
       pendingFleetRequests: new Map(),
+      clientWork: { open: 0, askedAt: -Infinity },
       childRecipeCache: new Map(),
       autoStartRecords: null,
       bindGeneration: 0,
@@ -601,6 +606,16 @@ export class WebUiModule implements Module {
   listeningUrl(): string | null {
     if (!sharedServer) return null;
     return webUiHttpUrl(sharedServer.host, sharedServer.port);
+  }
+
+  clientWorkUnderWay(): number { return sharedServer?.clientWork.open ?? 0; }
+
+  clientAskedAt(): number { return sharedServer?.clientWork.askedAt ?? -Infinity; }
+
+  private underWay<T>(work: Promise<T>): Promise<T> {
+    const { clientWork } = sharedServer!;
+    clientWork.open += 1;
+    return work.finally(() => { clientWork.open -= 1; });
   }
 
   getTools(): ToolDefinition[] { return []; }
@@ -1086,6 +1101,10 @@ export class WebUiModule implements Module {
     // session it mints; an observer's 'debug' scope isn't enough.
     if (isRetrievalTraceRoute && !operatorAuthenticated) return this.unauthorized(true);
 
+    if (!isStatic && sharedServer!.app?.idleStopping) {
+      return Response.json({ error: STOPPING }, { status: 503 });
+    }
+
     if (url.pathname === '/debug/retrieval/view') {
       return new Response(RETRIEVAL_TRACE_PAGE_HTML, {
         headers: {
@@ -1109,12 +1128,12 @@ export class WebUiModule implements Module {
     }
 
     if (url.pathname === '/debug/context/makeup') {
-      return this.handleContextMakeup(url);
+      return this.underWay(this.handleContextMakeup(url));
     }
 
     // The context curve: JSON at /debug/context/curve, its page at /curve.
     if (url.pathname === '/debug/context/curve') {
-      return this.handleContextCurve(url);
+      return this.underWay(this.handleContextCurve(url));
     }
     if (url.pathname === '/debug/context/coverage') {
       return this.handleContextCoverage(url);
@@ -1132,7 +1151,7 @@ export class WebUiModule implements Module {
     }
 
     if (url.pathname === '/debug/context') {
-      return this.handleDebugContext(url);
+      return this.underWay(this.handleDebugContext(url));
     }
 
     // Each tool's effective MCPL class (RFC-008) and the source that decided
@@ -1190,7 +1209,7 @@ export class WebUiModule implements Module {
     // readFileFromDisk keeps the route inside the mount: it refuses a link the
     // mount doesn't follow, and a file whose real path lies outside it.
     if (url.pathname.startsWith('/files/')) {
-      return this.serveWorkspaceFile(url.pathname.slice('/files/'.length));
+      return this.underWay(this.serveWorkspaceFile(url.pathname.slice('/files/'.length)));
     }
 
     // Anything still unmatched under /debug/ is a JSON 404, not the app shell.
@@ -1838,6 +1857,14 @@ export class WebUiModule implements Module {
       return;
     }
     const app = sharedServer.app;
+    if (parsed.type === 'ping') return;
+    if (app.idleStopping) {
+      const { corrId } = parsed as { corrId?: string };
+      this.send(client, refusalReply(parsed, (what) => `${what} refused: ${STOPPING}`) ??
+        { type: 'error', ...(corrId === undefined ? {} : { corrId }), message: STOPPING });
+      return;
+    }
+    if (!parsed.type.startsWith('request-') && parsed.type !== 'subscribe-peek') sharedServer.clientWork.askedAt = performance.now();
     const refused = switchRefusalFor(app, parsed) ?? sessionRefusalFor(app, parsed) ?? switchQuiesceRefusalFor(app, parsed) ??
       releaseQuiesceRefusalFor(app, parsed);
     if (refused) {
@@ -1847,9 +1874,6 @@ export class WebUiModule implements Module {
     }
 
     switch (parsed.type) {
-      case 'ping':
-        return;
-
       case 'user-message':
         sharedServer?.app.framework.pushEvent({
           type: 'external-message',
@@ -1861,7 +1885,7 @@ export class WebUiModule implements Module {
         return;
 
       case 'command': {
-        void this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true);
+        void this.underWay(this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true));
         return;
       }
 
@@ -2238,7 +2262,7 @@ export class WebUiModule implements Module {
           this.routeFleetRequest(client, parsed.scope, 'workspace-mounts',
             (corrId, fleet) => fleet.requestWorkspaceMounts(parsed.scope!, corrId));
         } else {
-          void this.sendWorkspaceMounts(client);
+          void this.underWay(this.sendWorkspaceMounts(client));
         }
         return;
       }
@@ -2248,7 +2272,7 @@ export class WebUiModule implements Module {
           this.routeFleetRequest(client, parsed.scope, 'workspace-tree',
             (corrId, fleet) => fleet.requestWorkspaceTree(parsed.scope!, parsed.mount, corrId));
         } else {
-          void this.sendWorkspaceTree(client, parsed.mount);
+          void this.underWay(this.sendWorkspaceTree(client, parsed.mount));
         }
         return;
       }
@@ -2258,7 +2282,7 @@ export class WebUiModule implements Module {
           this.routeFleetRequest(client, parsed.scope, 'workspace-file',
             (corrId, fleet) => fleet.requestWorkspaceFile(parsed.scope!, parsed.path, corrId));
         } else {
-          void this.sendWorkspaceFileRead(client, parsed.path);
+          void this.underWay(this.sendWorkspaceFileRead(client, parsed.path));
         }
         return;
       }
@@ -2608,7 +2632,7 @@ export class WebUiModule implements Module {
       this.send(client, { type: 'error', message: `subscribe-peek: scope '${scope}' not found` });
       return;
     }
-    void this.sendPeekBackfill(client, subMod, scope);
+    void this.underWay(this.sendPeekBackfill(client, subMod, scope));
     const detach = subMod.onPeekStream(scope, (event) => {
       this.send(client, {
         type: 'peek',

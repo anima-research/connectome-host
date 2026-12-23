@@ -63,6 +63,7 @@ import {
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
+import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { StartRefusal } from './update/host.js';
 
@@ -1106,7 +1107,6 @@ export async function runHeadless(
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    if (app.framework.getModule('webui') !== null) return 'web-ui';
     const notices = app.framework.getModule('notices');
     if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
     if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
@@ -1136,10 +1136,13 @@ export async function runHeadless(
     if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
     const ttsRelay = app.framework.getModule('tts-relay');
     if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
+    const webUi = app.framework.getModule('webui') as WebUiModule | null;
+    if (webUi !== null && webUi.clientWorkUnderWay() > 0) return busy('web-ui');
     const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
     if (inFramework !== null) return busy(inFramework);
     const now = performance.now();
-    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS) {
+    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS ||
+      (webUi !== null && now - webUi.clientAskedAt() < IDLE_STOP_QUIET_MS)) {
       return busy('not-yet-quiet');
     }
     return null;
@@ -1208,6 +1211,7 @@ export async function runHeadless(
     }
     if (notNow !== null) return notNow;
     app.stopping = true;
+    app.idleStopping = true;
     idleStopClaimed = true;
     const framework = app.framework;
     const session = sessionNow();

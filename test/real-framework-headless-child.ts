@@ -6,6 +6,7 @@ import { holdBootTraces } from '../src/boot-traces.ts';
 import { runHeadless } from '../src/headless.ts';
 import type { AppContext } from '../src/index.ts';
 import { TuiModule } from '../src/modules/tui-module.ts';
+import { WebUiModule, __getSharedServerPortForTests } from '../src/modules/web-ui-module.ts';
 
 const dataDir = process.env.DATA_DIR!;
 const heldProcessing = {
@@ -27,6 +28,20 @@ const heldProcessing = {
     return {};
   },
 };
+const gathering = {
+  name: 'gathering',
+  async start() {},
+  async stop() {},
+  getTools: () => [],
+  async handleToolCall() { return { success: false, error: 'no tools' }; },
+  async onProcess() { return {}; },
+  async gatherContext() {
+    writeFileSync(join(dataDir, 'gathering'), '');
+    while (!existsSync(join(dataDir, 'release-gather'))) await Bun.sleep(10);
+    return [];
+  },
+};
+const webUi = process.env.FIXTURE_WEB_UI ? new WebUiModule({ port: 0, host: '127.0.0.1' }) : null;
 const gated = process.env.FIXTURE_GATE;
 const rule = gated === 'debounce' ? { debounce: 60_000 } : gated === 'judge' ? { judge: { debounceMs: 60_000 } } : gated === 'self-wake' || gated === 'open' ? 'always' : null;
 const heartbeatServer = process.env.FIXTURE_HEARTBEAT_SERVER;
@@ -35,7 +50,7 @@ const framework = await AgentFramework.create({
   storePath: join(dataDir, 'store'),
   membrane: new Membrane(new MockAdapter({ defaultResponse: 'heard' }), { formatter: new NativeFormatter() }),
   agents: [{ name: 'resident', model: 'mock', systemPrompt: 'test', maxTokens: 64 }],
-  modules: [heldProcessing as never, ...(rule !== null ? [new TuiModule()] : [])],
+  modules: [heldProcessing as never, ...(webUi ? [webUi, gathering as never] : []), ...(rule !== null ? [new TuiModule()] : [])],
   ...(mcplServers.length > 0 ? { mcplServers } : {}),
   ...(rule !== null ? { gate: { config: { policies: [{ name: 'held', match: { scope: ['external-message'] }, behavior: rule }] } } } : {}),
 });
@@ -79,9 +94,17 @@ if (heartbeatServer) {
   const [agent] = (framework.healthSnapshot() as { agents: Array<{ upcomingWakes?: unknown }> }).agents;
   writeFileSync(join(dataDir, 'health-wakes'), agent!.upcomingWakes === undefined ? 'left out' : 'listed');
 }
-await runHeadless({
+const app = {
   recipe: { name: 'Real framework test', agent: { name: 'resident' } },
   agentName: 'resident',
   framework,
   bootTraces,
-} as unknown as AppContext);
+  frameworkSessionId: 'session-1',
+  sessionManager: { getActiveSession: () => null, findSession: () => null },
+  branchState: { checkpoints: new Map(), undoStack: [], redoStack: [] },
+} as unknown as AppContext;
+if (webUi) {
+  webUi.setApp(app);
+  writeFileSync(join(dataDir, 'web-port'), String(__getSharedServerPortForTests()));
+}
+await runHeadless(app);
