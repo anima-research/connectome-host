@@ -12,7 +12,7 @@ import { readInstallRecord } from '../update/launcher.js';
 import { HOST_ROOT } from '../update/host.js';
 import { readHostVersions } from '../bug-report.js';
 import { CONTROL } from './guard.js';
-import { atomic, canonical, fileHash, identity, inside, mounts, overlap, present, requireSafe, sync } from './files.js';
+import { atomic, canonical, fileHash, identity, inside, MissingRoot, mounts, overlap, present, requireSafe, sync } from './files.js';
 
 const path = z.string().min(1);
 export const layoutSchema = z.strictObject({
@@ -154,6 +154,7 @@ export function recoveryLayout(bound: Layout, selected: Set<number>, adoptDevice
     const { path, tree } = slot;
     canonical(path);
     const dir = tree ? path : dirname(path);
+    if (!present(dir)) throw new MissingRoot(dir);
     requireSafe(checkFilesystem(dir, table) === slot.fsType, 'changed root');
     requireSafe(!table.some(m => inside(m.path, path) && (path !== m.path || !tree || m.root !== '/')), 'nested mount');
     const current = identity(dir, i === 0);

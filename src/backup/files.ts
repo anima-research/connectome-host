@@ -6,6 +6,12 @@ import { createHash, randomUUID } from 'node:crypto';
 
 export class SafetyError extends Error {}
 
+export class MissingRoot extends SafetyError {
+  constructor(readonly path: string) {
+    super('missing root');
+  }
+}
+
 export function requireSafe(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new SafetyError(reason);
 }

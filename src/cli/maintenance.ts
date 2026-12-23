@@ -3,7 +3,6 @@ import type { CliContext } from './connectome.js';
 import { dataDirOf } from './host-socket.js';
 import { maintenanceError } from './maintenance-errors.js';
 import { GuardRefusal } from '../backup/guard.js';
-import { SafetyError } from '../backup/files.js';
 import { offline } from '../backup/offline.js';
 
 export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
@@ -141,11 +140,7 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     }
     if (op === 'restore' && reason === 'missing-layout') {
       ctx.err('Do not start fresh: that can make the layout mismatch permanent. Verify the trusted generation and preview with --adopt-layout. See docs/OFFLINE.md.');
-    } else if (args.rollback && reason === 'identity') {
-      ctx.err(error instanceof SafetyError && error.message === 'changed device'
-        ? 'Keep stopped. If devices were renumbered, inspect restore --rollback --adopt-layout --preview and independently confirm the mounts before adopting. See docs/OFFLINE.md.'
-        : 'Keep stopped. Reinstate the original directories, mounts and ownership or follow manual recovery in docs/OFFLINE.md.');
-    } else if (reason === 'identity' && args.adopt) {
+    } else if (!args.rollback && reason === 'identity' && args.adopt) {
       ctx.err('Reinstate the original paths, filesystem types and ownership before previewing again. See docs/OFFLINE.md.');
     } else if (reason === 'identity' && op === 'backup') {
       ctx.err('Check the original paths and ownership. If correct, start normally, stop cleanly and retry backup.');

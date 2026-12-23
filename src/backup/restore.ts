@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { CONTROL, PENDING } from './guard.js';
 import { copyFile, publish, withRoots } from './copy.js';
-import { atomic, digest, identity, present, requireSafe, sync } from './files.js';
+import { atomic, digest, identity, present, requireSafe, SafetyError, sync } from './files.js';
 import { capture, inspect, match, verify, verifyPreimage } from './generation.js';
 import { inventory, metadata, type Entry } from './inventory.js';
 import { ensureControl, layoutSchema, plan, recoveryLayout, requestLayout, type Adoption, type Layout } from './layout.js';
@@ -32,12 +32,26 @@ function readIntent(data: string, recovering = false) {
   identity(control, true);
   const path = pending(data);
   if (recovering) requireSafe(present(path), 'nothing pending');
+  try {
+    return parseIntent(path);
+  } catch (cause) {
+    throw new SafetyError('invalid restore intent', { cause });
+  }
+}
+
+function parseIntent(path: string) {
   const info = metadata(path);
   requireSafe(!info.dir && info.mode === 0o600, 'invalid restore intent');
   const record = intent.parse(JSON.parse(readFileSync(path, 'utf8')));
   match(join(dirname(record.preimage), 'preimage-' + record.id), record.preimage);
   match(digest(JSON.stringify([record.layout, record.changed])), record.layoutHash);
   requireSafe(record.changed.every(i => i < record.layout.slots.length), 'invalid restore intent');
+  return record;
+}
+
+function recoveryIntent(root: string | null, data: string) {
+  const record = readIntent(data, true);
+  requireSafe(record.layout.root === root && record.layout.data === data, 'wrong recovery command');
   return record;
 }
 
@@ -143,12 +157,11 @@ type DeviceAdoption = {
 };
 
 export function rollback(root: string | null, data: string, progress: Progress = () => {}, adopt?: DeviceAdoption) {
-  const record = readIntent(data, true);
+  const record = recoveryIntent(root, data);
   const { preimage, hash, id } = record;
   const saved = verifyPreimage(preimage, hash);
   const bound = saved.layout;
-  match([bound.root, bound.data], [root, data]);
-  match(bound, record.layout);
+  requireSafe(isDeepStrictEqual(bound, record.layout), 'intent mismatch');
   const selected = new Set(record.changed);
   const recover = () => recoveryLayout(bound, selected, Boolean(adopt));
   const layout = recover();
@@ -182,10 +195,9 @@ export function rollback(root: string | null, data: string, progress: Progress =
 }
 
 export function abandon(root: string | null, data: string, id: string) {
-  const record = readIntent(data, true);
+  const record = recoveryIntent(root, data);
   requireSafe(record.id === id, 'wrong intent');
   const bound = record.layout;
-  match([bound.root, bound.data], [root, data]);
   requireSafe(!present(record.preimage), 'preimage present');
   const inconsistent = record.changed.map(i => bound.slots[i]!.path);
   const audit = join(data, CONTROL, 'abandoned-' + id + '.json');

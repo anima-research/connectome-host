@@ -116,7 +116,7 @@ function check(layout: Layout, dir: string, kind: Kind) {
 
 export function verifyPreimage(dir: string, hash: string) {
   const header = generationHeader(dir, 'preimage');
-  match(header.hash, hash);
+  requireSafe(header.hash === hash, 'intent mismatch');
   const saved = check(header.layout, dir, 'preimage');
   match(saved.hash, hash);
   match(inventory(header.layout, join(dir, 'items')), saved.manifest.entries);

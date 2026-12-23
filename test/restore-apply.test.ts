@@ -227,14 +227,7 @@ offlineTest('rollback uses the bound preimage despite changed launch, lost layou
 }, 30000);
 
 offlineTest('rollback refuses a substituted target, accepts a safe mode change on the original', async () => {
-  const { data, work, destination, cwd } = fixture();
-  const layout = plan(null, data, destination);
-  capture(layout, destination);
-  writeFileSync(join(work, 'later'), 'preserve');
-  const { apply } = await import('../src/backup/restore');
-  expect(() => apply(layout, destination, step => {
-    if (step === 'delete') throw new Error('injected');
-  })).toThrow('injected');
+  const { cwd, data, work } = await interruptedDelete();
   renameSync(work, work + '-away');
   mkdirSync(work, { mode: 0o700 });
   expect(restore(cwd, data, '--rollback').status).toBe(1);
@@ -415,4 +408,83 @@ offlineTest('rollback adoption still binds inode, uid, gid, filesystem type and 
   chmodSync(work, 0o750);
   expect(rollback('--adopt-layout').json.result).toBe('rolled-back');
   expect(statSync(work).mode & 0o777).toBe(0o750);
+}, 30000);
+
+async function interruptedDelete() {
+  const { cwd, data, work, destination } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  writeFileSync(join(work, 'later'), 'preserve');
+  const { apply } = await import('../src/backup/restore');
+  expect(() => apply(layout, destination, step => {
+    if (step === 'delete') throw new Error('injected');
+  })).toThrow('injected');
+  const pending = join(data, '.host-backup/pending.json');
+  const bytes = readFileSync(pending);
+  const record = JSON.parse(bytes.toString());
+  return { cwd, data, work, pending, bytes, record };
+}
+
+offlineTest('missing and replaced roots lead to exact-ID abandonment with intact evidence', async () => {
+  const { cwd, data, work, bytes, record: { id, preimage } } = await interruptedDelete();
+  renameSync(work, work + '-away');
+  const missing = restore(cwd, data, '--rollback');
+  expect(missing.json).toMatchObject({ result: 'failed', reason: 'identity' });
+  expect(missing.stderr).toContain(work);
+  expect(missing.stderr).toContain('missing');
+  expect(missing.stderr).not.toContain('damage');
+  mkdirSync(work, { mode: 0o700 });
+  const replaced = restore(cwd, data, '--rollback', '--adopt-layout', '--preview');
+  const blocked = restore(cwd, data, '--abandon', id);
+  for (const { status, stderr } of [missing, replaced, blocked]) {
+    expect(status).toBe(1);
+    expect(stderr).toContain('cannot be reinstated');
+    expect(stderr).toContain('without overwriting');
+    expect(stderr).toContain('--abandon');
+    expect(stderr).toContain('manually');
+  }
+  const aside = preimage + '-saved';
+  renameSync(preimage, aside);
+  const result = restore(cwd, data, '--abandon', id);
+  expect(result.json).toMatchObject({ result: 'abandoned', id, inconsistent: [work] });
+  expect(readFileSync(result.json.audit)).toEqual(bytes);
+  expect(readFileSync(join(aside, 'items/1/later'), 'utf8')).toBe('preserve');
+  expect(existsSync(join(work, 'later'))).toBe(false);
+}, 30000);
+
+offlineTest('invalid or unreadable intent directs recovery to pending.json, not preimage removal', async () => {
+  const { cwd, data, pending, bytes, record } = await interruptedDelete();
+  for (const body of ['{', JSON.stringify({ ...record, changed: [] }), bytes]) {
+    writeFileSync(pending, body);
+    if (body === bytes) chmodSync(pending, 0);
+    for (const args of [['--rollback'], ['--rollback', '--adopt-layout', '--preview'], ['--abandon', record.id]]) {
+      const result = restore(cwd, data, ...args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('pending.json');
+      expect(result.stderr).toContain('docs/OFFLINE.md');
+      expect(result.stderr).not.toContain('preimage');
+    }
+    chmodSync(pending, 0o600);
+    expect(readFileSync(pending)).toEqual(Buffer.from(body));
+  }
+  writeFileSync(pending, JSON.stringify({ ...record, hash: '0'.repeat(64) }));
+  const conflict = restore(cwd, data, '--rollback');
+  expect(conflict.json.reason).toBe('verification');
+  expect(conflict.stderr).toContain('pending.json');
+  expect(conflict.stderr).not.toContain('move');
+  writeFileSync(pending, bytes);
+  expect(restore(cwd, data, '--rollback').json.result).toBe('rolled-back');
+}, 30000);
+
+offlineTest('standalone recovery against an installed intent names the matching command', async () => {
+  const { cwd, data, pending, record } = await interruptedDelete();
+  record.layout.root = cwd;
+  record.layoutHash = digest(JSON.stringify([record.layout, record.changed]));
+  writeFileSync(pending, JSON.stringify(record));
+  for (const args of [['--rollback'], ['--abandon', record.id]]) {
+    const result = restore(cwd, data, ...args);
+    expect(result.json.reason).toBe('installation');
+    expect(result.stderr).toContain('installed');
+    expect(result.stderr).not.toContain('preimage');
+  }
 }, 30000);

@@ -1,12 +1,14 @@
-import { SafetyError } from '../backup/files.js';
+import { MissingRoot, SafetyError } from '../backup/files.js';
 import { GuardRefusal, PENDING_REMEDY } from '../backup/guard.js';
 import { LockHeld } from '../update/launcher.js';
 
-const lostPreimage = 'Check the vault mount and preserve evidence. Only for confirmed damage, move the preimage aside without deleting it. For loss or damage, see docs/OFFLINE.md before last-resort restore --abandon INTENT-ID (no repair).';
+const abandonManually = 'Run restore --abandon INTENT-ID with the exact ID only after the recorded path is absent, then recover manually. See docs/OFFLINE.md.';
+const lostRoot = 'If an affected root cannot be reinstated, move the intact preimage aside without overwriting. ' + abandonManually + ' Recover from the saved preimage.';
+const lastResort = 'Check the vault mount and preserve evidence. If preimage damage is confirmed and irreparable or an affected root cannot be reinstated, move the preimage aside without overwriting. ' + abandonManually + ' Use the saved preimage if intact.';
 
 const remedies: Record<string, string> = {
   'nothing-pending': 'Nothing pending. Check the data path and reconcile the last result and inventories before starting.',
-  abandon: 'Keep stopped. Check the exact pending intent ID, control directory and any existing audit record before proceeding.',
+  abandon: 'Keep stopped. Check the exact ID in pending.json, control directory and any existing audit record. See docs/OFFLINE.md.',
   busy: 'Wait for the host, store owner or other maintenance job to finish.',
   pending: PENDING_REMEDY,
   control: 'Inspect the backup control directory and its ownership.',
@@ -36,7 +38,8 @@ function safetyReason(message: string) {
   switch (message) {
     case 'nothing pending': return 'nothing-pending';
     case 'wrong intent': case 'preimage present': return 'abandon';
-    case 'wrong installation': return 'installation';
+    case 'invalid restore intent': return 'intent';
+    case 'wrong recovery command': case 'wrong installation': return 'installation';
     case 'update pending': case 'incomplete update journal': return 'update';
     case 'go back areas': return 'go-back';
     case 'stale layout': return 'stale-layout';
@@ -45,7 +48,7 @@ function safetyReason(message: string) {
     case 'runtime artifact': case 'reserved entry': case 'reserved socket': return 'runtime';
     case 'shared directory': case 'directory not writable': case 'unsafe directory': case 'unsafe layout': return 'permissions';
     case 'unsupported filesystem': case 'bind mount': case 'nested mount': return 'filesystem';
-    case 'different identity': case 'changed device': case 'changed root': return 'identity';
+    case 'different identity': case 'changed device': case 'missing root': case 'changed root': return 'identity';
     case 'different binding': case 'unsafe scope': case 'overlapping roots': return 'scope';
     case 'unsupported entry': case 'extended attributes': case 'symbolic link':
     case 'linked Git worktree': case 'external Git state': return 'entry';
@@ -68,14 +71,30 @@ export function maintenanceError(error: unknown, phase: string) {
     if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') reason = 'permissions';
   }
   const remedy = remedies[reason] ?? 'Keep stopped and check storage and ownership before proceeding.';
+  if (error instanceof SafetyError && error.message === 'intent mismatch') {
+    return { reason: 'verification', remedy: 'Keep stopped. The vault evidence disagrees with pending.json. Check the mount and preserve both records for reconciliation. See docs/OFFLINE.md.' };
+  }
+  if (reason === 'intent') {
+    return { reason, remedy: 'Keep stopped. Preserve unreadable or invalid .host-backup/pending.json. Check access, integrity and the original build. See docs/OFFLINE.md for isolated recovery.' };
+  }
+  if (error instanceof SafetyError && error.message === 'wrong recovery command') {
+    return { reason, remedy: 'Keep stopped. Wrong recovery command or data path. Use the matching installed connectome for installed data, or standalone connectome-host restore --data-dir D with the original data path for standalone data.' };
+  }
+  if (phase === 'rollback' && reason === 'identity') {
+    if (error instanceof SafetyError && error.message === 'changed device') {
+      return { reason, remedy: 'Keep stopped. If devices were renumbered, inspect restore --rollback --adopt-layout --preview and independently confirm the mounts before adopting. Otherwise reinstate the original mounts. ' + lostRoot };
+    }
+    const detail = error instanceof MissingRoot ? 'Affected root missing: ' + JSON.stringify(error.path) + '. ' : '';
+    return { reason, remedy: 'Keep stopped. ' + detail + 'Reinstate the original directories, mounts and ownership if possible. ' + lostRoot };
+  }
   if (error instanceof SafetyError && error.message === 'preimage present') {
-    return { reason, remedy: 'Keep stopped. Abandon requires an absent preimage path. ' + lostPreimage };
+    return { reason, remedy: 'Keep stopped. Abandon requires an absent preimage path. ' + lastResort };
   }
   if (phase === 'rollback' && (reason === 'verification' || reason === 'rollback')) {
-    return { reason, remedy: 'Keep stopped. Check the intent, preimage and target inventories and storage. ' + lostPreimage };
+    return { reason, remedy: 'Keep stopped. Check the intent, preimage and target inventories and storage. ' + lastResort };
   }
   if (phase === 'rollback' && reason !== 'nothing-pending') {
-    return { reason, remedy: 'Keep stopped. ' + remedy + ' For damaged evidence see docs/OFFLINE.md.' };
+    return { reason, remedy: 'Keep stopped. ' + remedy + ' For unrecoverable roots or evidence see docs/OFFLINE.md.' };
   }
   return { reason, remedy };
 }

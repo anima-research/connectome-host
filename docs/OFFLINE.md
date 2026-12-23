@@ -226,9 +226,11 @@ generation. Don't delete an existing layout to bypass a refusal.
 
 ### Manual disaster recovery
 
-If tool recovery isn't possible, work offline on isolated copies, never
-over a pending restore. Keep the originals, control records and generation
-intact. Verify the manifest digest as above. Reject links, unexpected or
+Work offline on isolated copies. Never mirror onto targets still under
+a pending restore. For a lost root with a valid intent, first follow
+[last-resort abandonment](#last-resort-abandonment). If the intent itself
+is unusable, see [isolated recovery](#isolated-recovery) instead.
+Keep the originals, control records and recovery source intact. Verify the manifest digest as above. Reject links, unexpected or
 unsafe names and overlapping paths. Map each `layout.slots[i]` to its
 independently confirmed destination. In a clean staging area, copy the
 **contents** of `items/i` for a tree (including dotfiles and empty
@@ -306,7 +308,7 @@ filesystem. Normal rollback still refuses that change. Stay stopped.
    Safe directory modes are preserved as in normal rollback. It doesn't
    rebind the local layout. If interrupted, check again before repeating.
 
-### Last resort: lost or damaged preimage
+### Last resort: abandonment
 
 Disable **all** automatic starts. Keep other writers out. Preserve the
 partial trees and control records separately and plan manual recovery.
@@ -316,13 +318,18 @@ a missing mount can look like lost data. A verification failure alone
 doesn't prove damage to the preimage; check the intent and targets too.
 Restore access or recover an intact copy at the recorded path if possible.
 
-If damage is confirmed and irreparable, **move the entire damaged preimage
-aside, don't delete it**. Rename it to a new, unused sibling on the same
+Reinstate the original directories, mounts and ownership if possible.
+Don't move a usable preimage if the root can be reinstated or the device
+was merely renumbered. A new directory at the same path isn't the original.
+
+If an affected root is permanently lost or replaced and cannot be
+reinstated, **set the entire intact preimage aside for manual recovery**.
+Do the same to preserve evidence if preimage damage is confirmed and
+irreparable. Rename it to a new, unused sibling on the same
 private vault filesystem without overwriting anything (for example
-`mv -nT -- /vault/preimage-ID /vault/damaged-ID` with the actual paths).
+`mv -nT -- /vault/preimage-ID /vault/saved-ID` with the actual paths).
 Check the original path is absent, the renamed directory is intact as
 found and the rename is synced to storage. Preserve it for investigation.
-Don't move a usable preimage just because a root identity changed.
 
 Only if the preimage is truly gone or set aside as above and you accept
 losing automatic rollback, run
@@ -335,3 +342,30 @@ overwriting an existing record. The JSON `inconsistent` paths may contain
 a mixture of old and new state. Nothing is repaired or verified there.
 Keep stopped until you have recovered and checked every affected path.
 After a sync error check both pending and audit records before proceeding.
+
+If an audit name already exists, preserve both records, reconcile their
+origin and set the prior audit aside without overwrite and sync it before
+retrying. Never overwrite an audit to clear the guard.
+
+After abandonment for a lost root, use the intact set-aside preimage,
+not the incoming backup, for [manual disaster recovery](#manual-disaster-recovery).
+Check its manifest digest against `hash` in the archived intent, then
+rebuild the affected slots at their confirmed paths and verify the whole
+host. For a lost or damaged preimage use an independently verified backup
+and account for any newer changes that can't be recovered.
+
+### Isolated recovery
+
+If `pending.json` is unreadable, invalid or disagrees with the vault,
+keep starts disabled and preserve everything. Check the original build,
+mounts, owner, access and file mode (0600). If access can be restored and
+the records verified, resume normal recovery. Don't guess an ID, edit
+the record or move the preimage to fix an intent error.
+
+If the intent can't be trusted, neither rollback nor abandonment is safe.
+Leave the entire installation and guarded trees quarantined. Rebuild on
+a separate clean host with independent storage at the expected paths,
+using [manual disaster recovery](#manual-disaster-recovery) from an
+independently verified source. Don't import the old control directory.
+Verify all roots and stores before switching service; keep the old host
+disabled. Without trustworthy evidence, stop and seek storage recovery.

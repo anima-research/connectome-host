@@ -126,7 +126,7 @@ export const COMMANDS: CliCommand[] = [
   {
     name: 'restore',
     usage: RESTORE_USAGE,
-    summary: 'Previews changes including deletions. --apply restores in place; --adopt-layout accepts identity drift. --rollback undoes pending work; --abandon clears the guard without repair. Keep stopped.',
+    summary: 'Previews changes including deletions. --apply restores in place; --adopt-layout accepts identity drift. --rollback undoes pending work; --rollback --adopt-layout writes unless given --preview; --abandon clears the guard without repair. Keep stopped.',
     run: restore,
   },
   {

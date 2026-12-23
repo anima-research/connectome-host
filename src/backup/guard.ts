@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 
 export const CONTROL = '.host-backup';
 export const PENDING = 'pending.json';
-export const PENDING_REMEDY = 'Keep stopped. Check storage and use restore --rollback for an intact preimage. For changed mounts or lost or damaged evidence see docs/OFFLINE.md. Never delete the guard.';
+export const PENDING_REMEDY = 'Keep stopped. Check storage and use restore --rollback for an intact preimage. For changed mounts, missing or replaced roots, invalid pending.json or lost or damaged evidence see docs/OFFLINE.md. Never delete the guard.';
 
 export class GuardRefusal extends Error {
   constructor(readonly reason: 'control' | 'pending' | 'busy' | 'unsupported', message: string) {
