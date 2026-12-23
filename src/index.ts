@@ -124,7 +124,7 @@ import {
   runningFit,
 } from './recipe.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
-import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings } from './framework-agent-config.js';
+import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings, warnUnknownDeniedTools, withHeartbeatNames } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
 import { loadModelFacts, modelFacts, refreshModelFacts } from './model-facts.js';
 import { buildFrameworkStrategy, buildConversationsConfig, dendriteCreateOptions } from './framework-strategy.js';
@@ -137,6 +137,7 @@ import { quarantineAlarm, type QuarantineStatus } from './web/quarantine-alert.j
 import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
 import { freshStrategies, loadExtensions, type ExtensionRegistry } from './extensions.js';
+import { tokenCommandProvider } from './token-command.js';
 import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
 import { failureHint } from './failure-hint.js';
@@ -514,7 +515,7 @@ async function createFramework(
   const strategy = strategyFactory();
   const extensionModules: Module[] = [];
   for (const entry of extensionRegistry.modules) {
-    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config });
+    const instance = entry.factory({ timeZone, storePath, model, agentName, strategyFactory, config: entry.config, denyTools: withHeartbeatNames(recipe.agent.denyTools ?? []) });
     extensionModules.push(instance);
     moduleInstances.push(instance);
   }
@@ -529,7 +530,10 @@ async function createFramework(
       ...server,
       env: composeMcplChildEnv(server.env as Record<string, string> | undefined, timeZone),
     };
-    if (typeof withEnv.access === 'string' && withEnv.access) {
+    if (Array.isArray(withEnv.tokenCommand)) {
+      withEnv.accessProvider = tokenCommandProvider(withEnv as { id: string; tokenCommand: string[] });
+      delete withEnv.tokenCommand;
+    } else if (typeof withEnv.access === 'string' && withEnv.access) {
       if (identityModule) {
         const identity = identityModule;
         const audience = withEnv.access as string;
@@ -604,6 +608,7 @@ agents: [agentConfig],
 
     const autoContinueWarning = autoContinueSupportWarning(recipe, framework.getAgent(agentName) ?? undefined);
     if (autoContinueWarning) console.warn(autoContinueWarning);
+    warnUnknownDeniedTools(recipe, framework.listToolClasses().map((t) => t.tool));
 
     {
       const alarmCapable = strategy as unknown as {

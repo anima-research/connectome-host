@@ -43,6 +43,7 @@ the recipe.
 |---|---|
 | `ipc.sock` | The Unix socket. A leftover socket is unlinked unconditionally at startup (no liveness check), so run one instance per data dir. A fleet parent won't launch into a dataDir that still has one, or that another of its children is starting or ready in (§4.3). |
 | `quarantine.sock` | `connectome quarantine`'s own Unix socket (§1.1), in `DATA_DIR` whatever `--socket-path` says. Only its owner can connect (mode 0600): the host binds it in a private `.q-*` directory beside it and links it into place, without waiting for it, just before `ipc.sock` listens. A leftover socket that nothing listens on is unlinked. A live socket, or anything that isn't a socket, is left as it is, and so is the path when `--socket-path` names it; the host then runs without this socket, and `headless.log` says why. (With that `--socket-path`, `connectome quarantine` would reach `ipc.sock` and take the client's place, so don't give it.) Graceful shutdown removes it only while it is still the socket this host made. |
+| `idle-stop.sock` | `connectome stop-if-idle`'s own Unix socket (§1.2), only when the host's environment sets `CONNECTOME_IDLE_STOP=1` and the data directory is a directory of the host's user that its group and others can't write. It is placed as `quarantine.sock` is, from a private `.i-*` directory, and a host given its path as `--socket-path` doesn't start: it says why and exits 1, removing nothing at the path. A fleet never passes `CONNECTOME_IDLE_STOP` to its children. |
 | `headless.log` | Appended to; rolled over to `headless.log.1` past 64 MiB, one generation kept. Once the child has loaded its recipe and built its framework, the headless runtime redirects `process.stdout.write` and `process.stderr.write` here, before it logs anything itself, so **nothing structured goes to stdout** — the socket is the only protocol channel. It holds the runtime's own lines (its start, recipe warnings, socket events, shutdown), written through a stream that a fast exit can cut short, and the `console.error` and `console.warn` lines from the moment the data directory is set up (the first 1,000 boot calls kept, any more counted), once the host reaches its headless runtime (a host that fails before that leaves its lines on the descriptors), which `/bug` reads a headless host's errors from (after a live rollover, `headless.log.1` too, back to its marker); `console.*`, which in headless mode is the host's own, writes to the descriptors itself, not through those methods, so those two levels are routed here as well and still print to the descriptors, while `console.log`, `info` and `debug` go to the descriptors alone: for a fleet child, `startup.log`. Each line opens with the time it was written, as `[<ISO time>] `, except the `--- session …` marker and the blank line before it. |
 | `headless.pid` | The child's PID; removed on graceful shutdown. Adoption uses the PID persisted in the parent's own state; the parent reads this file only to confirm a leftover belongs to the dead child it tracks before removing it (§4.3). |
 | `self-restart.json`, `self-restart.last.json` | With `modules.selfRestart`: a pending `lifecycle--restart` request (stamped with how the process exited), and the last completed one, which the cooldown is measured from. The next process's lifecycle module moves the first to the second at start. |
@@ -72,7 +73,7 @@ emitted, the replay ends with `lifecycle` `replay-truncated` saying how many
 were cut. After that, events emitted while no client is connected are
 dropped, not buffered: a later client sends `describe` for a `snapshot`.
 
-**Shutdown.** A shutdown starts on `{"type":"shutdown"}`, on `/quit` sent as a `command`, on SIGTERM or SIGINT, or on `--exit-when-idle`. An agent's armed self-restart (`modules.selfRestart`) starts one too. It waits until the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, including a running background script. An update's switch starts one too, whether a person asked for it or an agent armed it (`modules.selfUpdate`).
+**Shutdown.** A shutdown starts on `{"type":"shutdown"}`, on `/quit` sent as a `command`, on SIGTERM or SIGINT, or on `--exit-when-idle`. An agent's armed self-restart (`modules.selfRestart`) starts one too. It waits until the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, including a running background script. An update's switch starts one too, whether a person asked for it or an agent armed it (`modules.selfUpdate`). `connectome stop-if-idle` starts one of its own (§1.2).
 
 The child emits
 `lifecycle:exiting`; from then on it starts no session switch, and one under
@@ -139,6 +140,132 @@ without a `corrId` is logged and dropped.
   can answer `released`.
 - `released` says only that the record is gone: it starts no summary, and says
   nothing of whether the span is compressed or its debt paid.
+
+### 1.2 Idle-stop socket
+
+`connectome stop-if-idle` (src/cli/stop-if-idle.ts) talks to `idle-stop.sock`
+(src/idle-stop.ts), not to `ipc.sock`, so it takes no client's place. A
+connection carries one request line and gets one answer line, then closes:
+
+```json
+{"v":1,"id":"j7","op":"stop-if-idle"}
+{"v":1,"id":"j7","result":"busy","reason":"turn"}
+{"v":1,"id":"j7","result":"closed","pid":123,"boot":"<boot id>","session":"<session id>"}
+```
+
+- The request has exactly the keys `v` (1), `id` (1 to 64 of `A-Z a-z 0-9 _ -`)
+  and `op` (`stop-if-idle`). Anything else is answered `refused` with
+  `reason` `malformed`, `version` or `op`, and `id` only when the request's
+  was valid. A line over 4 KiB is refused `malformed`; a connection that
+  sends no line within 5 s is closed unanswered. Lines after the first are
+  not read. The client must keep its write side open until the answer has
+  come: the host closes a connection whose client has shut its write side
+  (`shutdown(SHUT_WR)`, a half-close), so such a client hears nothing, and
+  a stop it claimed goes on unanswered.
+- The host decides when it reads the request, and never later. `busy`
+  (exit 3 from the command) names the first thing in flight: `turn`, `retry`,
+  `text`, `command`, `queue`, `gated`, `parked`, `script`, `subagent`,
+  `switch`, `operator`, `credential`, `quarantine-release`, `update`,
+  `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
+  `stream`, `provider`, `budget-hold`, `gate`, `processing`,
+  `processing-unseen`, `notices`, `tts-relay`, `context-maintenance`, or
+  `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
+  idle and nothing in flight, a background script included) since it last saw
+  work: an inference start, a text, a command that isn't a read, a session
+  switch's new framework, or a gap of over 300 ms between its samples. Quiet
+  doesn't need a turn to have happened first. The host keeps serving and
+  arms nothing.
+- `command` covers a line the current `ipc.sock` client has begun and not
+  yet ended with its newline, as well as a command being handled.
+  `processing` is an event queued through `pushEvent` and not yet finished:
+  from its `process:received` trace, which agent-framework emits as the event
+  is queued, to its `process:completed`, except a `tool-result`, which can end
+  without the second. An event whose handling threw never has the second
+  either, so it also ends when a later event that is still counted here
+  completes, unless that event is an `external-message`: the queue handles
+  one event at a time and only an `external-message` goes ahead of older ones,
+  so such a completion means everything queued before it has finished. A
+  completion of a `tool-result`, or of an event whose `process:received` was
+  never seen, such as a coalesced delivery, doesn't end it. The host follows
+  these traces from before the framework starts, apart from the boot replay
+  it keeps for its first client, so a replay cut at its cap loses none. This
+  covers only what `pushEvent` queues: a coalesced delivery, below, is never
+  traced as received.
+  `processing-unseen` is the one case where that history can't say:
+  agent-framework replays only the first 1,000 traces `create()` emitted,
+  and when it says it dropped some while events were already queued, one of
+  those events may have lost its `process:received`. The host then answers
+  `processing-unseen` until the framework has completed an event queued
+  after `create()` returned that isn't an `external-message`: the queue
+  takes everything queued before such an event first, while an
+  `external-message` can go ahead of older events. A `tool-result` whose
+  `process:received` the host saw counts here, unlike for a thrown event
+  above. Until such an event comes, the host stays busy; stop it the
+  ordinary way. `notices` is a post the notices module is making, and
+  `tts-relay` an interruption the voice relay is still handling.
+- `gate` is the event gate holding work. Beside what it is deciding now,
+  that is a wake it holds on a timer, as an agent's `healthSnapshot()`
+  `upcomingWakes` lists it: a `debounce` batch, a `judge-batch` in its
+  quiet period, a `self-wake` (`skip_reply`'s), and any other kind but
+  `heartbeat`, `reminder` and `sleep-end`. The heartbeat keeps its ticks and
+  reminders in its file, and they come after a restart. A `sleep-end` isn't
+  counted: a pending sleep, and the wake at its end, are lost by this stop
+  just as by a restart, and counting it would keep the host up for as long
+  as the agent sleeps. When the list can't say, the host answers `gate` too:
+  when the field is absent (an MCPL heartbeat server is configured, so its
+  next tick isn't known here, or the read failed), and when it holds 8
+  entries, its cap, so that more may have been cut. A host with an MCPL
+  heartbeat server therefore always answers `busy`.
+- A limit until agent-framework counts it: a `judge` rule's batch whose model
+  call is open is counted nowhere in agent-framework 0.37.2. So a host whose
+  gate has any `judge` rule in force answers `busy`, `gate`, whatever its
+  judge is doing; remove the rule, or stop that host the ordinary way. A
+  call still open from a rule removed just before the request isn't seen:
+  removing a rule doesn't end its judge's call.
+- A limit until agent-framework traces it: a coalesced delivery, a channel
+  message or push that carries `coalesce` (the host offers coalescing to every
+  MCPL server, and discord-mcpl uses it for new messages), doesn't go through
+  the queue. agent-framework 0.37.2 hands it to the modules directly, emitting
+  its `process:completed` but no `process:received`, and no status field
+  counts it. So a request that comes while the modules are still handling one
+  can answer `closed`, and what they were doing is cut off: a module's
+  `onProcess` that would ask for inference, so no turn runs, or
+  `subscriptionGc` (on by default) between resetting a channel's counter and
+  closing its subscription, which stays open. The channel message itself is
+  not lost: its wake is queued before the modules run. A recipe that sets
+  `conversations` (deprecated) is refused, since there a coalesced message is
+  lost whole, neither stored nor acknowledged, while its fork is spawned.
+- A limit until agent-framework reports it: with a subconscious, a mention
+  of the agent in a tuned-out channel starts a 2 s timer that gathers further
+  mentions before the reader's turn starts. No status field shows that
+  timer, and the stop clears it, so a request within those 2 s can answer
+  `closed`: the reader's turn doesn't run, and the message stays stored but
+  unread. After a restart, agent-framework 0.37.2 arms no cadence timer for
+  a channel registered after boot (agent-framework#900), so the reader may
+  not reach it on its cadence either.
+- `refused` names why this path doesn't apply: `stopping` (another stop
+  started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
+  `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
+  can't be read.
+- Otherwise, in the same synchronous step, the host marks itself stopping
+  and calls `framework.stop()`, without the 50 ms `exiting` wait or the
+  notices home drain of §1's shutdown. It then emits `lifecycle:exiting` with
+  `reason: "stop-if-idle"`, refuses every later `ipc.sock` line but
+  `subscribe` and `describe` (a `command` with a `corrId` hears
+  `command-done` with `refused: true`; a `text` is only logged, since the
+  protocol gives a text no answer, and its sender has `lifecycle:exiting`
+  first), and answers later requests
+  `refused`, `stopping`. A SIGTERM, a `shutdown` or an update's stop in the
+  meantime joins this stop rather than starting another.
+- Once `framework.stop()` has resolved, its store reads closed and no
+  `ops:alert` of kind `store-held-lost` came while it stopped, the host
+  removes `ipc.sock`, `quarantine.sock` and `headless.pid`, waits for
+  `headless.log` as §1 says, answers `closed` with its `pid`, boot id and the
+  session that was active, and exits 0. Otherwise it answers `failed` with
+  `reason` `framework-stop`, `store-open` or `store-held-lost`, and exits 1.
+  It finishes the same way when the client has gone.
+- `closed` says the framework stopped cleanly, not that every accepted
+  delivery was persisted. Only the supervisor can tell how the process exited.
 
 ---
 

@@ -32,6 +32,7 @@ import { unknownToolResult } from './unknown-tool.js';
 import { INSTALL_ROOT_ENV, isChildEntry, readRecord, writeJsonAtomic, type ChildrenFile } from '../update/contract.js';
 import { PRIVATE_DIR_MODE } from '../update/data-swap.js';
 import { FLEET_BEGIN_ENV } from '../fleet-begin.js';
+import { IDLE_STOP_ENV } from '../idle-stop.js';
 import { socketRefusesConnection } from './fleet-socket-probe.js';
 
 /** Events every child sends whatever its subscription asks for, for the
@@ -225,6 +226,7 @@ export function fleetChildEnv(
   };
   delete childsEnv[INSTALL_ROOT_ENV];
   delete childsEnv[FLEET_BEGIN_ENV];
+  delete childsEnv[IDLE_STOP_ENV];
   return childsEnv;
 }
 

@@ -1681,6 +1681,7 @@ describe("an alert's message stays with the operator", () => {
     ['context-maintenance-failed', "⚠ [host notice] clerk — context-maintenance-failed: its context maintenance didn't finish; failures.log says why."],
     ['compression-quarantine', "⚠ [host notice] clerk — compression-quarantine: part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held."],
     ['instructions-unavailable', "⚠ [host notice] clerk — instructions-unavailable: its instructions couldn't be loaded, so none are injected; failures.log says why."],
+    ['instructions-truncated', "⚠ [host notice] clerk — instructions-truncated: its instructions are longer than their cap, so only their start is injected; failures.log says how long."],
     ['a-kind-of-its-own', '⚠ [host notice] clerk — a-kind-of-its-own: the host raised an alert of this kind.'],
   ];
   for (const [kind, text, subject] of WORDS) {
@@ -1824,4 +1825,18 @@ describe("an alert's message stays with the operator", () => {
     expect(h.posts.map((p) => [p.channelId, p.text])).toEqual([['zulip:dev', reply]]);
     expect(h.markers).toEqual([`[host-notice] While you could not respond (hard-down), the host posted this in zulip:dev: "${reply}"`]);
   });
+});
+
+test('a post is counted under way until its publish answers', async () => {
+  const h = await started({ statusChannels: ['zulip:ops'] });
+  const release = h.hold('zulip:ops');
+  expect(h.module.postsUnderWay()).toBe(0);
+  h.alert('auth-expiring', 'anthropic credential expires in ~30 min');
+  await h.settle();
+  expect(h.module.postsUnderWay()).toBe(1);
+  release();
+  await h.settle();
+  await h.settle();
+  expect(h.posts).toHaveLength(1);
+  expect(h.module.postsUnderWay()).toBe(0);
 });

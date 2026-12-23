@@ -57,6 +57,14 @@ import {
 import { STOPPED_READING_MS, watchForStall } from './client-stall.js';
 import { RELEASE_STOP_WAIT_MS, releasesSettled, releasesSettledWithin, serveQuarantineRequests } from './quarantine-operator.js';
 import { quarantineSocketOf } from './quarantine-socket-path.js';
+import {
+  IDLE_STOP_QUIET_MS, IDLE_STOP_SAMPLE_GAP_MS, followProcessing, frameworkIdleStopBlocker, idleStopOptedIn, idleStopSocketOf,
+  serveIdleStopRequests, type IdleStopBusy, type IdleStopDecision, type IdleStopFailure, type IdleStopFramework,
+  type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
+} from './idle-stop.js';
+import { NoticesModule } from './modules/notices-module.js';
+import { TtsRelayModule } from './modules/tts-relay-module.js';
+import { StartRefusal } from './update/host.js';
 
 interface HeadlessOptions {
   socketPath?: string;
@@ -78,6 +86,11 @@ function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 
 const LOG_FLUSH_LIMIT_MS = 2_000;
 const EXITING_FLUSH_MS = 50;
+
+const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
+  'subscribe', 'describe', 'request-lessons', 'request-workspace-mounts', 'request-workspace-tree', 'request-workspace-file',
+]);
+const ADMITTED_WHILE_IDLE_STOPPING = new Set<unknown>(['subscribe', 'describe']);
 
 let activeLog: WriteStream | null = null;
 let releaseHeldLog: (() => void) | null = null;
@@ -134,7 +147,9 @@ export async function endHeadlessLog(): Promise<void> {
   }
 }
 
-export async function runHeadless(app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number } = {}): Promise<void> {
+export async function runHeadless(
+  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number } = {},
+): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
   const socketPath = opts.socketPath ?? join(dataDir, 'ipc.sock');
@@ -431,6 +446,13 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     if ((method === 'error' || method === 'warn') && !logStream?.writableEnded) writeLogPrinted(text, at, printed);
   });
 
+  const idleStopEnabled = idleStopOptedIn();
+  if (idleStopEnabled && resolve(socketPath) === resolve(idleStopSocketOf(dataDir))) {
+    throw new StartRefusal(
+      `The host doesn't start: --socket-path ${socketPath} is idle-stop.sock's path, which CONNECTOME_IDLE_STOP=1 keeps for connectome stop-if-idle. Nothing at the path was removed. Give --socket-path another path.`,
+    );
+  }
+
   // A previous instance that crashed without unlinking its socket would make
   // listen() fail with EADDRINUSE.
   if (existsSync(socketPath)) {
@@ -479,6 +501,12 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   let turnWorkDoneSince = 0;
   let turnWorkDoneEmitted = true;
   let exitSince = 0;
+  let idleStopQuietSince = 0;
+  let idleStopSampledAt = 0;
+  let idleStopClaimed = false;
+  let storeHeldLostWhileStopping = false;
+  let commandsInFlight = 0;
+  const unreadInbound = new WeakMap<Socket, () => string>();
 
   const FILTER_EXEMPT = new Set<string>([
     'snapshot',
@@ -563,6 +591,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       hadAtLeastOneInference = true;
       idleEmitted = false;
       idleSince = 0;
+      idleStopQuietSince = 0;
       if (!subagentOf(event)) {
         turnWorkDoneEmitted = false;
         turnWorkDoneSince = 0;
@@ -585,9 +614,12 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       if (roundOpen) emit({ type: 'inference:speech', agentName, content: currentSpeech });
       currentSpeech = '';
       roundOpen = false;
+    } else if (t === 'ops:alert' && idleStopClaimed && (event as { kind?: unknown }).kind === 'store-held-lost') {
+      storeHeldLostWhileStopping = true;
     }
   };
   let traced = app.framework;
+  let processing: ProcessingFollow | null = idleStopEnabled ? (app.bootTraces?.processing ?? followProcessing(traced)) : null;
   const forwarding = traceFollower(forwardTrace, { replay: true });
   const idling = traceFollower(idleTrace);
   // The hold stays subscribed to the boot framework, so its traces stop
@@ -613,6 +645,9 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
   const followFramework = (): void => {
     if (app.framework === traced) return;
     traced = app.framework;
+    idleStopQuietSince = 0;
+    processing?.stop();
+    processing = idleStopEnabled ? followProcessing(traced) : null;
     treeReducer.reset();
     seedTree();
     if (bootEvents) {
@@ -654,6 +689,13 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       }
       emit(event);
     };
+    if (idleStopClaimed && !ADMITTED_WHILE_IDLE_STOPPING.has(cmd.type)) {
+      log(`command refused: ${String(cmd.type).slice(0, 80)}; the host is stopping for stop-if-idle`);
+      if (cmd.type === 'command' && typeof cmd.corrId === 'string') {
+        reply({ type: 'command-done', corrId: cmd.corrId, error: 'the host is stopping', refused: true });
+      }
+      return;
+    }
     switch (cmd.type) {
       case 'subscribe': {
         if (!Array.isArray(cmd.events)) {
@@ -954,6 +996,7 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
 
     socket.setEncoding('utf8');
     let buffer = '';
+    unreadInbound.set(socket, () => buffer);
     socket.on('data', (chunk: string) => {
       buffer += chunk;
       let nlIdx: number;
@@ -968,8 +1011,15 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
           log(`malformed JSON line dropped (${(err as Error).message}): ${line.slice(0, 200)}`);
           continue;
         }
+        const counted = idleStopEnabled && !READS_THAT_LEAVE_THE_HOST_QUIET.has(parsed?.type);
+        if (counted) {
+          commandsInFlight += 1;
+          idleStopQuietSince = 0;
+        }
         dispatchCommand(parsed, socket).catch((err: unknown) => {
           log(`dispatchCommand threw: ${String(err)}`);
+        }).finally(() => {
+          if (counted) commandsInFlight -= 1;
         });
       }
     });
@@ -1049,6 +1099,154 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
     ? (log(`quarantine socket not opened: --socket-path ${socketPath} is its path, and ipc.sock keeps it`), () => {})
     : serveQuarantineRequests(app, quarantinePath, { pid: process.pid, recipe: app.recipe.name }, log, stoppedReadingMs);
 
+  const closeHostSockets = (): void => {
+    try { server.close(); } catch (err) { log(`server.close() failed: ${String(err)}`); }
+    closeQuarantineSocket();
+    try { if (existsSync(socketPath)) unlinkSync(socketPath); } catch (err) { log(`socket unlink failed: ${String(err)}`); }
+    try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
+  };
+
+  const idleStopUnsupported = (): IdleStopRefusal | null => {
+    if (opts.exitWhenIdle) return 'exit-when-idle';
+    if (app.framework.getModule('fleet') !== null) return 'fleet';
+    if (app.framework.getModule('webui') !== null) return 'web-ui';
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
+    if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
+    if (app.recipe.conversations !== undefined) return 'conversations';
+    return null;
+  };
+
+  const idleStopBlocker = (): IdleStopNotNow | null => {
+    const busy = (reason: IdleStopBusy): IdleStopNotNow => ({ result: 'busy', reason });
+    if (selfRestart.isArmed()) return busy('restart-armed');
+    if (hostUpdate.installOrSwitchUnderWayOrArmed()) return busy('update');
+    if (releasesSettled(app) !== null) return busy('quarantine-release');
+    if (commandsInFlight > 0) return busy('command');
+    if (currentClient !== null && (unreadInbound.get(currentClient)?.() ?? '').trim() !== '') return busy('command');
+    if (app.switching) return busy('switch');
+    if (operatorWorkRunning(app)) return busy('operator');
+    if (app.credentials?.actionInFlight() === true) return busy('credential');
+    const subagents = subagentModule()?.getConcurrencyStatus();
+    if (subagents && (subagents.active > 0 || subagents.queued > 0)) return busy('subagent');
+    const agents = app.framework.getAllAgents();
+    if (!agents.some((agent) => agent.name === primaryAgentName)) return { result: 'refused', reason: 'no-resident' };
+    if (agents.some((agent) => agent.state.status !== 'idle')) return busy('turn');
+    if (textsProcessing.size > 0) return busy('text');
+    const unfinished = processing?.blocker() ?? null;
+    if (unfinished !== null) return busy(unfinished);
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
+    const ttsRelay = app.framework.getModule('tts-relay');
+    if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
+    const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
+    if (inFramework !== null) return busy(inFramework);
+    const now = performance.now();
+    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS) {
+      return busy('not-yet-quiet');
+    }
+    return null;
+  };
+
+  const idleStopQuietNow = (): boolean => {
+    try {
+      const agents = app.framework.getAllAgents();
+      return agents.some((agent) => agent.name === primaryAgentName) && agents.every((agent) => agent.state.status === 'idle') &&
+        nothingInFlight();
+    } catch {
+      return false;
+    }
+  };
+
+  let idleStopServer: IdleStopServer | null = null;
+  const sessionNow = (): string | null => {
+    try {
+      return app.sessionManager?.getActiveSession()?.id ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const finishIdleStop = async (framework: AppContext['framework'], stopping: Promise<void>, session: string | null): Promise<void> => {
+    log('shutdown: stop-if-idle');
+    emit({ type: 'lifecycle', phase: 'exiting', reason: 'stop-if-idle' });
+    let failure: IdleStopFailure | null = null;
+    try {
+      await stopping;
+    } catch (err) {
+      failure = 'framework-stop';
+      log(`framework.stop() failed: ${String(err)}`);
+    }
+    if (failure === null) {
+      let closed = false;
+      try { closed = framework.getStore().isClosed(); } catch (err) { log(`the store's state couldn't be read: ${String(err)}`); }
+      if (!closed) {
+        failure = 'store-open';
+        log('framework.stop() returned with its store still open');
+      }
+    }
+    if (failure === null && storeHeldLostWhileStopping) {
+      failure = 'store-held-lost';
+      log('writes held in memory were lost while the framework stopped');
+    }
+    const exitCode = failure === null ? 0 : 1;
+    closeHostSockets();
+    selfRestart.recordExit('stop-if-idle', exitCode);
+    await endHeadlessLog();
+    const identity = { pid: process.pid, boot: selfRestart.bootId, session };
+    await idleStopServer?.finish(failure === null ? { result: 'closed', ...identity } : { result: 'failed', reason: failure, ...identity });
+    idleStopServer?.close();
+    process.exit(exitCode);
+  };
+
+  const decideIdleStop = (): IdleStopDecision => {
+    if (app.stopping) return { result: 'refused', reason: 'stopping' };
+    let notNow: IdleStopNotNow | null;
+    try {
+      const unsupported = idleStopUnsupported();
+      notNow = unsupported !== null ? { result: 'refused', reason: unsupported } : idleStopBlocker();
+    } catch (err) {
+      log(`stop-if-idle: the host's state couldn't be read, so nothing was stopped: ${String(err)}`);
+      return { result: 'refused', reason: 'unreadable' };
+    }
+    if (notNow !== null) return notNow;
+    app.stopping = true;
+    idleStopClaimed = true;
+    const framework = app.framework;
+    const session = sessionNow();
+    let stopping: Promise<void>;
+    try {
+      stopping = framework.stop();
+    } catch (err) {
+      stopping = Promise.reject(err);
+    }
+    void finishIdleStop(framework, stopping, session).catch((err: unknown) => {
+      log(`stop-if-idle's teardown failed: ${String(err)}`);
+      process.exit(1);
+    });
+    return 'claimed';
+  };
+
+  if (idleStopEnabled) {
+    const idleStopPath = idleStopSocketOf(dataDir);
+    const owner = (() => {
+      try {
+        const found = statSync(dataDir);
+        if (!found.isDirectory()) return `${dataDir} isn't a directory`;
+        if (found.uid !== process.getuid?.()) return `${dataDir} isn't owned by this host's user`;
+        if ((found.mode & 0o022) !== 0) return `${dataDir} can be written by its group or others`;
+        return null;
+      } catch (err) {
+        return `${dataDir} couldn't be read: ${String(err)}`;
+      }
+    })();
+    if (owner !== null) {
+      log(`idle-stop socket not opened: ${owner}`);
+    } else {
+      idleStopServer = serveIdleStopRequests(idleStopPath, decideIdleStop, log, { readLimitMs: testing.idleStopReadLimitMs });
+    }
+  }
+
   await new Promise<void>((resolveListen, rejectListen) => {
     server.listen(socketPath, () => {
       log(`socket listening at ${socketPath}`);
@@ -1087,10 +1285,8 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);
     }
-    try { server.close(); } catch (err) { log(`server.close() failed: ${String(err)}`); }
-    closeQuarantineSocket();
-    try { if (existsSync(socketPath)) unlinkSync(socketPath); } catch (err) { log(`socket unlink failed: ${String(err)}`); }
-    try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
+    closeHostSockets();
+    idleStopServer?.close();
     selfRestart.recordExit(reason, exitCode);
 
     void endHeadlessLog().then(() => process.exit(exitCode));
@@ -1122,6 +1318,13 @@ export async function runHeadless(app: AppContext, argv: string[] = [], testing:
 
     const idlePoll = setInterval(() => {
       if (app.stopping) { clearInterval(idlePoll); return; }
+      if (idleStopEnabled) {
+        const sampledAt = performance.now();
+        const gap = idleStopSampledAt !== 0 && sampledAt - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS;
+        idleStopSampledAt = sampledAt;
+        if (gap || !idleStopQuietNow()) idleStopQuietSince = 0;
+        else if (idleStopQuietSince === 0) idleStopQuietSince = sampledAt;
+      }
       const agents = app.framework.getAllAgents();
       const allIdle = agents.every((a) => a.state.status === 'idle');
       const restartArmed = selfRestart.isArmed();

@@ -181,7 +181,8 @@ policy before a pilot. No live qualification/activation is part of this slice.
   A matching server-reconnected or `mcpl:<serverId>` module-added observation
   closes `mcpl-down`. AF 0.35.1 emits a source clear only for
   `context-refusal`; the host also emits clears for credential alerts,
-  `instructions-unavailable`, and `compression-quarantine`.
+  `instructions-unavailable`, `instructions-truncated`, and
+  `compression-quarantine`.
   There is no built-in closer for the `host` `refusal-offpath`,
   `provider-wait`, `recovery-sync`,
   `deferred-import`, `store-held-long`, `store-held-lost`,

@@ -7,7 +7,8 @@
  * This listener bridges the gap: it takes the replay and everything after,
  * holds it in order, and hands it all to the sink once, then forwards live.
  */
-import type { AgentFramework, TraceEvent } from '@animalabs/agent-framework';
+import type { TraceEvent } from '@animalabs/agent-framework';
+import { followProcessing, idleStopOptedIn, type ProcessingFollow, type ProcessingTraceSource } from './idle-stop.js';
 
 export interface BootTraceHold {
   /**
@@ -19,6 +20,7 @@ export interface BootTraceHold {
    * `inference:started` traces the hold dropped, the latest for each agent.
    */
   handOver(sink: (event: TraceEvent) => void): { lost: number; lostStarts: TraceEvent[] };
+  processing: ProcessingFollow | null;
 }
 
 /** As many early traces as the framework itself keeps for replay. */
@@ -28,7 +30,11 @@ export const BOOT_TRACE_CAP = 1000;
  * The hold keeps the FIRST `cap` traces, not the latest: what it exists for
  * is the boot, and a restart's notices come first.
  */
-export function holdBootTraces(framework: Pick<AgentFramework, 'onTrace'>, cap = BOOT_TRACE_CAP): BootTraceHold {
+export function holdBootTraces(
+  framework: ProcessingTraceSource,
+  cap = BOOT_TRACE_CAP,
+  { processing = idleStopOptedIn() }: { processing?: boolean } = {},
+): BootTraceHold {
   let held: TraceEvent[] | null = [];
   let dropped = 0;
   const lostStarts = new Map<unknown, TraceEvent>();
@@ -51,6 +57,7 @@ export function holdBootTraces(framework: Pick<AgentFramework, 'onTrace'>, cap =
     }
   }, { replay: true });
   return {
+    processing: processing ? followProcessing(framework) : null,
     handOver(next) {
       if (sink) return { lost: 0, lostStarts: [] };
       const replay = held ?? [];

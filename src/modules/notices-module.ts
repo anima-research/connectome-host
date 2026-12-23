@@ -56,6 +56,7 @@ export const DEFAULT_TIERS: Readonly<Record<string, NoticeTier>> = Object.freeze
   'context-maintenance-failed': 'status',
   'compression-quarantine': 'status',
   'instructions-unavailable': 'status',
+  'instructions-truncated': 'status',
   'refusal': 'silent',
 });
 
@@ -170,6 +171,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'context-maintenance-failed': "its context maintenance didn't finish; failures.log says why",
   'compression-quarantine': "part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held",
   'instructions-unavailable': "its instructions couldn't be loaded, so none are injected; failures.log says why",
+  'instructions-truncated': "its instructions are longer than their cap, so only their start is injected; failures.log says how long",
 });
 
 const UNTIL_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -256,6 +258,7 @@ export class NoticesModule implements Module {
   private unsubscribe: (() => void) | null = null;
   private warnedServers = false;
   private reconnectEpoch = 0;
+  private postsOpen = 0;
   private owedLines = new Map<string, OwedLine[]>();
   private flushChain: Promise<void> = Promise.resolve();
   private home: NoticeHome | null = null;
@@ -374,6 +377,8 @@ export class NoticesModule implements Module {
   /** Read-only inspection/testing hooks, not chat controls or model tools. */
   homeState(): ReturnType<NoticeHome['state']> | null { return this.home?.state() ?? null; }
   homeSettled(): Promise<void> { return this.home?.settled() ?? Promise.resolve(); }
+
+  postsUnderWay(): number { return this.postsOpen; }
 
   async handleToolCall(call: ToolCall): Promise<ToolResult> {
     return unknownToolResult(this, call.name);
@@ -751,6 +756,20 @@ export class NoticesModule implements Module {
   }
 
   private async post(
+    channelId: string,
+    text: string,
+    ep: Episode | undefined,
+    opts: { track: boolean; kind?: string; owe?: { key: string; clearedKind?: string } | false },
+  ): Promise<{ ok: boolean; reflush: boolean }> {
+    this.postsOpen += 1;
+    try {
+      return await this.postOnce(channelId, text, ep, opts);
+    } finally {
+      this.postsOpen -= 1;
+    }
+  }
+
+  private async postOnce(
     channelId: string,
     text: string,
     ep: Episode | undefined,

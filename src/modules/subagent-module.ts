@@ -20,11 +20,13 @@ import { traceError } from '../state/turn-trace.js';
 import { shown } from './shown.js';
 import { unknownToolResult } from './unknown-tool.js';
 import { hostNoteMetadata } from '../speaker.js';
-import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, type RecipeCacheSettings } from '../framework-agent-config.js';
+import { cacheSettingsFor, systemPromptFor, thinkingBindingSettings, withHeartbeatNames, type RecipeCacheSettings } from '../framework-agent-config.js';
 import { getDefaultModelLimits } from '../model-limits.js';
 
 export interface SubagentModuleConfig {
   provider?: string;
+  /** The recipe's `agent.denyTools`. */
+  denyTools?: string[];
   formatter?: 'native' | 'anthropic-xml';
   /**
    * The recipe's explicit `agent.promptCaching`, when it sets one. Each
@@ -261,6 +263,7 @@ interface LiveSubagentState {
   contextManager: ContextManager;
   budget?: ReturnType<typeof launchBudget>;
   currentStream: string;
+  streaming: boolean;
   pendingToolCalls: Array<{ name: string; input?: unknown }>;
   activeCallIds: Set<string>;
   requestInFlightSince?: number;
@@ -461,6 +464,8 @@ interface ResumableLaunch {
   maxStreamTokens: number;
   proseRouting?: ProseRouting;
   allowedTools: 'all' | string[];
+  /** What its caller was refused beyond the recipe's `agent.denyTools`. */
+  deniedTools?: string[];
   strategy: SubagentLaunch['strategy'];
 }
 
@@ -496,6 +501,7 @@ export interface SubagentLaunch {
     allowed: 'all' | string[];
     requested?: string[];
     granted?: string[];
+    denied?: string[];
     depthLimited: boolean;
   };
   parent: null | {
@@ -1106,6 +1112,7 @@ export class SubagentModule implements Module {
         switch (event.type) {
           case 'inference:started':
             live.currentStream = '';
+            live.streaming = false;
             live.pendingToolCalls = [];
             live.activeCallIds.clear();
             live.requestInFlightSince = Date.now();
@@ -1113,8 +1120,9 @@ export class SubagentModule implements Module {
             this.emit(displayName, { type: 'inference:started' });
             break;
           case 'inference:tokens': {
-            const content = (event as { content?: string }).content ?? '';
-            live.currentStream += content;
+            const { content = '', blockType } = event as { content?: string; blockType?: string };
+            if (blockType === 'text') live.currentStream += content;
+            if (content) live.streaming = true;
             live.requestInFlightSince = undefined;
             this.emit(displayName, { type: 'tokens', content });
             break;
@@ -1123,6 +1131,7 @@ export class SubagentModule implements Module {
             const calls = (event as { calls?: Array<{ id: string; name: string; input?: unknown }> }).calls ?? [];
             live.pendingToolCalls = calls.map(c => ({ name: c.name, input: c.input }));
             live.currentStream = '';
+            live.streaming = false;
             live.requestInFlightSince = undefined;
             for (const c of calls) {
               live.activeCallIds.add(c.id);
@@ -1133,6 +1142,7 @@ export class SubagentModule implements Module {
           }
           case 'inference:stream_resumed':
             live.currentStream = '';
+            live.streaming = false;
             live.pendingToolCalls = [];
             live.requestInFlightSince = Date.now();
             this.emit(displayName, { type: 'stream_resumed' });
@@ -1636,7 +1646,7 @@ export class SubagentModule implements Module {
       const silentS = Math.floor((now - sa.lastActivityAt) / 1000);
       const runtimeS = Math.floor((now - sa.startedAt) / 1000);
       const live = this.liveSubagents.get(sa.name);
-      const streamState = live?.currentStream ? 'streaming' :
+      const streamState = live?.streaming ? 'streaming' :
         live?.pendingToolCalls?.length ? `awaiting ${live.pendingToolCalls.length} tool(s)` :
         'idle';
       lines.push(
@@ -1655,7 +1665,7 @@ export class SubagentModule implements Module {
 
       const silentMs = Date.now() - entry.lastActivityAt;
       const isZombie = silentMs > ZOMBIE_THRESHOLD_MS
-        && !live.currentStream
+        && !live.streaming
         && live.pendingToolCalls.length === 0
         && !live.requestInFlightSince;
 
@@ -2033,6 +2043,7 @@ export class SubagentModule implements Module {
       contextManager,
       budget: launchBudget(launch),
       currentStream: '',
+      streaming: false,
       pendingToolCalls: [],
       activeCallIds: new Set(),
     });
@@ -2132,7 +2143,7 @@ export class SubagentModule implements Module {
     const silentMs = entry ? Date.now() - entry.lastActivityAt : 0;
     const isZombie = (entry?.status === 'running')
       && silentMs > ZOMBIE_THRESHOLD_MS
-      && !live.currentStream
+      && !live.streaming
       && live.pendingToolCalls.length === 0
       && !live.requestInFlightSince;
 
@@ -2283,6 +2294,7 @@ export class SubagentModule implements Module {
     const requestedTools = kind === 'spawn' ? (input as SpawnInput).tools : undefined;
     const allowed = this.filterToolNames(requestedTools, callerDepth, parentAgent);
     const offered = this.offeredNames();
+    const denied = this.deniedBeyondRecipe(parentAgent);
 
     let parentStrategy: string | undefined;
     let parentMessageCap: number | undefined;
@@ -2320,6 +2332,7 @@ export class SubagentModule implements Module {
         allowed: allowed === 'all' ? 'all' : [...allowed],
         ...(requestedTools !== undefined ? { requested: [...requestedTools] } : {}),
         ...(allowed !== 'all' ? { granted: [...new Set(allowed)].filter((name) => name === 'subagent--return' || offered.has(name)) } : {}),
+        ...(denied.length > 0 ? { denied } : {}),
         depthLimited: this.atDepthLimit(callerDepth),
       },
       parent: parentAgent
@@ -2360,6 +2373,7 @@ export class SubagentModule implements Module {
       maxStreamTokens: launch.maxStreamTokens,
       ...(launch.proseRouting !== undefined ? { proseRouting: launch.proseRouting } : {}),
       allowedTools: launch.tools.allowed === 'all' ? 'all' : [...launch.tools.allowed],
+      ...(launch.tools.denied ? { deniedTools: launch.tools.denied } : {}),
       strategy: launch.strategy,
     };
   }
@@ -3126,8 +3140,9 @@ export class SubagentModule implements Module {
     if (unresumable) return { success: false, isError: true, error: unresumable };
     const inUse = this.nameInUse(name);
     if (inUse) return inUse;
-    const launch = (record.metadata as { launch?: ResumableLaunch } | undefined)?.launch;
-    if (!launch) return { success: false, isError: true, error: `Nothing was resumed: '${input.name}' left no launch to rebuild its configuration from.` };
+    const stored = (record.metadata as { launch?: ResumableLaunch } | undefined)?.launch;
+    if (!stored) return { success: false, isError: true, error: `Nothing was resumed: '${input.name}' left no launch to rebuild its configuration from.` };
+    const launch = { ...stored, deniedTools: [...(stored.deniedTools ?? []), ...this.deniedBeyondRecipe(caller ? fw.getAgent(caller) : null)] };
     const beyond = this.beyondCallerRule(caller, launch.allowedTools);
     if (beyond) {
       return {
@@ -3171,8 +3186,8 @@ export class SubagentModule implements Module {
 
   /** An agent's config from its stored launch, for a launch and a resume alike, so a resumed run gets what it launched with,
    *  less the legacy fold paragraph a launch stored by an earlier host may carry. Host policy is the exception: the thinking
-   *  binding and the cache settings come from the module's current config, so a resume after a recipe change follows the
-   *  operator's current policy, not the one the launch was stored under. */
+   *  binding, the cache settings and the recipe's deny list come from the module's current config, so a resume after a recipe
+   *  change follows the operator's current policy, not the one the launch was stored under. */
   private agentConfig(launch: ResumableLaunch, agentName: string) {
     return {
       model: launch.model,
@@ -3190,6 +3205,7 @@ export class SubagentModule implements Module {
       // model in index.ts (#630).
       ...cacheSettingsFor(this.config, launch.model),
       allowedTools: launch.allowedTools === 'all' ? 'all' as const : [...launch.allowedTools],
+      denyToolsAtDispatch: withHeartbeatNames([...(this.config.denyTools ?? []), ...(launch.deniedTools ?? [])]),
       strategy: new KnowledgeStrategy({
         headWindowTokens: launch.strategy.headWindowTokens,
         recentWindowTokens: launch.strategy.recentWindowTokens,
@@ -3828,6 +3844,14 @@ export class SubagentModule implements Module {
       getAllUtilities?: () => ToolDefinition[];
     }).getAllUtilities?.() ?? [];
     return new Set([...framework.getAllTools(), ...utilities].map((t) => t.name));
+  }
+
+  /** What `agent` is refused at dispatch beyond the recipe's list, which an agent it starts is refused too. agent-framework
+   *  answers by name and doesn't show the list, so a name that no tool has yet is missed. */
+  private deniedBeyondRecipe(agent: Agent | null): string[] {
+    if (!agent) return [];
+    const recipes = new Set(withHeartbeatNames(this.config.denyTools ?? []));
+    return withHeartbeatNames([...this.offeredNames()]).filter((name) => !recipes.has(name) && agent.deniesAtDispatch(name));
   }
 
   private atDepthLimit(callerDepth: number): boolean {

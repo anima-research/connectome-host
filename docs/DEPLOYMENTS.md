@@ -125,6 +125,59 @@ holds it open. So if you delete a log while its service runs, nothing writes to
 it again until the next load. To cut a log, stop the service with its stop line,
 move or delete the log, and then start the service with its start line.
 
+**Stopping only when idle.** A maintenance job, such as one that copies the
+data directory while the host is down, can ask a headless host to stop only if
+it is idle at that moment:
+`connectome stop-if-idle` (an install's own command), or
+`connectome-host stop-if-idle --data-dir <absolute data dir>` from the package.
+The host listens for this only when its service environment sets
+`CONNECTOME_IDLE_STOP=1`; it then opens `idle-stop.sock` in its data directory,
+which only its user can connect to. Anyone who runs as that user can stop the
+service this way, so don't set it where an untrusted program, such as a tool
+the agent runs, shares the user.
+
+The host checks once, when it reads the request. If anything is in flight (a
+turn or its retry, a text or command it is still reading or handling, an event
+it is processing, a queued, gated or parked wake, a wake the wake gate holds on
+a timer such as a debounced batch or a `skip_reply` self-wake, a background
+script, a subagent, a session switch, an operator's work, a quarantine release,
+an update or an armed restart, a notice being posted, context maintenance, or
+less than 500 ms of quiet), it answers `busy` with the first
+thing it found and keeps serving: nothing is armed for later. Otherwise it
+starts its ordinary stop in the same step, refuses texts and commands from
+then on, and answers `closed` only after the framework has stopped and its
+store is closed, then exits 0. A stop that fails answers `failed` and exits 1.
+The command prints one JSON line and exits 0 once the host answered `closed`
+and its process has gone, 3 when the host was busy, 2 for words it doesn't
+take, and 1 otherwise. It waits at most 180 s, never retries and never kills.
+Exit 1 after the request was sent can still mean the host is stopping: ask its
+supervisor. The host refuses this path when it runs with `--exit-when-idle`,
+a fleet, the Web UI, a notices home, recipe extensions or `conversations`;
+stop those the ordinary way. A host whose wake rules include a `judge` rule, or that runs an
+MCPL heartbeat server, always answers `busy` (docs/fleet-protocol.md §1.2). A
+host whose framework, while it was created, emitted more traces than it keeps
+for replay and queued events answers `busy` (`processing-unseen`) until the
+framework has completed an event that isn't an `external-message` and was
+queued after `create()` returned, so that the host saw its `process:received`
+(a `tool-result` counts). A pending `sleep` isn't counted: it is
+lost by this stop, as by a restart. Two short windows aren't seen yet, as
+§1.2 says: a coalesced message or push the modules are still handling, and
+the 2 s a mention in a tuned-out channel waits before the subconscious's
+reader starts.
+
+Under the service that `connectome service install` writes, exit 0 means the
+service stays down (`Restart=on-failure`; launchd's `SuccessfulExit` false),
+so the job starts it again when it is done. Never answer `busy` with
+`systemctl --user stop`: skip the run instead.
+
+Any other supervisor that restarts on a clean exit starts the host again at
+once: a systemd unit with `Restart=always`, a container with `restart: always`
+or `unless-stopped`. The command has already exited 0 by then, so a job that
+copies the data directory next would copy a live store. So have the job
+check that the service is down before it copies (for example, that
+`systemctl --user is-active <unit>` says `inactive`, or that the container is
+stopped), and skip the copy when it isn't.
+
 A restart can make auxiliary model calls before any user message:
 agent-framework at once drains the compression and merge debt of the restored
 Context Manager. This happens only when the store has pending maintenance. The

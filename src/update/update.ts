@@ -383,6 +383,11 @@ export class HostUpdate {
     return setup.here !== null && setup.headless === true ? cliWays(installCommandAt(setup.here.root)) : COMMAND_WAYS;
   }
 
+  installOrSwitchUnderWayOrArmed(): boolean {
+    return this.installing !== null || this.restart !== null || this.armed !== null || this.trying ||
+      this.endingSwitchQuiesce !== null;
+  }
+
   armedSwitch(): ArmedSwitch | null {
     if (this.armed === null) return null;
     const last = this.armed.lastTry;

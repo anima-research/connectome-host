@@ -837,6 +837,12 @@ const agentShape = {
    * This configures tool visibility; dispatch enforcement belongs to the framework. */
   allowedTools: z.union([z.literal('all', takes('"all" or a list of tool names')), textList()],
     takes('"all" or a list of tool names')).optional(),
+  /** Tools this agent and its subagents and forks are refused at dispatch
+   *  (agent-framework `denyToolsAtDispatch`). They stay listed, so the
+   *  request's tool block, and the prefix forks share, doesn't change. The
+   *  framework compares whole names, so a pattern or a joined list would refuse nothing. */
+  denyTools: listOf(textWhere('the full name of one tool, with no space, comma or "*"', (s) => /^[^\s*,]+$/.test(s)),
+    'a list of tool names').optional(),
   /** The reply's max_tokens. When unset, 32,000 on a model that binds its
    *  thinking where contextBudgetTokens is left out too, and 16,384 otherwise
    *  (memory-defaults.ts, recipe-fit.ts). On a model the host knows a
@@ -1303,6 +1309,11 @@ const mcpServerShape = {
    * credentials per dial; neither the recipe nor the agent holds one.
    */
   access: serviceName('an access name, "<name>" or "<name>@<home>"').optional(),
+  /** A program and its arguments, run without a shell, that prints this network server's token: for each dial
+   *  of a ws(s) server, and for an http(s) server at first use and after a 401. It has 15 s. If it fails, the dial goes on
+   *  with `token`, or with none; a ws(s) server's `credentialRequired` fails the dial instead. */
+  tokenCommand: listOf(nonEmptyText(), 'a list of strings: the program and its arguments')
+    .min(1, takes('a list of strings: the program and its arguments')).optional(),
   /** Namespace for this server's model-facing tool names. Default
    *  `mcpl--<id>`, so tools surface as `mcpl--<id>--<tool>`. */
   toolPrefix: text().optional(),
@@ -1403,6 +1414,14 @@ const mcpServerShape = {
 };
 type McpServerShape = Exact<typeof mcpServerShape>;
 const mcpServer: z.ZodType<McpServerShape> = z.looseObject(mcpServerShape, takes('an object'))
+  .check(rule<McpServerShape>(['tokenCommand', 'access'], (s) =>
+    s.tokenCommand !== undefined && s.access !== undefined
+      ? ({ at }) => `Recipe ${at('tokenCommand')} and ${at('access')} both say where its credential comes from; keep one.`
+      : undefined))
+  .check(rule<McpServerShape>(['tokenCommand', 'url', 'transport'], (s) =>
+    s.tokenCommand !== undefined && (s.url === undefined || s.transport === 'stdio')
+      ? ({ at }) => `Recipe ${at('tokenCommand')} gives a network server its credential, and this server has no url or uses stdio; remove it.`
+      : undefined))
   .check(rule<McpServerShape>(['credentialFiles'], (s) => {
     const files = s.credentialFiles ?? [];
     const twice = files.findIndex((file, i) => files.findIndex((other) => other.path === file.path) !== i);
@@ -1756,8 +1775,9 @@ const instructions = z.strictObject({
    */
   header: text().optional(),
   /**
-   * Truncate content beyond this many bytes, appending a
-   * "[truncated: first N of M bytes]" marker (N may sit up to 3 bytes
+   * Truncate content beyond this many bytes, with a notice that the text
+   * is cut after the header and a
+   * "[truncated: first N of M bytes]" marker after it (N may sit up to 3 bytes
    * under the cap when a multibyte character straddles it). Reads ask for
    * no more than this. Default 32768.
    */

@@ -6,6 +6,61 @@ release time — see [CONTRIBUTING.md](CONTRIBUTING.md#changelog).
 
 ## Unreleased
 
+## 0.33.0 — 2026-12-21
+
+### Added
+
+- Recipe `agent.denyTools`: tools the agent, its subagents and its forks are
+  refused at dispatch (agent-framework's `denyToolsAtDispatch`), also when they
+  reach them through `channel-mode--set_channel_mode`. The start warns of a name
+  the host doesn't list, which a server's dynamic tool is too, though it is
+  refused. Extension module factories get the list as
+  `ModuleFactoryContext.denyTools`.
+
+- Recipe `mcpServers.<id>.tokenCommand`: a program and its arguments that
+  prints a `url` server's token. It runs for every connection to a ws(s)
+  server, so a single-use token works there, and for an http(s) server at first
+  use and after a 401, or up to three times a request while it fails and no
+  `token` is set. An agent's own overlay can't set it.
+
+- A module factory's context carries `agentName` and `strategyFactory()`, which
+  builds a new instance of the agent's context strategy, so a module that forks
+  the agent can give the fork the agent's folding.
+
+### Changed
+
+- **Operators and packagers:** the host now depends on
+  `@animalabs/agent-framework` `^0.38.0` (was `^0.37.2`),
+  `@animalabs/context-manager` `^0.30.2` (was `^0.30.0`) and
+  `@animalabs/chronicle` `^0.9.0` (was `^0.8.0`). An install holds one copy of
+  each: context-manager 0.30.2 and agent-framework 0.38.0 are the first that
+  admit chronicle 0.9.0. The membrane range is unchanged. chronicle 0.9.0
+  opens a store that 0.8 wrote, and 0.8 opens a store it wrote; opening a
+  store reads its log through a buffer, and an append to an indexed list no
+  longer rewrites the field index file. Its history queries throw where the
+  log can't be read. The changelogs of
+  [chronicle 0.9.0](https://github.com/anima-research/chronicle/releases/tag/v0.9.0),
+  context-manager 0.30.2 and agent-framework 0.38.0 list what each brings.
+
+### Fixed
+
+- A shared instructions document (`modules.instructions`) longer than `maxBytes` is no longer cut quietly. The injected block now opens, after its header, with a notice that only the first N of the M bytes of the named file follow, so the agent reads it before the partial text (the `[truncated: first N of M bytes]` marker at the end stays), and the host writes one log line and raises one `instructions-truncated` ops alert in a session while the file is over the cap, a status-tier notice by default, which `instructions-truncated-clear` stands down once the file fits again. Before, the end marker was the only sign, so a document mostly past the cap could go unnoticed for days (#840).
+
+- A fork whose parent runs a context budget over 100k gets room for that
+  parent's context up to the subagent launch cap and its own model's window,
+  so a resident whose recent window is over 100k can fork. The copy is sized
+  as the fork prices it, so it isn't summarized again at launch when the
+  parent can fold it to the fork's recent window.
+
+- A spawned subagent gets its parent's context budget instead of the default,
+  so its run no longer ends with "no summary covers" when large tool results
+  are still waiting for their summaries, as far as that budget holds them. On
+  Anthropic's own API it goes up to the subagent's model's window. On another
+  provider, or for a model whose window isn't known, it goes up to the
+  subagent launch cap. The recent window stays at 80,000 tokens.
+
+- The fleet's flap window, its reopen window and the armed update's retry are measured on the monotonic clock. Before, all three compared wall-clock stamps with now, so a step back by D (a first NTP sync, a restore from a snapshot, a manual correction) kept the auto-restart attempts still counted at the step "within 60s" for D longer: a child restarted three times within a minute before the step that crashed again within D was left down as having flapped, with a `fleet--status` reason that wasn't what happened, and any child restarted before the step waited 3 s or 10 s for its next restart instead of 1 s; a child whose connection closed long after the host had connected to it again was treated as having closed again within 30 s, and left closed; and an armed update switch tried once waited D longer than its interval for the next try, while a step forward brought it sooner. Now attempts, the reconnect and the last try are stamped on the monotonic clock, and the headless host's idle confirmations, which the armed try waits behind, are read on it too (#764).
+
 ## 0.32.0 — 2026-12-16
 
 ### Breaking
