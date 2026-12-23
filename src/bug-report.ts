@@ -219,6 +219,8 @@ export interface HostErrorSummary {
   log: 'tui-error.log' | 'headless.log' | 'headless.log.1 + headless.log' | 'readline-error.log';
   readable: boolean;
   truncated: boolean;
+  /** The frames of the host's own code were left out: git couldn't list the checkout (FrameScope.unlisted). */
+  framesUnlisted: boolean;
   tags: Array<[string, number]>;
   otherTags: number;
   errors: HostErrorShape[];
@@ -480,7 +482,11 @@ export function frameLocation(line: string): { path: string; line: string } | nu
 
 export interface FrameScope {
   hostRoot: string;
+  /** The files git tracks under the code directories; null where the root is no checkout. */
   tracked: ReadonlySet<string> | null;
+  /** The root is a checkout whose git couldn't list it (owned by another user, no git, the timeout):
+   *  no frame of the host's own code is named, since none can be told from a file a session wrote. */
+  unlisted: boolean;
   packageRoots: ReadonlyMap<string, string>;
   realpath: (file: string) => string | null;
 }
@@ -496,9 +502,21 @@ function realpathOrNull(file: string): string | null {
 export function frameScope(root: string): FrameScope {
   const hostRoot = realpathOrNull(root) ?? root;
   let tracked: Set<string> | null = null;
+  let unlisted = false;
   if (existsSync(join(root, '.git'))) {
-    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000 });
-    tracked = new Set(listed.status === 0 ? listed.stdout.split('\0').filter((name) => name !== '') : []);
+    // Git's own environment is left out: an inherited GIT_DIR (a hook run in
+    // a linked worktree exports one) would have ls-files list that repository.
+    const env = { ...process.env };
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[key];
+    const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', ...CODE_DIRECTORIES], { encoding: 'utf8', timeout: 1000, env });
+    // A git that can't answer (the checkout owned by another user, no git on
+    // the machine, the timeout) is its own state, not "nothing is tracked"
+    // (the empty set, which dropped every host frame and said nothing) and
+    // not "no checkout" (null, which would admit a file a session wrote under
+    // src/). The frames of the host's own code are left out, and the report
+    // says so; the packages' frames are named as before.
+    if (listed.status === 0) tracked = new Set(listed.stdout.split('\0').filter((name) => name !== ''));
+    else unlisted = true;
   }
   const packageRoots = new Map<string, string>();
   for (const pkg of OUR_PACKAGES) {
@@ -506,7 +524,7 @@ export function frameScope(root: string): FrameScope {
     const real = found ? realpathOrNull(found) : null;
     if (real) packageRoots.set(pkg, real);
   }
-  return { hostRoot, tracked, packageRoots, realpath: realpathOrNull };
+  return { hostRoot, tracked, unlisted, packageRoots, realpath: realpathOrNull };
 }
 
 export function ourFrame(path: string, line: string, scope: FrameScope): string | null {
@@ -531,7 +549,7 @@ export function ourFrame(path: string, line: string, scope: FrameScope): string 
   }
   if (!located) {
     const rest = within(scope.hostRoot);
-    if (rest && (!scope.tracked || scope.tracked.has(rest.join('/')))) located = `connectome-host/${rest.join('/')}`;
+    if (rest && !scope.unlisted && (!scope.tracked || scope.tracked.has(rest.join('/')))) located = `connectome-host/${rest.join('/')}`;
   }
   if (!located || !/^[@A-Za-z0-9_./-]{1,200}$/.test(located)) return null;
   return `${located}:${line}`;
@@ -693,6 +711,7 @@ export function formatBugReport(text: string, facts: BugReportFacts, detail: Det
   } else {
     lines.push(`Host errors this run (${he.log})`);
     if (he.truncated) lines.push(`  (only ${he.log}'s last 4 MiB were read)`);
+    if (he.framesUnlisted) lines.push("  (frames in connectome-host's own code left out: git couldn't list the checkout)");
     const tagList = detail === 'full' ? he.tags : he.tags.slice(0, 5);
     const tagText = tagList.map(([name, n]) => `${name} ${n}`);
     const otherTags = he.otherTags + he.tags.slice(tagList.length).reduce((sum, [, n]) => sum + n, 0);
@@ -907,11 +926,13 @@ export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
       // file holds the part after the reopen alone, and the report says so (R5-4).
       truncated = true;
     }
-    const parsed = parseErrorLog(session, frameScope(root));
+    const scope = frameScope(root);
+    const parsed = parseErrorLog(session, scope);
     hostErrors = {
       log,
       readable: read ? read.readable : true,
       truncated,
+      framesUnlisted: scope.unlisted,
       tags: [...parsed.tags.entries()].sort((a, b) => b[1] - a[1]),
       otherTags: parsed.otherTags,
       errors: parsed.errors,
