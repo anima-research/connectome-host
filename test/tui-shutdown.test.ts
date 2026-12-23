@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -22,8 +22,9 @@ interface Receipt {
 
 const KILL_AFTER_MS = 45_000;
 
-async function spawnChild(mode: string, control: string): Promise<{ stdout: string; code: number | null; signal: string | null; stderr: string; log: string }> {
+async function spawnChild(mode: string, control: string, prepare?: (dir: string) => void): Promise<{ stdout: string; code: number | null; signal: string | null; stderr: string; log: string }> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tui-shutdown-')));
+  prepare?.(dir);
   const child = spawn(process.execPath, [join(import.meta.dir, 'mock-tui-shutdown-child.ts'), mode, control], {
     cwd: dir, env: { ...process.env, DATA_DIR: dir }, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -38,7 +39,8 @@ async function spawnChild(mode: string, control: string): Promise<{ stdout: stri
   try {
     const { code, signal } = await closed;
     const logPath = join(dir, 'tui-error.log');
-    return { stdout, code, signal, stderr, log: existsSync(logPath) ? readFileSync(logPath, 'utf8') : '' };
+    // A regular file only: a test that put a device at the path (/dev/full) has no log to read.
+    return { stdout, code, signal, stderr, log: existsSync(logPath) && statSync(logPath).isFile() ? readFileSync(logPath, 'utf8') : '' };
   } finally {
     clearTimeout(timer);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -47,8 +49,8 @@ async function spawnChild(mode: string, control: string): Promise<{ stdout: stri
   }
 }
 
-async function runChild(mode: string, control: string): Promise<{ receipt: Receipt; code: number | null; signal: string | null; stdout: string; stderr: string; log: string }> {
-  const { stdout, code, signal, stderr, log } = await spawnChild(mode, control);
+async function runChild(mode: string, control: string, prepare?: (dir: string) => void): Promise<{ receipt: Receipt; code: number | null; signal: string | null; stdout: string; stderr: string; log: string }> {
+  const { stdout, code, signal, stderr, log } = await spawnChild(mode, control, prepare);
   const match = stdout.match(/TUI_RESULT (\{[^\n]+\})/);
   if (!match) throw new Error(`No TUI result (code ${code}, signal ${signal}): ${stderr.replace(/[^\x20-\x7e\r\n\t]/g, '')}`);
   return { receipt: JSON.parse(match[1]) as Receipt, code, signal, stdout, stderr, log };
@@ -170,4 +172,13 @@ test("a stop during a session switch doesn't wait for it, and the switch stops w
   });
   expect(stoppingLines(log)).toEqual([]);
   expect({ code, signal }).toEqual({ code: 0, signal: null });
+}, 60_000);
+
+test.skipIf(process.platform !== 'linux')("a write to tui-error.log that fails (a full disk) doesn't end the TUI: the stop settles as a clean one, and the exit says once that the log stopped taking lines (#689)", async () => {
+  // Every write to /dev/full fails with ENOSPC, as on a full disk; the open itself succeeds.
+  const { receipt, code, signal, stderr } = await runChild('healthy', 'quit', (dir) => symlinkSync('/dev/full', join(dir, 'tui-error.log')));
+  expect(receipt).toEqual({ ...STOPPED_ONCE, status: 'fulfilled', originalError: false });
+  expect(signal).toBeNull();
+  expect(code).toBe(0);
+  expect(stderr.match(/\[host\] tui-error\.log stopped taking lines this run \(/g)).toHaveLength(1);
 }, 60_000);

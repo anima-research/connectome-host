@@ -33,6 +33,7 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, renameSync, statSync, fstatSync, openSync, type WriteStream } from 'node:fs';
 import { takeBootConsole } from './headless-boot-console.js';
+import { hearStdioErrors } from './stdio-errors.js';
 import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
@@ -91,6 +92,10 @@ const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
 const ADMITTED_WHILE_IDLE_STOPPING = new Set<unknown>(['subscribe', 'describe']);
 
 let activeLog: WriteStream | null = null;
+// A write to the process's own stdout or stderr can fail too (a supervisor's
+// pipe closed, stderr sent to a file on a full disk): with nothing listening,
+// the error would end the host over a line nobody could take. Heard once per
+// process; there is nowhere left to say so.
 
 /** headless.log is rolled over to headless.log.1 past this, at a start and
  *  live: nothing else rotates it, and /bug reads the last 4 MiB of it and,
@@ -172,6 +177,10 @@ export async function runHeadless(
     try {
       const fd = openSync(logPath, 'a');
       const stream = createWriteStream(logPath, { fd });
+      // A write that fails (ENOSPC on a full disk, EIO) errors the stream;
+      // unheard, that ends the process. Heard, the log is dropped and tried
+      // again a MiB on, with the lines on stderr meanwhile (#689).
+      stream.on('error', (err: Error) => onWriteError(stream, err));
       // Given an fd, Bun leaves the stream's path unset; set it, so what reads
       // a stream's path (the shutdown fixtures among them) sees the log's.
       if (stream.path === undefined) Object.defineProperty(stream, 'path', { value: logPath, configurable: true });
@@ -186,6 +195,7 @@ export async function runHeadless(
   // stream error, drop the lines still pending and, with nothing listening,
   // end the process.
   const toStderr = process.stderr.write.bind(process.stderr) as (...args: unknown[]) => boolean;
+  hearStdioErrors();
   // Set while writeLog takes a line the console already printed (the wrapper
   // below, and the boot replay): with no file open, such a line is counted
   // toward the reopen and not mirrored to stderr a second time (R5-2).
@@ -201,20 +211,39 @@ export async function runHeadless(
   // supervisor loop on a file nobody is reading — and tries again a MiB on.
   let logStream: WriteStream | null = null;
   let logFd = -1;
+  // The open file's identity, taken at the open: once a write has failed the
+  // stream has closed its fd, and an fstat then has nothing to ask.
+  let logFile: { dev: number; ino: number } | null = null;
   let logBytes = 0;
   // Lines the log takes, counted toward the cap: the marker and notices too.
-  const put = (text: string): void => {
+  const put = (text: string, landed?: (err?: Error | null) => void): void => {
     logBytes += Buffer.byteLength(text);
-    if (logStream) logStream.write(text); else toStderr(text);
+    if (logStream) logStream.write(text, landed); else { toStderr(text); if (outage) outage.toStderr += Buffer.byteLength(text); landed?.(null); }
   };
-  const openSession = (): void => { put(`\n${sessionMarker(new Date())}\n`); };
+  // The stream through which this run's marker reached the file, if any: a
+  // reopen of that same file after a failed write needs no second marker.
+  let markerIn: WriteStream | null = null;
+  const openSession = (): void => {
+    const stream = logStream;
+    put(`\n${sessionMarker(new Date())}\n`, (err) => { if (!err && stream) markerIn = stream; });
+  };
   // A reopen the log owes (R4-3): the path was moved aside at the cap, or
   // is no longer the open file (deleted, or moved by something else), or
   // the start's open failed. Its own state, apart from the rename's
   // backoff: while set, each RETRY_STEP tries openLog() alone — no rename —
   // and the notice written on success is the cause's.
-  type Reopen = { cause: 'moved' | 'gone' | 'unopened'; crossedAt: number; said: boolean };
+  type Reopen = { cause: 'moved' | 'gone' | 'unopened' | 'failed'; crossedAt: number; said: boolean };
   let reopen: Reopen | null = null;
+  // A write failure under way: where it began, which file it was in and
+  // whether this run's marker had reached that file. Said on stderr once,
+  // when it begins, and over only once a line written after a reopen has
+  // landed: an open succeeds on a full disk, so a reopen alone proves
+  // nothing, and each failed cycle would otherwise say it again.
+  type Outage = { crossedAt: number; file: { dev: number; ino: number } | null; markerIn: boolean; toStderr: number };
+  let outage: Outage | null = null;
+  const fileIdentity = (fd: number): { dev: number; ino: number } | null => {
+    try { const at = fstatSync(fd); return { dev: at.dev, ino: at.ino }; } catch { return null; }
+  };
   let retryAt = 0;
   // After a rename that failed for a reason other than the file being gone,
   // said once, and tried again only another MiB on: not at every line.
@@ -258,6 +287,27 @@ export async function runHeadless(
     retiring.add(done); void done.then(() => retiring.delete(done));
     old.end();
   };
+  /** The open stream's write failed: the stream is dead (its pending lines
+   *  with it), so the log is dropped — the lines go to stderr from here, as
+   *  for a start whose open failed — said once where something can still
+   *  hear it, and the file is tried again a MiB on. A stream a rollover
+   *  retired is `retire`'s to hear. */
+  const onWriteError = (stream: WriteStream, err: Error): void => {
+    if (stream !== logStream) return;
+    const file = logFile;
+    logStream = null;
+    logFd = -1;
+    logFile = null;
+    activeLog = null;
+    stream.destroy();
+    if (!outage) {
+      outage = { crossedAt: logBytes, file, markerIn: markerIn === stream, toStderr: 0 };
+      toStderr(`[host] a write to headless.log failed (${err.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`);
+    }
+    // A reopen already owed (moved, gone) keeps its cause; the gap rides on it.
+    reopen ??= { cause: 'failed', crossedAt: outage.crossedAt, said: true };
+    retryAt = logBytes + RETRY_STEP;
+  };
   /** Try the open a reopen owes; on failure say so once and try again a MiB on. */
   const tryReopen = (firstBytes: number): void => {
     const owed = reopen!;
@@ -266,6 +316,7 @@ export async function runHeadless(
       retryAt = logBytes + RETRY_STEP;
       if (!owed.said) {
         owed.said = true;
+        // A 'failed' reopen is made said: its stderr line went out at the failure.
         const after = owed.cause === 'moved' ? 'it was moved to headless.log.1' : owed.cause === 'gone' ? 'it was deleted or moved' : 'this start';
         put(`[${new Date().toISOString()}] headless.log couldn't be opened after ${after} (${next.message}); ${logStream ? 'still writing to the old file' : 'writing to stderr'}, trying again every ${RETRY_STEP} bytes\n`);
       }
@@ -273,10 +324,14 @@ export async function runHeadless(
     }
     // What this run wrote while the reopen was owed: on stderr for a start
     // that never opened the file, which the notice says (R5-3).
+    const gap = outage;
     const before = logBytes - firstBytes;
+    // The line that brought this retry is counted already, and goes to the file.
+    if (gap) gap.toStderr -= firstBytes;
     if (logStream) retire(logStream);
     logStream = next.stream;
     logFd = next.fd;
+    logFile = fileIdentity(logFd);
     activeLog = logStream;
     // The count starts at what the file holds — 0 for a fresh one, the whole
     // file for one that was unopenable and is back — plus this line.
@@ -284,11 +339,27 @@ export async function runHeadless(
     retryRolloverAt = HEADLESS_LOG_MAX_BYTES;
     checkPathAt = logBytes + RETRY_STEP;
     reopen = null;
-    openSession();
-    const notice = owed.cause === 'moved' ? rolloverNotice(owed.crossedAt)
-      : owed.cause === 'gone' ? 'headless.log was gone (deleted, or moved by something other than the host) and was opened anew'
-      : `headless.log is open from here; the ${before} bytes of lines before this went to stderr`;
-    put(`[${new Date().toISOString()}] ${notice}\n`);
+    // The file a write failed in, back with this run's marker in it, goes on
+    // as the same session: a second marker would read to /bug as the run's
+    // start, and the lines before the failure would be left out. Any other
+    // file opens a session of its own.
+    const opened = fileIdentity(logFd);
+    const sameFile = owed.cause === 'failed' && gap !== null && gap.markerIn && gap.file !== null && opened !== null
+      && gap.file.dev === opened.dev && gap.file.ino === opened.ino;
+    if (!sameFile) openSession();
+    const stamp = `[${new Date().toISOString()}]`;
+    if (owed.cause === 'moved') put(`${stamp} ${rolloverNotice(owed.crossedAt)}\n`);
+    else if (owed.cause === 'gone') put(`${stamp} headless.log was gone (deleted, or moved by something other than the host) and was opened anew\n`);
+    else if (owed.cause === 'unopened') put(`${stamp} headless.log is open from here; the ${before} bytes of lines before this went to stderr\n`);
+    // A write failure's gap, whatever reopen it rode on: /bug reads this line
+    // as the run being cut (REOPEN_NOTICE) when it opens a session. The
+    // outage is over once this line has landed, and not before.
+    if (gap) {
+      const stream = logStream;
+      // On its own line: the failed write may have left a torn one in the file.
+      put(`${sameFile ? '\n' : ''}${stamp} headless.log is open again; the ${gap.toStderr} bytes of lines since a write to it failed went to stderr\n`,
+        (err) => { if (!err && stream === logStream) outage = null; });
+    }
   };
   const first = openLog();
   if (first instanceof Error) {
@@ -298,6 +369,7 @@ export async function runHeadless(
   } else {
     logStream = first.stream;
     logFd = first.fd;
+    logFile = fileIdentity(logFd);
     activeLog = logStream;
     logBytes = (() => { try { return fstatSync(logFd).size; } catch { return 0; } })();
     if (atStart instanceof Error) retryRolloverAt = logBytes + RETRY_STEP;
@@ -313,6 +385,7 @@ export async function runHeadless(
     if (logStream?.writableEnded) return toStderr(chunk, encodingOrCb, cb);
     const length = typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
     logBytes += length;
+    if (outage && !logStream) outage.toStderr += length;
     if (reopen) {
       if (logBytes >= retryAt) tryReopen(length);
     } else if (logBytes >= retryRolloverAt) {
