@@ -93,7 +93,7 @@ for (const step of ['delete', 'root', 'post-check']) {
   }, 60000);
 }
 
-offlineTest('a damaged preimage keeps the guard and refuses rollback before further changes', async () => {
+offlineTest('a damaged preimage keeps the guard until moved aside for explicit abandonment', async () => {
   const { data, work, destination, cwd } = fixture();
   const layout = plan(null, data, destination);
   capture(layout, destination);
@@ -104,15 +104,32 @@ offlineTest('a damaged preimage keeps the guard and refuses rollback before furt
     if (step === 'post-check') throw new Error('injected');
   }))).toThrow('injected');
   const pending = join(data, '.host-backup/pending.json');
-  const { preimage } = JSON.parse(readFileSync(pending, 'utf8'));
+  const bytes = readFileSync(pending);
+  const { preimage, id } = JSON.parse(bytes.toString());
   writeFileSync(join(preimage, 'items/1/after'), 'broken');
   const partial = inventory(layout);
-  expect(restore(cwd, data, '--rollback').status).toBe(1);
+  const failure = restore(cwd, data, '--rollback');
+  expect(failure.json).toMatchObject({ result: 'failed', reason: 'verification' });
+  const blocked = restore(cwd, data, '--abandon', id);
+  expect(blocked.json).toMatchObject({ result: 'refused', reason: 'abandon' });
+  for (const { stderr } of [failure, blocked]) {
+    expect(stderr).not.toContain('--rollback');
+    expect(stderr).toContain('move');
+    expect(stderr).toContain('--abandon');
+  }
   expect(inventory(layout)).toEqual(partial);
   expect(existsSync(pending)).toBe(true);
   for (const args of [['--apply'], ['--rollback', '--from', destination], ['--rollback', '--apply']]) {
     expect(restore(cwd, data, ...args).status).toBe(2);
   }
+  const aside = preimage + '-damaged';
+  renameSync(preimage, aside);
+  const result = restore(cwd, data, '--abandon', id);
+  expect(result).toMatchObject({ status: 0, json: { result: 'abandoned', id, inconsistent: [work] } });
+  expect(readFileSync(result.json.audit)).toEqual(bytes);
+  expect(readFileSync(join(aside, 'items/1/after'), 'utf8')).toBe('broken');
+  expect(existsSync(pending)).toBe(false);
+  expect(inventory(layout)).toEqual(partial);
 }, 30000);
 
 offlineTest('after preimage publication rollback needs target space but no writable vault or second preimage', async () => {

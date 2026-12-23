@@ -294,13 +294,26 @@ filesystem. Normal rollback still refuses that change. Stay stopped.
    Safe directory modes are preserved as in normal rollback. It doesn't
    rebind the local layout. If interrupted, check again before repeating.
 
-### Last resort: lost preimage
+### Last resort: lost or damaged preimage
 
-If the preimage is truly gone, disable **all** automatic starts, preserve
-the partial trees and control records separately, and plan manual recovery.
-Check the vault mount first: a missing mount can look like lost data.
-Read the exact `id` in `.host-backup/pending.json` and inspect the affected
-slots. Only if you accept losing automatic rollback, run
+Disable **all** automatic starts. Keep other writers out. Preserve the
+partial trees and control records separately and plan manual recovery.
+Read the exact `id` and `preimage` path in `.host-backup/pending.json` and
+inspect the affected slots. Check the vault mount, permissions and storage:
+a missing mount can look like lost data. A verification failure alone
+doesn't prove damage to the preimage; check the intent and targets too.
+Restore access or recover an intact copy at the recorded path if possible.
+
+If damage is confirmed and irreparable, **move the entire damaged preimage
+aside, don't delete it**. Rename it to a new, unused sibling on the same
+private vault filesystem without overwriting anything (for example
+`mv -nT -- /vault/preimage-ID /vault/damaged-ID` with the actual paths).
+Check the original path is absent, the renamed directory is intact as
+found and the rename is synced to storage. Preserve it for investigation.
+Don't move a usable preimage just because a root identity changed.
+
+Only if the preimage is truly gone or set aside as above and you accept
+losing automatic rollback, run
 `connectome restore --abandon INTENT-ID` (standalone: add `--data-dir D`).
 It requires the recorded preimage path to be absent and the ID to match.
 

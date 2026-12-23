@@ -1,12 +1,14 @@
 import { SafetyError } from '../backup/files.js';
-import { GuardRefusal } from '../backup/guard.js';
+import { GuardRefusal, PENDING_REMEDY } from '../backup/guard.js';
 import { LockHeld } from '../update/launcher.js';
+
+const lostPreimage = 'Check the vault mount and preserve evidence. Only for confirmed damage, move the preimage aside without deleting it. For loss or damage, see docs/OFFLINE.md before last-resort restore --abandon INTENT-ID (no repair).';
 
 const remedies: Record<string, string> = {
   'nothing-pending': 'Nothing pending. Check the data path and reconcile the last result and inventories before starting.',
-  abandon: 'Keep stopped. Check the pending intent ID and audit records. If the preimage exists, use restore --rollback.',
+  abandon: 'Keep stopped. Check the exact pending intent ID, control directory and any existing audit record before proceeding.',
   busy: 'Wait for the host, store owner or other maintenance job to finish.',
-  pending: 'Keep stopped and check storage and use restore --rollback. Do not remove the pending record.',
+  pending: PENDING_REMEDY,
   control: 'Inspect the backup control directory and its ownership.',
   unsupported: 'Use Linux with glibc 2.28 or newer and working directory locks.',
   installation: 'Use the matching installed command, release and data directory.',
@@ -65,5 +67,15 @@ export function maintenanceError(error: unknown, phase: string) {
     if (code === 'ENOSPC' || code === 'EDQUOT') reason = 'space';
     if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') reason = 'permissions';
   }
-  return { reason, remedy: remedies[reason] ?? 'Keep stopped and check storage and ownership before proceeding.' };
+  const remedy = remedies[reason] ?? 'Keep stopped and check storage and ownership before proceeding.';
+  if (error instanceof SafetyError && error.message === 'preimage present') {
+    return { reason, remedy: 'Keep stopped. Abandon requires an absent preimage path. ' + lostPreimage };
+  }
+  if (phase === 'rollback' && (reason === 'verification' || reason === 'rollback')) {
+    return { reason, remedy: 'Keep stopped. Check the intent, preimage and target inventories and storage. ' + lostPreimage };
+  }
+  if (phase === 'rollback' && reason !== 'nothing-pending') {
+    return { reason, remedy: 'Keep stopped. ' + remedy + ' For damaged evidence see docs/OFFLINE.md.' };
+  }
+  return { reason, remedy };
 }

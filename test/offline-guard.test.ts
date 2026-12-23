@@ -26,7 +26,9 @@ test('even malformed restore intent prevents a direct start, audit and launcher 
   const { root, data } = fixture();
   mkdirSync(join(data, '.host-backup'), { mode: 0o700 });
   writeFileSync(join(data, '.host-backup/pending.json'), '');
-  expect(host(data, '--recipe', 'absent')).toContain('restore --rollback');
+  const refusal = host(data, '--recipe', 'absent');
+  expect(refusal).toContain('restore --rollback');
+  expect(refusal).toContain('docs/OFFLINE.md');
   expect(host(data, '--audit-stores', data)).toContain('restore pending');
   await expect(decide(root, { ...machineOps(), dataDir: () => data })).rejects.toThrow('restore pending');
   expect(readdirSync(data)).toEqual(['.host-backup']);
