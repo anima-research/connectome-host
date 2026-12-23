@@ -6,7 +6,7 @@ import type { SubagentModuleConfig } from './modules/subagent-module.js';
 import { DEFAULT_RECIPE_CLOCK, resolveProvider } from './recipe.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from './recipe-fit.js';
 import { leavesOutChangedThinking, modelThinking, sendsDropControl } from './logging-adapter.js';
-import { getDefaultModelLimits } from './model-limits.js';
+import { codexWindowTokens, getDefaultModelLimits } from './model-limits.js';
 
 type AgentConfig = Parameters<typeof AgentFramework.create>[0]['agents'][number];
 
@@ -133,19 +133,38 @@ export type FrameworkAgentConfig = AgentConfig & {
   thinkingBinding?: { binds?: boolean; dropBlock?: boolean };
 };
 
-/** The drop control and the window go only on the Anthropic route, the one
- *  they were tried on (anima-research/context-manager#155). Where the start-up
+/** For a Claude model, the drop control goes only on the Anthropic route, the
+ *  one it was tried on (anima-research/context-manager#155). Where the start-up
  *  probe found the account still shows the model a block whose earlier
  *  conversation changed, neither the binding nor the control goes: the
- *  thinking is the model's to read, and the control would have it dropped. */
+ *  thinking is the model's to read, and the control would have it dropped.
+ *
+ *  The window goes wherever the host knows it: on `anthropic`, for every model
+ *  whose limits it has (model-limits.ts: what the Models API said, else the
+ *  table), whether or not the model binds its thinking; on `openai-codex`, for
+ *  the models measured there (#628). A turn's tool rounds are appended to its
+ *  request without a compile, and the framework's other limit on that growth,
+ *  `maxStreamTokens`, counts only input the provider didn't serve from cache,
+ *  so a well-cached turn can reach the window far inside it and is refused
+ *  there, which ends the turn. With the window set, the framework starts a
+ *  fresh stream from a new compile before that request is sent. On
+ *  `anthropic` these are the windows the start-up fit check refuses a recipe
+ *  by; on `openai-codex` nothing checks a budget against them.
+ *
+ *  A model that binds and has a window has no break at `maxStreamTokens`: the
+ *  framework leaves that check out for the two together, since a compile
+ *  mid-turn takes the turn's own reasoning out of its request. That is every
+ *  binding model the host has limits for on `anthropic`, the Mythos models
+ *  and a model known only from the Models API included. A model that doesn't
+ *  bind keeps the break at `maxStreamTokens` beside the window. */
 export function thinkingBindingSettings(model: string, provider: string | undefined): {
   thinkingBinding?: { binds: true; dropBlock: boolean };
   physicalWindowTokens?: number;
 } {
-  const facts = modelThinking(model);
-  if (!facts.binds) return {};
   const direct = provider === 'anthropic';
-  const window = direct && facts.windowShownByRefusal ? getDefaultModelLimits(model)?.maxContextTokens : undefined;
+  const window = direct ? getDefaultModelLimits(model)?.maxContextTokens
+    : provider === 'openai-codex' ? codexWindowTokens(model)
+    : undefined;
   return {
     ...(leavesOutChangedThinking(model) ? { thinkingBinding: { binds: true as const, dropBlock: direct && sendsDropControl(model) } } : {}),
     ...(window !== undefined ? { physicalWindowTokens: window } : {}),

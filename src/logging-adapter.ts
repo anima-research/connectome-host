@@ -141,11 +141,9 @@ export interface ModelThinking {
   /** It thinks, minting signed thinking, when a request carries no thinking
    *  config. */
   thinksWithoutConfig: boolean;
-  /** The provider's own refusal of a longer prompt showed its context window. */
-  windowShownByRefusal?: true;
 }
 
-const BINDS_WITH_CONTROL: ModelThinking = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowShownByRefusal: true };
+const BINDS_WITH_CONTROL: ModelThinking = { binds: true, dropBlock: true, thinksWithoutConfig: true };
 const BINDS_WITHOUT_CONTROL: ModelThinking = { binds: true, dropBlock: false, thinksWithoutConfig: true };
 const THINKS_UNBOUND: ModelThinking = { binds: false, dropBlock: false, thinksWithoutConfig: true };
 const NEITHER: ModelThinking = { binds: false, dropBlock: false, thinksWithoutConfig: false };
