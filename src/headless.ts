@@ -40,6 +40,7 @@ import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
+import { extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
 import { type IncomingCommand, matchesSubscription } from './modules/fleet-types.js';
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
@@ -502,6 +503,7 @@ export async function runHeadless(
   let idleStopQuietSince = 0;
   let idleStopSampledAt = 0;
   let idleStopClaimed = false;
+  const extensionWork = app.extensionWork ?? newExtensionWork();
   let storeHeldLostWhileStopping = false;
   let commandsInFlight = 0;
   const unreadInbound = new WeakMap<Socket, () => string>();
@@ -1107,7 +1109,11 @@ export async function runHeadless(
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
+    const unreported = extensionsWithoutReport(Object.keys(app.recipe.extensions ?? {}), extensionWork);
+    if (unreported.length > 0) {
+      log(`stop-if-idle: the host can't tell whether ${unreported.map((name) => `extension "${name}"`).join(', ')} is busy: no api.reportWork`);
+      return 'extensions';
+    }
     if (app.recipe.conversations !== undefined) return 'conversations';
     const notices = app.framework.getModule('notices');
     if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
@@ -1138,6 +1144,11 @@ export async function runHeadless(
     if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
     const webUi = app.framework.getModule('webui') as WebUiModule | null;
     if (webUi !== null && webUi.clientWorkUnderWay() > 0) return busy('web-ui');
+    const extension = extensionAtWork(extensionWork);
+    if (extension !== null) {
+      log(`stop-if-idle: extension "${extension}" reports work under way`);
+      return busy('extension');
+    }
     const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
     if (inFramework !== null) return busy(inFramework);
     const now = performance.now();
@@ -1152,7 +1163,7 @@ export async function runHeadless(
     try {
       const agents = app.framework.getAllAgents();
       return agents.some((agent) => agent.name === primaryAgentName) && agents.every((agent) => agent.state.status === 'idle') &&
-        nothingInFlight();
+        nothingInFlight() && extensionAtWork(extensionWork) === null;
     } catch {
       return false;
     }
@@ -1213,6 +1224,7 @@ export async function runHeadless(
     app.stopping = true;
     app.idleStopping = true;
     idleStopClaimed = true;
+    extensionWork.stopClaimed = true;
     const framework = app.framework;
     const session = sessionNow();
     let stopping: Promise<void>;

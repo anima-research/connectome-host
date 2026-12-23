@@ -139,7 +139,7 @@ import { changesSettings } from './own-settings-table.js';
 import { quarantineAlarm, type QuarantineStatus } from './web/quarantine-alert.js';
 import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
-import { freshStrategies, loadExtensions, type ExtensionRegistry } from './extensions.js';
+import { freshStrategies, loadExtensions, newExtensionWork, type ExtensionRegistry, type ExtensionWork } from './extensions.js';
 import { tokenCommandProvider } from './token-command.js';
 import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
@@ -196,6 +196,7 @@ interface AppContext {
   bootTraces?: BootTraceHold;
   stopping?: boolean;
   idleStopping?: boolean;
+  extensionWork?: ExtensionWork;
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;
   onFrameworkReplaced?: () => void;
@@ -291,15 +292,13 @@ async function createFramework(
   callLedger: CallLedger | null,
   quotaMeter: QuotaMeter | null,
   credentials: CredentialMonitor | null,
-  subscriptionUnmetered = false,
-  extensions?: ExtensionRegistry,
+  subscriptionUnmetered: boolean,
+  extensionRegistry: ExtensionRegistry,
   onCleanupStopFailed?: () => void,
 ): Promise<AgentFramework> {
   const model = resolveModel(recipe);
   const modules = recipe.modules ?? {};
   const timeZone = resolveTimeZone(recipe.agent.timezone);
-
-  const extensionRegistry = extensions ?? await loadExtensions(recipe);
 
   const aboutModule = new AboutModule(startedWith ??= readHostVersions());
   const moduleInstances: Module[] = [new TuiModule(), new TimeModule(timeZone), settingsModule, aboutModule];
@@ -1351,7 +1350,8 @@ async function main() {
   }
 
   if (noTui && !batch && recipe.modules?.setup === true) earlyTerminal = openReadlineTerminal(config.dataDir, shownPrompt);
-  const extensions = await loadExtensions(recipe);
+  const extensionWork = newExtensionWork();
+  const extensions = await loadExtensions(recipe, extensionWork);
   // Before any agent config is built: what this account does with thinking
   // whose earlier conversation changed decides whether agents leave it out.
   await probeAccountBinding(membrane, {
@@ -1378,6 +1378,7 @@ async function main() {
     quotaMeter,
     credentials,
     subscriptionUnmetered: !!codexGate,
+    extensionWork,
 
     async switchSession(id: string) {
       const newStorePath = sessionManager.getStorePath(id);
@@ -1386,10 +1387,11 @@ async function main() {
           handleExport(this);
           await stopForSessionSwitch(this.framework, id);
         },
-        make: (onCleanupStopFailed) => {
+        make: async (onCleanupStopFailed) => {
           sessionManager.setActiveSession(id);
+          const reloaded = await loadExtensions(recipe, extensionWork);
           return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
-            credentials, !!codexGate, undefined, onCleanupStopFailed);
+            credentials, !!codexGate, reloaded, onCleanupStopFailed);
         },
         install: async (next) => {
           this.framework = next;

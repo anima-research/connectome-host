@@ -29,7 +29,7 @@ export type IdleStopBusy =
   | 'not-yet-quiet' | 'turn' | 'text' | 'queue' | 'gated' | 'parked' | 'script' | 'subagent' | 'switch' | 'operator'
   | 'credential' | 'command' | 'quarantine-release' | 'restart-armed' | 'update' | 'quiesced' | 'deferred-writes'
   | 'pending-requests' | 'stream' | 'provider' | 'retry' | 'budget-hold' | 'gate' | 'context-maintenance' | 'processing'
-  | 'notices' | 'tts-relay' | 'web-ui' | 'processing-unseen';
+  | 'notices' | 'tts-relay' | 'web-ui' | 'extension' | 'processing-unseen';
 
 export type IdleStopRefusal =
   | 'malformed' | 'version' | 'op' | 'stopping' | 'exit-when-idle' | 'fleet' | 'extensions'

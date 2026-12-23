@@ -767,6 +767,68 @@ test.concurrent('a request never takes the interactive client\'s place on ipc.so
   }
 }, 20_000);
 
+test.concurrent('an extension that reports work is busy, extension, whichever of its functions says so, and its end restarts the 500 ms of quiet', async () => {
+  const host = start({ FIXTURE_CONFIG: 'extension-work' });
+  try {
+    await host.listening();
+    for (const kind of ['first-count', 'second-count']) {
+      host.hold(kind);
+      await Bun.sleep(700);
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'extension' });
+      host.release(kind);
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'not-yet-quiet' });
+    }
+    await host.until(() => host.log().includes('stop-if-idle: extension "worker" reports work under way'), 'the log to name the extension');
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    expect(readFileSync(join(host.dir, 'stop-entered'), 'utf8')).toBe('true');
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('an extension whose function throws or returns no count is refused unreadable, also beside one at work, and the host keeps serving', async () => {
+  const host = start({ FIXTURE_CONFIG: 'extension-work' });
+  try {
+    await host.listening();
+    await Bun.sleep(700);
+    for (const [kind, said] of [
+      ['threw', 'threw: the save failed'], ['nan', 'returned NaN'], ['infinite', 'returned Infinity'], ['negative', 'returned -1'],
+      ['fraction', 'returned 0.5'], ['text', 'returned a value of type string'], ['false', 'returned a value of type boolean'],
+      ['nothing', 'returned a value of type undefined'], ['null', 'returned a value of type object'],
+      ['bigint', 'returned a value of type bigint'], ['promise', 'returned a value of type object'],
+      ['rejected-promise', 'returned a value of type object'],
+    ] as const) {
+      host.hold(`count-${kind}`);
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'unreadable' });
+      await host.until(() => host.log().includes(`extension "other": its reportWork function ${said}`), `the log to say why, ${kind}`);
+      host.hold('first-count');
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'unreadable' });
+      host.release('first-count');
+      host.release(`count-${kind}`);
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('one extension without a report refuses the host, whatever the others say, and the log names it alone', async () => {
+  const host = start({ FIXTURE_CONFIG: 'extension-work' }, (dir) => writeFileSync(join(dir, 'silent-extension'), ''));
+  try {
+    await host.listening();
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'extensions' });
+    await host.until(() => host.log().includes('stop-if-idle: the host can\'t tell whether extension "silent" is busy: no api.reportWork'), 'the log to name the extension');
+    expect(host.stopCalls()).toBe(0);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
 for (const [env, reason] of [
   [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],
   [{ FIXTURE_CONFIG: 'fleet' }, 'fleet'],

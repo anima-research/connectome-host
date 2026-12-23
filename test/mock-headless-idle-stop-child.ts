@@ -4,6 +4,7 @@ import { NoticesModule } from '../src/modules/notices-module.ts';
 import type { QuotaMeter } from '../src/quota-meter.ts';
 import { TtsRelayModule } from '../src/modules/tts-relay-module.ts';
 import { WebUiModule, __getSharedServerPortForTests } from '../src/modules/web-ui-module.ts';
+import { newExtensionWork } from '../src/extensions.ts';
 import { selfRestart } from '../src/self-restart.ts';
 import { trackOperatorWork } from '../src/session-switch.ts';
 import { hostUpdate } from '../src/update/update.ts';
@@ -61,6 +62,24 @@ whenWritten('complete-event', () => {
   trace({ type: 'process:completed', processEvent: channelMessage });
   mark('event-completed');
 });
+
+const BAD_COUNTS: Record<string, () => unknown> = {
+  threw: () => { throw new Error('the save failed'); },
+  nan: () => NaN, infinite: () => Infinity, negative: () => -1, fraction: () => 0.5,
+  nothing: () => undefined, null: () => null, text: () => '0', false: () => false, bigint: () => 0n,
+  promise: async () => 0, 'rejected-promise': async () => { throw new Error('an async reporter failed'); },
+};
+const extensionWork = newExtensionWork();
+if (config === 'extension-work') {
+  extensionWork.loaded.push(
+    { extensionName: 'worker', reporters: [() => (held('first-count') ? 1 : 0), () => (held('second-count') ? 2 : 0)] },
+    { extensionName: 'other', reporters: [() => {
+      const kind = Object.keys(BAD_COUNTS).find((each) => held(`count-${each}`));
+      return kind === undefined ? 0 : BAD_COUNTS[kind]!();
+    }] },
+  );
+  if (existsSync(at('silent-extension'))) extensionWork.loaded.push({ extensionName: 'silent', reporters: [] });
+}
 
 let storeClosed = false;
 const pushEvent = (event: { content?: string }): void => {
@@ -202,7 +221,7 @@ const framework = {
   getStore: () => ({ isClosed: () => storeClosed }),
   stop(): Promise<void> {
     appendFileSync(at('stop-calls'), 'stop\n');
-    mark('stop-entered');
+    mark('stop-entered', String(extensionWork.stopClaimed));
     if (stopMode === 'reentrant') {
       trace({ type: 'inference:started', agentName: 'fixture' });
       process.emit('SIGTERM');
@@ -228,9 +247,11 @@ const framework = {
 
 const app = {
   recipe: { name: 'Idle stop test', agent: { name: 'fixture' }, ...(config === 'extensions' ? { extensions: { x: {} } } : {}),
+    ...(config === 'extension-work' ? { extensions: { worker: {}, other: {} } } : {}),
     ...(config === 'conversations' ? { conversations: {} } : {}) },
   agentName: 'fixture',
   framework,
+  extensionWork,
   credentials: null,
   frameworkSessionId: 'session-1',
   sessionManager: {
