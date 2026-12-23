@@ -7,6 +7,7 @@ import { createTreeStore, type StreamSource, type UiNode } from './tree';
 import { TreeSidebar } from './TreeSidebar';
 import { StreamPanel } from './Stream';
 import { formatStreamEvent, withStreamLines, type StreamLine } from '@conhost/web/stream-lines';
+import { opsAlertKey } from '@conhost/state/ops-alerts';
 import { UsagePanel } from './Usage';
 import { LessonsPanel, type LessonRow } from './Lessons';
 import { McplPanel, type McplServerRow, type McplLiveRow, type ToolClassRow } from './Mcpl';
@@ -174,12 +175,13 @@ export function App() {
    *  as not the planner's, and a read then keeps its words. `more.model`:
    *  the model agent-framework's provider-wait trace names (a read keeps
    *  it); `more.keepAt`: only the buttons changed, so the row keeps its
-   *  place in the strip. */
+   *  place in the strip; `more.key`: the row's key when the alert's data
+   *  names more than agent and kind (ops-alerts.ts opsAlertKey). */
   const upsertOpsAlert = (
     kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false,
-    more: { model?: string; keepAt?: boolean } = {},
+    more: { model?: string; keepAt?: boolean; key?: string } = {},
   ): void => {
-    const key = `${agent}:${kind}`;
+    const key = more.key ?? opsAlertKey(kind, agent);
     setOpsAlerts((prev) => {
       const next = new Map(prev);
       const existing = next.get(key);
@@ -223,7 +225,7 @@ export function App() {
     const data = e.data as { actions?: unknown; model?: unknown } | undefined;
     const actions = readActions(data?.actions);
     upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined), false,
-      kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {});
+      { ...(kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {}), key: opsAlertKey(kind, agent, e.data) });
   };
 
   const readActions = (raw: unknown): CredentialAction[] | undefined => {
