@@ -205,17 +205,22 @@ connection carries one request line and gets one answer line, then closes:
   its home has accepted and not yet finished with: sent, or given up on after
   its 5 s, and either way written to its journal. `tts-relay` is an
   interruption the voice relay is still handling.
-- `web-ui` is a Web UI client's command, workspace or `/files/` read, or
-  `/debug/context`, `/debug/context/makeup` or `/debug/context/curve` read
-  under way, also once its tab has closed. The page's other work shows under
+- `web-ui` is a Web UI client's command or workspace read under way, or any
+  HTTP request to its server: `/files/`, `/debug/context` and its other routes,
+  `/quota`, which can wait for the provider, and the page's own files. A
+  request counts until the host has finished with it, also once its tab has
+  closed, and until its response has been sent. The page's other work shows under
   the reason it has on `ipc.sock`: a message is `processing`, then a turn; a
   rollback, a suppress, a quiesce or a resume is `operator`; a credential
   action is `credential`. As there, anything but a read also restarts the
-  500 ms of quiet. An open tab alone isn't busy, nor is what it asks for by
-  itself: its welcome, `/healthz` and `/quota`. From the claim on, the Web UI
-  refuses every message with an error and its data routes with a 503. A
+  500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
+  itself, and such a poll is busy while it lasts. From the claim on, the Web UI
+  refuses every message with an error and every page, file and data request with a
+  503. A
   message still arriving at that moment isn't seen, since the server gets it
   only once it is whole: it is refused, or its connection closes unanswered.
+  A WebSocket answer the client is slow to take isn't counted once the host has
+  handed it to the connection, so its end can be cut off.
 - `gate` is the event gate holding work. Beside what it is deciding now,
   that is a wake it holds on a timer, as the gate itself lists it
   (`eventGate.upcomingWakes()`): a `debounce` batch, a `judge-batch` in its

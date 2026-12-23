@@ -559,7 +559,7 @@ export class WebUiModule implements Module {
     state.server = Bun.serve({
       port,
       hostname: host,
-      fetch: (req, server) => this.handleHttp(req, server),
+      fetch: (req, server) => this.underWay(this.handleHttp(req, server)),
       websocket: {
         open: (ws) => this.onWsOpen(ws as ServerWebSocket<WsData>),
         message: (ws, msg) => this.onWsMessage(ws as ServerWebSocket<WsData>, msg),
@@ -608,7 +608,9 @@ export class WebUiModule implements Module {
     return webUiHttpUrl(sharedServer.host, sharedServer.port);
   }
 
-  clientWorkUnderWay(): number { return sharedServer?.clientWork.open ?? 0; }
+  clientWorkUnderWay(): number {
+    return sharedServer ? sharedServer.clientWork.open + sharedServer.server.pendingRequests : 0;
+  }
 
   clientAskedAt(): number { return sharedServer?.clientWork.askedAt ?? -Infinity; }
 
@@ -1101,7 +1103,7 @@ export class WebUiModule implements Module {
     // session it mints; an observer's 'debug' scope isn't enough.
     if (isRetrievalTraceRoute && !operatorAuthenticated) return this.unauthorized(true);
 
-    if (!isStatic && sharedServer!.app?.idleStopping) {
+    if (sharedServer!.app?.idleStopping) {
       return Response.json({ error: STOPPING }, { status: 503 });
     }
 
@@ -1128,12 +1130,12 @@ export class WebUiModule implements Module {
     }
 
     if (url.pathname === '/debug/context/makeup') {
-      return this.underWay(this.handleContextMakeup(url));
+      return this.handleContextMakeup(url);
     }
 
     // The context curve: JSON at /debug/context/curve, its page at /curve.
     if (url.pathname === '/debug/context/curve') {
-      return this.underWay(this.handleContextCurve(url));
+      return this.handleContextCurve(url);
     }
     if (url.pathname === '/debug/context/coverage') {
       return this.handleContextCoverage(url);
@@ -1151,7 +1153,7 @@ export class WebUiModule implements Module {
     }
 
     if (url.pathname === '/debug/context') {
-      return this.underWay(this.handleDebugContext(url));
+      return this.handleDebugContext(url);
     }
 
     // Each tool's effective MCPL class (RFC-008) and the source that decided
@@ -1209,7 +1211,7 @@ export class WebUiModule implements Module {
     // readFileFromDisk keeps the route inside the mount: it refuses a link the
     // mount doesn't follow, and a file whose real path lies outside it.
     if (url.pathname.startsWith('/files/')) {
-      return this.underWay(this.serveWorkspaceFile(url.pathname.slice('/files/'.length)));
+      return this.serveWorkspaceFile(url.pathname.slice('/files/'.length));
     }
 
     // Anything still unmatched under /debug/ is a JSON 404, not the app shell.

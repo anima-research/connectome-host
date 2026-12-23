@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -340,6 +340,7 @@ test.concurrent('whatever a Web UI client started is busy, web-ui, while it runs
       ['preview', web('/debug/context?injections=1')],
       ['preview', web('/debug/context/makeup')],
       ['compile', web('/debug/context/curve')],
+      ['quota', web('/quota')],
       ['peek', wire({ type: 'subscribe-peek', scope: 'reader', active: true })],
       ['session', wire({ type: 'command', command: '/session new', corrId: 'c1' })],
     ] as const) {
@@ -360,6 +361,72 @@ test.concurrent('whatever a Web UI client started is busy, web-ui, while it runs
     await host.finish();
   }
 }, 30_000);
+
+test.concurrent('a /quota read that waits for the provider is busy, web-ui, and its client gets the answer', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' }, (dir) => writeFileSync(join(dir, 'hold-quota'), ''));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const read = fetch(`${tab.origin}/quota`);
+    await host.until(() => host.has('reached-quota'), 'the read');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    host.release('quota');
+    const answer = await read;
+    expect([answer.status, await answer.json()]).toMatchObject([200, { subscription: true, provider: 'fixture', windows: [] }]);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('an HTTP read is busy after its client has gone, while the host still works on it', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' }, (dir) => writeFileSync(join(dir, 'hold-preview'), ''));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const leaving = new AbortController();
+    const read = fetch(`${tab.origin}/debug/context?injections=1`, { signal: leaving.signal }).catch(() => 'left');
+    await host.until(() => host.has('reached-preview'), 'the read');
+    leaving.abort();
+    expect(await read).toBe('left');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    host.release('preview');
+    expect((await askWhileBusy(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a response its client is still taking is busy, web-ui, and arrives whole before the stop', async () => {
+  const size = 40_000_000;
+  const host = start({ FIXTURE_CONFIG: 'webui' }, (dir) => {
+    mkdirSync(join(dir, 'static'));
+    writeFileSync(join(dir, 'static', 'large.bin'), new Uint8Array(size));
+  });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const slow = connect(Number(new URL(tab.origin).port), '127.0.0.1');
+    let received = 0;
+    const taken = new Promise<void>((resolve) => slow.on('close', () => resolve()));
+    slow.on('data', (chunk) => { received += chunk.length; });
+    slow.pause();
+    slow.write(`GET /large.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    slow.resume();
+    expect((await askWhileBusy(host)).reply).toMatchObject({ result: 'closed' });
+    await taken;
+    expect(received).toBeGreaterThan(size);
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
 
 test.concurrent('a Web UI message under way is busy, and one just handled keeps the host up for 500 ms', async () => {
   const host = start({ FIXTURE_CONFIG: 'webui' });
@@ -408,7 +475,11 @@ test.concurrent('after the claim, a Web UI message, command, change or read is r
     );
     const read = await fetch(`${tab.origin}/debug/context?injections=1`);
     expect([read.status, await read.json()]).toEqual([503, { error: refused }]);
-    for (const name of ['pushes', 'reached-session', 'reached-preview']) expect(host.has(name), name).toBe(false);
+    for (const path of ['/quota', '/healthz', '/']) {
+      const late = await fetch(`${tab.origin}${path}`);
+      expect([late.status, await late.json()], path).toEqual([503, { error: refused }]);
+    }
+    for (const name of ['pushes', 'reached-session', 'reached-preview', 'reached-quota']) expect(host.has(name), name).toBe(false);
     host.write('release-stop');
     expect((await heard).reply).toMatchObject({ result: 'closed' });
     expect(await host.closed).toEqual({ code: 0, signal: null });

@@ -1,6 +1,7 @@
 import { runHeadless } from '../src/headless.ts';
 import type { AppContext } from '../src/index.ts';
 import { NoticesModule } from '../src/modules/notices-module.ts';
+import type { QuotaMeter } from '../src/quota-meter.ts';
 import { TtsRelayModule } from '../src/modules/tts-relay-module.ts';
 import { WebUiModule, __getSharedServerPortForTests } from '../src/modules/web-ui-module.ts';
 import { selfRestart } from '../src/self-restart.ts';
@@ -81,7 +82,12 @@ const whileHeld = async (kind: string): Promise<void> => {
 const home = config === 'notices-home' ? homeNotices(dataDir) : null;
 const alert = (kind: string): void => trace({ type: 'ops:alert', kind, agentName: 'fixture', message: 'fixture', timestamp: Date.now() });
 whenWritten('raise-alert', () => { alert('hard-down'); mark('alert-raised'); });
-const webUi = config === 'webui' ? new WebUiModule({ port: 0, host: '127.0.0.1' }) : null;
+const quotaMeter = {
+  provider: 'fixture',
+  refresh: async () => { await whileHeld('quota'); return null; },
+  blockedUntil: () => undefined,
+} as unknown as QuotaMeter;
+const webUi = config === 'webui' ? new WebUiModule({ port: 0, host: '127.0.0.1', quotaMeter, staticDir: at('static') }) : null;
 const workspace = {
   name: 'workspace',
   handleToolCall: async () => { await whileHeld('read'); return { success: true, data: { mounts: [], entries: [] } }; },
