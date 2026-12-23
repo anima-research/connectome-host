@@ -1,0 +1,1 @@
+- **Operators:** `connectome stop-if-idle` no longer refuses a host whose notices have a home. The host is busy (`notices`) until every notice the home has accepted is sent, or given up on after its 5 s, and written to its journal. The home takes nothing new from the moment the stop is claimed, so none is cut off by the stop (docs/fleet-protocol.md §1.2) (#827).

@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSyn
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HOME_DIRECTORY } from './idle-stop-notice-home.ts';
 import { connectWhenAccepting } from './ipc-connect.ts';
 
 const FIXTURE = join(import.meta.dir, 'mock-headless-idle-stop-child.ts');
@@ -82,6 +83,16 @@ async function askOnceQuiet(host: Host): Promise<Heard> {
     if (heard.reply?.reason !== 'not-yet-quiet' || performance.now() > deadline) return heard;
     await Bun.sleep(100);
   }
+}
+
+async function askWhileBusy(host: Host): Promise<Heard> {
+  const deadline = performance.now() + 8_000;
+  let heard = await ask(host);
+  while (heard.reply?.result === 'busy' && performance.now() < deadline) {
+    await Bun.sleep(20);
+    heard = await ask(host);
+  }
+  return heard;
 }
 
 async function ipcClient(host: Host) {
@@ -255,6 +266,32 @@ test.concurrent('a notices post or a tts-relay interruption under way is busy', 
     expect(host.stopCalls()).toBe(0);
     expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
     expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+type HomeRecord = { kind: string; outcome: { state: string } };
+const homeRecords = (host: Host): HomeRecord[] => JSON.parse(readFileSync(join(host.dir, HOME_DIRECTORY, 'journal.json'), 'utf8')).records;
+
+test.concurrent('a notices home is busy until what it accepted is sent and written, and takes nothing once the stop is claimed', async () => {
+  const host = start({ FIXTURE_CONFIG: 'notices-home' }, (dir) => writeFileSync(join(dir, 'hold-send'), ''));
+  try {
+    await host.listening();
+    await host.until(() => host.has('reached-send'), 'the startup send');
+    host.write('raise-alert');
+    await host.until(() => host.has('alert-raised'), 'the alert');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'notices' });
+    expect(homeRecords(host).map((record) => record.outcome.state)).toEqual(['intent']);
+    expect(host.stopCalls()).toBe(0);
+    host.release('send');
+    expect((await askWhileBusy(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    expect(readFileSync(join(host.dir, 'home-queued-in-stop'), 'utf8')).toBe('0');
+    const records = homeRecords(host);
+    expect(records.map((record) => record.kind)).toEqual(['startup-observation', 'hard-down', 'status-change']);
+    expect(records.map((record) => record.outcome.state)).toEqual(['sent', 'sent', 'sent']);
   } finally {
     await host.finish();
   }
@@ -608,7 +645,6 @@ test.concurrent('a request never takes the interactive client\'s place on ipc.so
 for (const [env, reason] of [
   [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],
   [{ FIXTURE_CONFIG: 'fleet' }, 'fleet'],
-  [{ FIXTURE_CONFIG: 'notices-home' }, 'notices-home'],
   [{ FIXTURE_CONFIG: 'extensions' }, 'extensions'],
   [{ FIXTURE_CONFIG: 'conversations' }, 'conversations'],
 ] as const) {
@@ -750,6 +786,26 @@ test.concurrent('against a real agent-framework with the Web UI: busy while its 
     await host.until(() => host.has('processed-at'), 'the message\'s processing');
     expect((await askOnceQuiet(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
     expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
+
+test.concurrent('against a real agent-framework with a notices home: busy while its connector hasn\'t answered, then closed with every notice sent', async () => {
+  const host = start({ FIXTURE_HOME_SERVER: MCP_SERVER }, (dir) => writeFileSync(join(dir, 'hold-send'), ''), join(import.meta.dir, 'real-framework-headless-child.ts'));
+  try {
+    await host.listening();
+    await host.until(() => host.has('send-1'), 'the startup send');
+    host.write('raise-alert');
+    await Bun.sleep(700);
+    expect((await askOnceQuiet(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'notices' });
+    host.release('send');
+    await host.until(() => homeRecords(host).length === 5 && homeRecords(host).every((record) => record.outcome.state !== 'intent'), 'the notices');
+    expect((await askWhileBusy(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    const records = homeRecords(host);
+    expect(records.map((record) => record.kind)).toEqual(['startup-observation', 'hard-down', 'status-change', 'quota-spent', 'status-change']);
+    expect(records.every((record) => record.outcome.state === 'sent')).toBe(true);
   } finally {
     await host.finish();
   }

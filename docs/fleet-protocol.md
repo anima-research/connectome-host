@@ -201,8 +201,10 @@ connection carries one request line and gets one answer line, then closes:
   `external-message` can go ahead of older events. A `tool-result` whose
   `process:received` the host saw counts here, unlike for a thrown event
   above. Until such an event comes, the host stays busy; stop it the
-  ordinary way. `notices` is a post the notices module is making, and
-  `tts-relay` an interruption the voice relay is still handling.
+  ordinary way. `notices` is a post the notices module is making, or anything
+  its home has accepted and not yet finished with: sent, or given up on after
+  its 5 s, and either way written to its journal. `tts-relay` is an
+  interruption the voice relay is still handling.
 - `web-ui` is a Web UI client's command, workspace or `/files/` read, or
   `/debug/context`, `/debug/context/makeup` or `/debug/context/curve` read
   under way, also once its tab has closed. The page's other work shows under
@@ -267,12 +269,14 @@ connection carries one request line and gets one answer line, then closes:
   a channel registered after boot (agent-framework#900), so the reader may
   not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
-  started first), `exit-when-idle`, `fleet`, `notices-home`,
-  `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
+  started first), `exit-when-idle`, `fleet`, `extensions`,
+  `conversations`, `no-resident`, or `unreadable` when a count the host reads
   can't be read.
-- Otherwise, in the same synchronous step, the host marks itself stopping
-  and calls `framework.stop()`, without the 50 ms `exiting` wait or the
-  notices home drain of §1's shutdown. It then emits `lifecycle:exiting` with
+- Otherwise, in the same synchronous step, the host marks itself stopping,
+  closes the notices home to new observations and calls `framework.stop()`,
+  without the 50 ms `exiting` wait of §1's shutdown. It has no notices to
+  drain, since a home with any is busy; as in §1's shutdown, an alert raised
+  by the stop itself isn't posted. It then emits `lifecycle:exiting` with
   `reason: "stop-if-idle"`, refuses every later `ipc.sock` line but
   `subscribe` and `describe` (a `command` with a `corrId` hears
   `command-done` with `refused: true`; a `text` is only logged, since the

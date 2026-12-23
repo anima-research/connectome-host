@@ -32,7 +32,7 @@ export type IdleStopBusy =
   | 'notices' | 'tts-relay' | 'web-ui' | 'processing-unseen';
 
 export type IdleStopRefusal =
-  | 'malformed' | 'version' | 'op' | 'stopping' | 'exit-when-idle' | 'fleet' | 'notices-home' | 'extensions'
+  | 'malformed' | 'version' | 'op' | 'stopping' | 'exit-when-idle' | 'fleet' | 'extensions'
   | 'conversations' | 'no-resident' | 'unreadable';
 
 export type IdleStopFailure = 'framework-stop' | 'store-open' | 'store-held-lost';

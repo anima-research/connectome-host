@@ -1107,8 +1107,6 @@ export async function runHeadless(
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
     if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
     return null;
@@ -1133,7 +1131,7 @@ export async function runHeadless(
     const unfinished = processing?.blocker() ?? null;
     if (unfinished !== null) return busy(unfinished);
     const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
+    if (notices instanceof NoticesModule && (notices.postsUnderWay() > 0 || (notices.homeState()?.queued ?? 0) > 0)) return busy('notices');
     const ttsRelay = app.framework.getModule('tts-relay');
     if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
     const webUi = app.framework.getModule('webui') as WebUiModule | null;
@@ -1217,6 +1215,8 @@ export async function runHeadless(
     const session = sessionNow();
     let stopping: Promise<void>;
     try {
+      const notices = framework.getModule('notices');
+      if (notices instanceof NoticesModule) void notices.drainHome();
       stopping = framework.stop();
     } catch (err) {
       stopping = Promise.reject(err);

@@ -6,6 +6,8 @@ import { WebUiModule, __getSharedServerPortForTests } from '../src/modules/web-u
 import { selfRestart } from '../src/self-restart.ts';
 import { trackOperatorWork } from '../src/session-switch.ts';
 import { hostUpdate } from '../src/update/update.ts';
+import { sendMessageSchema } from './idle-stop-send-message.mjs';
+import { HOME_SERVER, homeNotices } from './idle-stop-notice-home.ts';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -76,6 +78,9 @@ const whileHeld = async (kind: string): Promise<void> => {
   mark(`reached-${kind}`);
   while (held(kind)) await Bun.sleep(10);
 };
+const home = config === 'notices-home' ? homeNotices(dataDir) : null;
+const alert = (kind: string): void => trace({ type: 'ops:alert', kind, agentName: 'fixture', message: 'fixture', timestamp: Date.now() });
+whenWritten('raise-alert', () => { alert('hard-down'); mark('alert-raised'); });
 const webUi = config === 'webui' ? new WebUiModule({ port: 0, host: '127.0.0.1' }) : null;
 const workspace = {
   name: 'workspace',
@@ -99,9 +104,7 @@ const modules: Record<string, unknown> = {
   fleet: config === 'fleet' ? { name: 'fleet' } : null,
   webui: webUi,
   workspace: webUi ? workspace : null,
-  notices: config === 'notices-home'
-    ? Object.create(NoticesModule.prototype, { homeState: { value: () => ({ state: 'idle' }) } })
-    : config === 'busy-modules'
+  notices: home !== null ? home : config === 'busy-modules'
       ? Object.create(NoticesModule.prototype, {
         homeState: { value: () => null }, postsUnderWay: { value: () => (held('notices-post') ? 1 : 0) },
       })
@@ -179,6 +182,11 @@ const framework = {
   }),
   pushEvent,
   getAgent: () => resident,
+  listMcplServers: () => [{
+    id: HOME_SERVER, connected: true, toolPrefix: `mcpl--${HOME_SERVER}`,
+    toolClasses: [{ tool: `mcpl--${HOME_SERVER}--send_message`, serverTool: 'send_message' }],
+  }],
+  getAllTools: () => [{ name: `mcpl--${HOME_SERVER}--send_message`, description: 'fixture', inputSchema: sendMessageSchema }],
   getSessionUsage: () => { throw new Error('no usage in this fixture'); },
   previewActivation: async () => { await whileHeld('preview'); return {}; },
   getAllModules: () => webUi ? [workspace, subagents] : held('subagent')
@@ -197,6 +205,11 @@ const framework = {
       if (stopMode === 'lost-alert') trace({ type: 'ops:alert', kind: 'store-held-lost', agentName: 'fixture' });
       if (stopMode !== 'store-open') storeClosed = true;
     };
+    if (home !== null) {
+      alert('quota-spent');
+      mark('home-queued-in-stop', String(home.homeState()?.queued));
+      return home.stop().then(finish);
+    }
     if (stopMode === 'throws') return Promise.reject(new Error('injected framework stop failure'));
     if (stopMode === 'reentrant') return new Promise((done) => setTimeout(() => { finish(); done(); }, 300));
     if (stopMode === 'slow') {
@@ -225,6 +238,16 @@ const app = {
   set switching(_value: boolean) {},
 };
 
+if (home !== null) {
+  let sent = 0;
+  await home.start({
+    callTool: async () => {
+      await whileHeld('send');
+      return { success: true, data: [{ type: 'text', text: JSON.stringify({ result: 'success', id: ++sent }) }] };
+    },
+  } as never);
+  home.setFramework(framework as never);
+}
 if (webUi) {
   await webUi.start({} as never);
   webUi.setApp(app as never);

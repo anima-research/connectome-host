@@ -154,7 +154,7 @@ the host answered `closed` and its process has gone, 3 when the host was busy,
 and 1 otherwise. It waits at most 180 s, never retries and never kills.
 Exit 1 after the request was sent can still mean the host is stopping: ask its
 supervisor. The host refuses this path when it runs with `--exit-when-idle`,
-a fleet, a notices home, recipe extensions or `conversations`;
+a fleet, recipe extensions or `conversations`;
 stop those the ordinary way. A host whose wake rules include a `judge` rule
 always answers `busy` (docs/fleet-protocol.md §1.2). With heartbeat-mcpl, a
 reminder due while the host is down fires after the next start, but a tick is

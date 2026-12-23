@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { AgentFramework } from '@animalabs/agent-framework';
 import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
 import { holdBootTraces } from '../src/boot-traces.ts';
+import { HOME_SERVER, homeNotices } from './idle-stop-notice-home.ts';
 import { runHeadless } from '../src/headless.ts';
 import type { AppContext } from '../src/index.ts';
 import { TuiModule } from '../src/modules/tui-module.ts';
@@ -45,12 +46,17 @@ const webUi = process.env.FIXTURE_WEB_UI ? new WebUiModule({ port: 0, host: '127
 const gated = process.env.FIXTURE_GATE;
 const rule = gated === 'debounce' ? { debounce: 60_000 } : gated === 'judge' ? { judge: { debounceMs: 60_000 } } : gated === 'self-wake' || gated === 'open' ? 'always' : null;
 const heartbeatServer = process.env.FIXTURE_HEARTBEAT_SERVER;
-const mcplServers = heartbeatServer ? [{ id: 'heartbeat', command: process.execPath, args: [heartbeatServer, '--stdio'] }] : [];
+const homeServer = process.env.FIXTURE_HOME_SERVER;
+const home = homeServer ? homeNotices(dataDir) : null;
+const mcplServers = [
+  ...(heartbeatServer ? [{ id: 'heartbeat', command: process.execPath, args: [heartbeatServer, '--stdio'] }] : []),
+  ...(homeServer ? [{ id: HOME_SERVER, command: process.execPath, args: [homeServer] }] : []),
+];
 const framework = await AgentFramework.create({
   storePath: join(dataDir, 'store'),
   membrane: new Membrane(new MockAdapter({ defaultResponse: 'heard' }), { formatter: new NativeFormatter() }),
   agents: [{ name: 'resident', model: 'mock', systemPrompt: 'test', maxTokens: 64 }],
-  modules: [heldProcessing as never, ...(webUi ? [webUi, gathering as never] : []), ...(rule !== null ? [new TuiModule()] : [])],
+  modules: [heldProcessing as never, ...(webUi ? [webUi, gathering as never] : []), ...(home ? [home] : []), ...(rule !== null ? [new TuiModule()] : [])],
   ...(mcplServers.length > 0 ? { mcplServers } : {}),
   ...(rule !== null ? { gate: { config: { policies: [{ name: 'held', match: { scope: ['external-message'] }, behavior: rule }] } } } : {}),
 });
@@ -68,6 +74,14 @@ if (boot === 'throws' || boot === 'throws-then-later') {
   };
 }
 framework.start();
+home?.setFramework(framework);
+if (home) {
+  const raising = setInterval(() => {
+    if (!existsSync(join(dataDir, 'raise-alert'))) return;
+    clearInterval(raising);
+    for (const kind of ['hard-down', 'quota-spent']) framework.notifyOps(kind, 'fixture', 'fixture');
+  }, 10);
+}
 let completed = 0;
 framework.onTrace((event) => {
   if ((event as { type?: string }).type === 'inference:started') writeFileSync(join(dataDir, 'turn-started'), '');
