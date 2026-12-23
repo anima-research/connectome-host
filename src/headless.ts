@@ -140,9 +140,6 @@ export async function endHeadlessLog(): Promise<void> {
   // The active stream and any a live rollover retired, all under one limit.
   const all = Promise.all([...retiring, ...(stream ? [settled(stream, LOG_FLUSH_LIMIT_MS)] : [])]).then(() => true as const);
   if (!(await Promise.race([all, limit]))) {
-    // This reaches the process's own stderr: under Bun console.error
-    // writes there directly, and under Node through the redirect, which
-    // sends what's written once the log has ended there.
     console.error(`[host] headless.log hadn't taken its last lines after ${LOG_FLUSH_LIMIT_MS / 1000} s, so this exit goes ahead without them`);
   }
 }
