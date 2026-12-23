@@ -13,7 +13,8 @@
   `process.stderr.write` that continues a partial line gets no time, also
   when stdout and stderr go to one file, and a line that already opens
   with a time keeps just that one. Lines said while the host booted carry
-  the time they were said, in headless.log too. Anything that reads a
+  the time they were said, and so do the boot `console.error` and
+  `console.warn` lines written to headless.log. Anything that reads a
   headless host's output by the start of its lines must allow for the
   time first; `/bug`'s reading of headless.log does, and so does
   `connectome-doctor`, which now takes the last delivery's time from its
