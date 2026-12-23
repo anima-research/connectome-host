@@ -1,0 +1,195 @@
+import { runHeadless } from '../src/headless.ts';
+import type { AppContext } from '../src/index.ts';
+import { NoticesModule } from '../src/modules/notices-module.ts';
+import { TtsRelayModule } from '../src/modules/tts-relay-module.ts';
+import { selfRestart } from '../src/self-restart.ts';
+import { trackOperatorWork } from '../src/session-switch.ts';
+import { hostUpdate } from '../src/update/update.ts';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const dataDir = process.env.DATA_DIR!;
+const STOPS = ['ok', 'throws', 'store-open', 'lost-alert', 'reentrant', 'slow'] as const;
+const stopMode = (process.env.FIXTURE_STOP ?? 'ok') as typeof STOPS[number];
+if (!STOPS.includes(stopMode)) throw new Error(`Unknown FIXTURE_STOP ${stopMode}`);
+const config = process.env.FIXTURE_CONFIG ?? 'plain';
+const at = (name: string): string => join(dataDir, name);
+const held = (kind: string): boolean => existsSync(at(`hold-${kind}`));
+const mark = (name: string, text = ''): void => writeFileSync(at(name), text);
+
+let listeners: Array<(event: unknown) => void> = [];
+const trace = (event: unknown): void => { for (const listener of [...listeners]) listener(event); };
+
+hostUpdate.installOrSwitchUnderWayOrArmed = () => held('update');
+
+const whenWritten = (name: string, then: () => void): void => {
+  const watching = setInterval(() => {
+    if (!existsSync(at(name))) return;
+    clearInterval(watching);
+    then();
+  }, 10);
+};
+const whileWritten = (name: string, each: () => void): void => {
+  setInterval(() => { if (existsSync(at(name))) each(); }, 50);
+};
+
+whileWritten('keep-working', () => {
+  trace({ type: 'inference:started', agentName: 'fixture' });
+  trace({ type: 'inference:completed', agentName: 'fixture' });
+});
+whenWritten('arm-restart', () => {
+  selfRestart.arm(dataDir, { requestedAt: new Date().toISOString(), reason: 'fixture', requestedBy: 'fixture' });
+  mark('restart-armed');
+});
+whenWritten('start-operator-work', () => {
+  void trackOperatorWork(app, null, new Promise<void>((done) => whenWritten('end-operator-work', done)))
+    .then(() => mark('operator-work-ended'));
+  mark('operator-work-started');
+});
+
+const channelMessage = { type: 'mcpl:channel-incoming', channelId: 'fixture:1' };
+whenWritten('receive-event', () => {
+  trace({ type: 'process:received', processEvent: { type: 'tool-result', callId: 'c1' } });
+  trace({ type: 'process:received', processEvent: channelMessage });
+  mark('event-received');
+});
+whenWritten('complete-event', () => {
+  trace({ type: 'process:completed', processEvent: channelMessage });
+  mark('event-completed');
+});
+
+let storeClosed = false;
+const pushEvent = (event: { content?: string }): void => {
+  appendFileSync(at('pushes'), `${event.content}\n`);
+  if (event.content === 'slow') {
+    whenWritten('release-text', () => {
+      trace({ type: 'process:completed', processEvent: event });
+    });
+    return;
+  }
+  trace({ type: 'process:completed', processEvent: event });
+};
+
+const resident = { name: 'fixture', state: { status: 'idle' as string } };
+const modules: Record<string, unknown> = {
+  fleet: config === 'fleet' ? { name: 'fleet' } : null,
+  webui: config === 'webui' ? { name: 'webui' } : null,
+  notices: config === 'notices-home'
+    ? Object.create(NoticesModule.prototype, { homeState: { value: () => ({ state: 'idle' }) } })
+    : config === 'busy-modules'
+      ? Object.create(NoticesModule.prototype, {
+        homeState: { value: () => null }, postsUnderWay: { value: () => (held('notices-post') ? 1 : 0) },
+      })
+      : null,
+  'tts-relay': config === 'busy-modules'
+    ? Object.create(TtsRelayModule.prototype, { interruptionsUnderWay: { value: () => (held('tts-interruption') ? 1 : 0) } })
+    : null,
+};
+
+const upcomingWakes = (): Array<{ at?: number; kind: string; certain: boolean }> => {
+  const due = Date.now() + 60_000;
+  if (held('wakes-eight')) {
+    return Array.from({ length: 8 }, (_, i) => ({ at: due + i, kind: i % 2 === 0 ? 'reminder' : 'heartbeat', certain: true }));
+  }
+  return [
+    { at: due, kind: 'heartbeat', certain: true },
+    { at: due + 1, kind: 'reminder', certain: true },
+    ...(['debounce', 'judge-batch', 'self-wake', 'sleep-end', 'queued', 'provider-hold'] as const)
+      .filter((kind) => held(`wake-${kind}`)).map((kind) => ({ at: due + 2, kind, certain: kind !== 'judge-batch' })),
+  ];
+};
+
+const framework = {
+  eventGate: {
+    policiesInForce: () => [
+      { name: 'quiet', match: {}, behavior: { debounce: 1000 } },
+      ...(held('judge-rule') ? [{ name: 'judged', match: {}, behavior: { judge: { debounceMs: 1000 } } }] : []),
+    ],
+  },
+  getAllAgents: () => {
+    if (held('no-resident')) return [];
+    resident.state.status = held('status') ? 'inferring' : 'idle';
+    return [resident];
+  },
+  onTrace: (cb: (event: unknown) => void) => {
+    listeners.push(cb);
+    return () => { listeners = listeners.filter((each) => each !== cb); };
+  },
+  getHostModeStatus: () => ({
+    quiesced: held('quiesced'),
+    drained: !held('active-turn'),
+    activeTurns: held('active-turn') ? 1 : 0,
+    activeTurnAgents: held('active-turn') ? ['fixture'] : [],
+    parkedAdmissions: held('parked') ? 1 : 0,
+    gatedRequests: held('gated') ? 1 : 0,
+    backgroundScripts: held('script') ? 1 : 0,
+    deferredWrites: held('deferred') ? 1 : 0,
+  }),
+  getQueueDepth: () => (held('queue') ? 1 : 0),
+  healthSnapshot: () => {
+    if (held('unreadable')) throw new Error('injected unreadable health');
+    return {
+      gate: { inferring: held('gate') ? ['fixture'] : [], bufferedEvents: 0, judgeHeldEvents: 0 },
+      pendingRequests: held('pending') ? 1 : 0,
+      activeStreams: held('stream') ? ['fixture'] : [],
+      agents: [{
+        name: 'fixture',
+        status: 'idle',
+        turnAlive: false,
+        retrying: held('retry') ? { attempt: 1 } : null,
+        budgetHold: held('budget') ? { since: 0 } : null,
+        providerAdmission: {
+          primaryActive: false, primaryPending: false, auxiliaryInFlight: held('provider') ? 1 : 0, auxiliaryDeferred: 0,
+          heldRequests: 0,
+        },
+        ...(held('wakes-unknown') ? {} : { upcomingWakes: upcomingWakes() }),
+      }],
+    };
+  },
+  getContextMaintenanceSnapshot: () => ({
+    intervalMs: 1000, ticksPerPass: 1, history: [],
+    current: held('maintenance') ? { startedAt: 0 } : null,
+    agents: [{ agentName: 'fixture', ready: !held('not-ready') }],
+  }),
+  pushEvent,
+  getAllModules: () => held('subagent')
+    ? [{ name: 'subagent', getConcurrencyStatus: () => ({ active: 1, queued: 0 }), isSubagentAgent: () => false }]
+    : [],
+  getModule: (name: string) => modules[name] ?? null,
+  getStore: () => ({ isClosed: () => storeClosed }),
+  stop(): Promise<void> {
+    appendFileSync(at('stop-calls'), 'stop\n');
+    mark('stop-entered');
+    if (stopMode === 'reentrant') {
+      trace({ type: 'inference:started', agentName: 'fixture' });
+      process.emit('SIGTERM');
+    }
+    const finish = (): void => {
+      if (stopMode === 'lost-alert') trace({ type: 'ops:alert', kind: 'store-held-lost', agentName: 'fixture' });
+      if (stopMode !== 'store-open') storeClosed = true;
+    };
+    if (stopMode === 'throws') return Promise.reject(new Error('injected framework stop failure'));
+    if (stopMode === 'reentrant') return new Promise((done) => setTimeout(() => { finish(); done(); }, 300));
+    if (stopMode === 'slow') {
+      return new Promise((done) => whenWritten('release-stop', () => { finish(); done(); }));
+    }
+    finish();
+    return Promise.resolve();
+  },
+};
+
+const app = {
+  recipe: { name: 'Idle stop test', agent: { name: 'fixture' }, ...(config === 'extensions' ? { extensions: { x: {} } } : {}),
+    ...(config === 'conversations' ? { conversations: {} } : {}) },
+  agentName: 'fixture',
+  framework,
+  credentials: null,
+  sessionManager: { getActiveSession: () => ({ id: 'session-1' }) },
+  get switching(): boolean { return held('switching'); },
+  set switching(_value: boolean) {},
+};
+
+await runHeadless(app as unknown as AppContext, [
+  ...(process.env.FIXTURE_EXIT_WHEN_IDLE === '1' ? ['--exit-when-idle'] : []),
+  ...(process.env.FIXTURE_SOCKET_PATH ? ['--socket-path', process.env.FIXTURE_SOCKET_PATH] : []),
+], { idleStopReadLimitMs: 300 });

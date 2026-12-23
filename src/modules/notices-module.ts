@@ -258,6 +258,7 @@ export class NoticesModule implements Module {
   private unsubscribe: (() => void) | null = null;
   private warnedServers = false;
   private reconnectEpoch = 0;
+  private postsOpen = 0;
   private owedLines = new Map<string, OwedLine[]>();
   private flushChain: Promise<void> = Promise.resolve();
   private home: NoticeHome | null = null;
@@ -376,6 +377,8 @@ export class NoticesModule implements Module {
   /** Read-only inspection/testing hooks, not chat controls or model tools. */
   homeState(): ReturnType<NoticeHome['state']> | null { return this.home?.state() ?? null; }
   homeSettled(): Promise<void> { return this.home?.settled() ?? Promise.resolve(); }
+
+  postsUnderWay(): number { return this.postsOpen; }
 
   async handleToolCall(call: ToolCall): Promise<ToolResult> {
     return unknownToolResult(this, call.name);
@@ -753,6 +756,20 @@ export class NoticesModule implements Module {
   }
 
   private async post(
+    channelId: string,
+    text: string,
+    ep: Episode | undefined,
+    opts: { track: boolean; kind?: string; owe?: { key: string; clearedKind?: string } | false },
+  ): Promise<{ ok: boolean; reflush: boolean }> {
+    this.postsOpen += 1;
+    try {
+      return await this.postOnce(channelId, text, ep, opts);
+    } finally {
+      this.postsOpen -= 1;
+    }
+  }
+
+  private async postOnce(
     channelId: string,
     text: string,
     ep: Episode | undefined,

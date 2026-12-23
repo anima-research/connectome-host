@@ -20,6 +20,7 @@ import { serviceUnits } from './service-unit.js';
 import { ROOT_IN_WORKDIR, SETUP_RECIPE, SETUP_SUMMARY, SETUP_USAGE, firstLine, setup, setupDirectory } from './setup.js';
 import { shellCommand } from './shell.js';
 import { QUARANTINE_USAGE, quarantine } from './quarantine.js';
+import { STOP_IF_IDLE_USAGE, stopIfIdle } from './stop-if-idle.js';
 
 export interface CliContext {
   root: string | null;
@@ -115,6 +116,21 @@ export const COMMANDS: CliCommand[] = [
     ],
     run: quarantine,
   },
+  {
+    name: 'stop-if-idle',
+    usage: STOP_IF_IDLE_USAGE,
+    summary: 'Asks the running headless host to stop if it is idle at that moment, and to keep serving otherwise. The ' +
+      'host must have been started with CONNECTOME_IDLE_STOP=1. It prints one JSON result on stdout. Exits 0 once the ' +
+      'host has answered closed and its process has gone, 3 when it is busy, 2 for words it doesn\'t take, before any ' +
+      'host is looked for, and 1 for anything else: a refusal, a failed teardown, or an answer that didn\'t come, after ' +
+      'which the host may still be stopping. It never retries or kills. It connects to the host\'s idle-stop.sock, not ' +
+      'ipc.sock, so it closes no other client\'s connection.',
+    words: [
+      '--data-dir <absolute path>: the host\'s data directory. An install\'s own command uses the one in its record ' +
+        'and refuses another; the package\'s connectome-host needs it, and never looks for an install.',
+    ],
+    run: (ctx) => stopIfIdle(ctx),
+  },
 ];
 
 const io = {
@@ -162,6 +178,7 @@ function usage(print: (line: string) => void): void {
 
 async function fromPackage(argv: string[]): Promise<number> {
   const [word] = argv;
+  if (word === 'stop-if-idle') return stopIfIdle({ root: null, argv: argv.slice(1), ...io });
   const root = word === 'setup' ? join(setupDirectory(process.cwd(), process.env.HOME), ROOT_IN_WORKDIR)
     : resolve(ROOT_IN_WORKDIR);
   const command = join(root, INSTALL_COMMAND);
