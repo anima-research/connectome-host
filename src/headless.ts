@@ -1109,6 +1109,8 @@ export async function runHeadless(
     if (app.framework.getModule('fleet') !== null) return 'fleet';
     if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
     return null;
   };
 

@@ -33,7 +33,7 @@ export type IdleStopBusy =
 
 export type IdleStopRefusal =
   | 'malformed' | 'version' | 'op' | 'stopping' | 'exit-when-idle' | 'fleet' | 'extensions'
-  | 'conversations' | 'no-resident' | 'unreadable';
+  | 'conversations' | 'notices-home-failed' | 'no-resident' | 'unreadable';
 
 export type IdleStopFailure = 'framework-stop' | 'store-open' | 'store-held-lost';
 

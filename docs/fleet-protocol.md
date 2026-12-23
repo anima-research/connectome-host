@@ -202,9 +202,11 @@ connection carries one request line and gets one answer line, then closes:
   `process:received` the host saw counts here, unlike for a thrown event
   above. Until such an event comes, the host stays busy; stop it the
   ordinary way. `notices` is a post the notices module is making, or anything
-  its home has accepted and not yet finished with: sent, or given up on after
-  its 5 s, and either way written to its journal. `tts-relay` is an
-  interruption the voice relay is still handling.
+  its home has accepted and not yet finished with. The home finishes with a
+  notice once its journal says what became of it: `sent`, `not-dispatched`, or
+  `uncertain`, as after 5 s without an answer. A home that can no longer write
+  its journal is refused instead (`notices-home-failed`, below). `tts-relay` is
+  an interruption the voice relay is still handling.
 - `web-ui` is a Web UI client's command or workspace read under way, or any
   HTTP request to its server: `/files/`, `/debug/context` and its other routes,
   `/quota`, which can wait for the provider, and the page's own files. A
@@ -275,8 +277,17 @@ connection carries one request line and gets one answer line, then closes:
   not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
   started first), `exit-when-idle`, `fleet`, `extensions`,
-  `conversations`, `no-resident`, or `unreadable` when a count the host reads
-  can't be read.
+  `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
+  count the host reads can't be read.
+- `notices-home-failed` is a notices home that has stopped for good, until a
+  restart or a session switch: its journal couldn't be started or written, or
+  it met another error while handling a notice. A notice it accepted may then
+  be missing from the journal or still `intent` there, and any queued behind it
+  were skipped, so `closed` would hide that. The host answers this whatever it
+  has in flight. Its output has a `[notices:home] delivery disabled`
+  line with the cause; keep the journal, then stop the host the ordinary way. A
+  send that failed or timed out isn't this, since the journal says so, and nor
+  is a notice dropped because the queue was full, which was never accepted.
 - Otherwise, in the same synchronous step, the host marks itself stopping,
   closes the notices home to new observations and calls `framework.stop()`,
   without the 50 ms `exiting` wait of §1's shutdown. It has no notices to

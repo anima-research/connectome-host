@@ -297,6 +297,60 @@ test.concurrent('a notices home is busy until what it accepted is sent and writt
   }
 }, 20_000);
 
+for (const real of [false, true]) {
+  test.concurrent(`${real ? 'against a real agent-framework, ' : ''}a notices home that can't write what became of a notice is refused, never closed, and the ordinary stop still works`, async () => {
+    const host = start(real ? { FIXTURE_HOME_SERVER: MCP_SERVER } : { FIXTURE_CONFIG: 'notices-home' }, (dir) => writeFileSync(join(dir, 'hold-send'), ''),
+      real ? join(import.meta.dir, 'real-framework-headless-child.ts') : FIXTURE);
+    try {
+      await host.listening();
+      await host.until(() => host.has(real ? 'send-1' : 'reached-send'), 'the startup send');
+      await Bun.sleep(700);
+      expect((await askOnceQuiet(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'notices' });
+      mkdirSync(join(host.dir, HOME_DIRECTORY, 'journal.next'));
+      host.release('send');
+      await host.until(() => host.output().includes('[notices:home] delivery disabled'), 'the home\'s failure');
+      await Bun.sleep(700);
+      expect((await askWhileBusy(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'notices-home-failed' });
+      expect(homeRecords(host).map((record) => record.outcome.state)).toEqual(['intent']);
+      expect(host.child.exitCode).toBeNull();
+      host.child.kill('SIGTERM');
+      expect(await host.closed).toEqual({ code: 0, signal: null });
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}
+
+test.concurrent('a notices home whose journal couldn\'t be started is refused: its startup notice is written nowhere', async () => {
+  const host = start({ FIXTURE_CONFIG: 'notices-home' }, (dir) => {
+    mkdirSync(join(dir, HOME_DIRECTORY));
+    chmodSync(join(dir, HOME_DIRECTORY), 0o755);
+  });
+  try {
+    await host.listening();
+    await host.until(() => host.output().includes('[notices:home] delivery disabled'), 'the home\'s failure');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'notices-home-failed' });
+    expect(host.has('reached-send')).toBe(false);
+    expect(existsSync(join(host.dir, HOME_DIRECTORY, 'journal.json'))).toBe(false);
+    expect(host.stopCalls()).toBe(0);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a notice whose send failed doesn\'t keep the host up or refuse the stop once its journal says so', async () => {
+  const host = start({ FIXTURE_CONFIG: 'notices-home' }, (dir) => writeFileSync(join(dir, 'hold-send-refused'), ''));
+  try {
+    await host.listening();
+    expect((await askWhileBusy(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    expect(homeRecords(host).map((record) => record.outcome.state)).toEqual(['uncertain']);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
 async function openTab(host: Host) {
   await host.until(() => host.has('web-port'), 'the Web UI');
   const origin = `http://127.0.0.1:${readFileSync(join(host.dir, 'web-port'), 'utf8')}`;

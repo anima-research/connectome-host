@@ -249,6 +249,7 @@ if (home !== null) {
   await home.start({
     callTool: async () => {
       await whileHeld('send');
+      if (held('send-refused')) return { success: false, error: 'injected send failure' };
       return { success: true, data: [{ type: 'text', text: JSON.stringify({ result: 'success', id: ++sent }) }] };
     },
   } as never);
