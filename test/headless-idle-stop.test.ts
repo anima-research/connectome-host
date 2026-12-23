@@ -829,6 +829,27 @@ test.concurrent('one extension without a report refuses the host, whatever the o
   }
 }, 20_000);
 
+for (const [why, env, prepare] of [
+  ['its configuration is refused', {}, (dir: string) => writeFileSync(join(dir, 'with-fleet'), '')],
+  ['another extension has no report', {}, (dir: string) => writeFileSync(join(dir, 'silent-extension'), '')],
+  ['its data directory opens no idle-stop socket', {}, (dir: string) => chmodSync(dir, 0o777)],
+  ['its idle-stop socket failed to open', {}, (dir: string) => writeFileSync(join(dir, 'idle-stop.sock'), '')],
+  ['it didn\'t opt in', { CONNECTOME_IDLE_STOP: '' }, () => {}],
+] as const) {
+  test.concurrent(`a host never asks its extensions while ${why}`, async () => {
+    const host = start({ FIXTURE_CONFIG: 'extension-work', ...env }, prepare);
+    try {
+      await host.until(() => host.log().includes(`socket listening at ${join(host.dir, 'ipc.sock')}`), 'ipc.sock');
+      await Bun.sleep(700);
+      expect(host.has('extension-asked')).toBe(false);
+      expect(host.log()).not.toContain('no api.reportWork');
+      expect(host.child.exitCode).toBeNull();
+    } finally {
+      await host.finish();
+    }
+  }, 20_000);
+}
+
 for (const [env, reason] of [
   [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],
   [{ FIXTURE_CONFIG: 'fleet' }, 'fleet'],

@@ -89,6 +89,7 @@ export function idleStopReplyLine(id: string | null, answer: IdleStopAnswer): st
 }
 
 export interface IdleStopServer {
+  listening(): boolean;
   finish(outcome: IdleStopOutcome): Promise<void>;
   close(): void;
 }
@@ -179,6 +180,7 @@ export function serveIdleStopRequests(
     { socket: 'idle-stop socket', client: 'connectome stop-if-idle', scratchPrefix: IDLE_STOP_SCRATCH_PREFIX }, log);
 
   return {
+    listening: () => server.listening,
     finish: async (outcome) => {
       const to = claimant;
       if (to === null) return;

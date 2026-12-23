@@ -337,7 +337,14 @@ export function register(api: ExtensionApi) {
     atWork++;
     try {
       const result = await runReview();
-      await save(result).catch(() => { saveFailed = true; });
+      try {
+        await save(result);
+      } catch (err) {
+        saveFailed = true;
+        throw err;
+      }
+    } catch (err) {
+      console.error('a review failed:', err);
     } finally {
       atWork--;
     }
@@ -345,6 +352,24 @@ export function register(api: ExtensionApi) {
   // The strategies and modules it registers all start their work through review().
 }
 ```
+
+`await save(result)` inside a `try` catches a save that rejects and one that
+throws before it returns a promise; `save(result).catch(…)` would miss the
+second, and the count would read 0 with the result lost. The example takes these
+for granted:
+
+- `save()` rejects or throws unless the result is stored. One that only logs its
+  error, or resolves to `false`, looks saved.
+- `runReview()` failing means there is no result to lose, so the count comes down
+  and 0 is right: what it was to review is still stored, for a later try. If it
+  can fail with something made and not saved, treat that as a failed save. It
+  must not settle while anything it started still runs, such as a child process
+  after a timeout.
+- `review()` never rejects, so a timer can call it without waiting. The host
+  handles no stray rejection: one ends the process.
+- Two reviews at once are two in the count, and one's failed save stays on
+  record when the other's succeeds. An extension that retries must keep track of
+  each unsaved result, and not clear one shared flag when any save succeeds.
 
 The host asks every function that every extension registered, in the
 synchronous step that decides, unless it has already found other work in
@@ -371,10 +396,10 @@ What the author must keep to:
   lowered, or a failed save never made good, keeps this path from stopping
   the host until it is restarted.
 - **Answer synchronously and cheaply,** without starting anything: return a
-  counter. While nothing else is in flight the host also asks about ten times a
-  second, so work it saw end restarts the 500 ms of quiet. Work shorter than
-  that can go unseen by those samples, so the quiet is no substitute for the
-  count.
+  counter. While nothing else is in flight, a host that could stop this way also
+  asks about ten times a second, so work it saw end restarts the 500 ms of
+  quiet. Work shorter than that can go unseen by those samples, so the quiet is
+  no substitute for the count.
 - **Never say 0 after a failed save.** Go on counting while the extension
   retries, and throw once it has given up, until the result is saved after all.
 - **Start nothing once `api.stopClaimed` is true.** Check it where work starts,

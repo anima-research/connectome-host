@@ -1106,14 +1106,12 @@ export async function runHeadless(
     try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
   };
 
+  const extensionsUnreported = (): string[] => extensionsWithoutReport(Object.keys(app.recipe.extensions ?? {}), extensionWork);
+
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    const unreported = extensionsWithoutReport(Object.keys(app.recipe.extensions ?? {}), extensionWork);
-    if (unreported.length > 0) {
-      log(`stop-if-idle: the host can't tell whether ${unreported.map((name) => `extension "${name}"`).join(', ')} is busy: no api.reportWork`);
-      return 'extensions';
-    }
+    if (extensionsUnreported().length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
     const notices = app.framework.getModule('notices');
     if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
@@ -1163,7 +1161,7 @@ export async function runHeadless(
     try {
       const agents = app.framework.getAllAgents();
       return agents.some((agent) => agent.name === primaryAgentName) && agents.every((agent) => agent.state.status === 'idle') &&
-        nothingInFlight() && extensionAtWork(extensionWork) === null;
+        nothingInFlight() && idleStopUnsupported() === null && extensionAtWork(extensionWork) === null;
     } catch {
       return false;
     }
@@ -1215,6 +1213,9 @@ export async function runHeadless(
     let notNow: IdleStopNotNow | null;
     try {
       const unsupported = idleStopUnsupported();
+      if (unsupported === 'extensions') {
+        log(`stop-if-idle: the host can't tell whether ${extensionsUnreported().map((name) => `extension "${name}"`).join(', ')} is busy: no api.reportWork`);
+      }
       notNow = unsupported !== null ? { result: 'refused', reason: unsupported } : idleStopBlocker();
     } catch (err) {
       log(`stop-if-idle: the host's state couldn't be read, so nothing was stopped: ${String(err)}`);
@@ -1333,7 +1334,7 @@ export async function runHeadless(
 
     const idlePoll = setInterval(() => {
       if (app.stopping) { clearInterval(idlePoll); return; }
-      if (idleStopEnabled) {
+      if (idleStopServer?.listening() === true) {
         const sampledAt = performance.now();
         const gap = idleStopSampledAt !== 0 && sampledAt - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS;
         idleStopSampledAt = sampledAt;

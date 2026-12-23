@@ -72,7 +72,7 @@ const BAD_COUNTS: Record<string, () => unknown> = {
 const extensionWork = newExtensionWork();
 if (config === 'extension-work') {
   extensionWork.loaded.push(
-    { extensionName: 'worker', reporters: [() => (held('first-count') ? 1 : 0), () => (held('second-count') ? 2 : 0)] },
+    { extensionName: 'worker', reporters: [() => { mark('extension-asked'); return held('first-count') ? 1 : 0; }, () => (held('second-count') ? 2 : 0)] },
     { extensionName: 'other', reporters: [() => {
       const kind = Object.keys(BAD_COUNTS).find((each) => held(`count-${each}`));
       return kind === undefined ? 0 : BAD_COUNTS[kind]!();
@@ -126,7 +126,7 @@ const subagents = {
 };
 const resident = { name: 'fixture', model: 'mock', state: { status: 'idle' as string }, getContextManager: () => contextManager };
 const modules: Record<string, unknown> = {
-  fleet: config === 'fleet' ? { name: 'fleet' } : null,
+  fleet: config === 'fleet' || existsSync(at('with-fleet')) ? { name: 'fleet' } : null,
   webui: webUi,
   workspace: webUi ? workspace : null,
   notices: home !== null ? home : config === 'busy-modules'
