@@ -195,7 +195,7 @@ generation. Don't delete an existing layout to bypass a refusal.
    generation**: without a local layout the manifest supplies the paths
    that may be overwritten. Check every slot against independent records.
 2. Recreate missing tree roots and file parents at their **original**
-   absolute paths with the original owner and group and safe permissions
+   absolute paths with the original filesystem type, owner, group and safe permissions
    (0700 for data). The tool doesn't create roots or relocate state.
 3. Preview with `connectome restore --from /vault/r-17 --adopt-layout`.
    Inspect the JSON `identities`: `generation`, `recorded` (null if
@@ -204,7 +204,7 @@ generation. Don't delete an existing layout to bypass a refusal.
    This does not save a layout. Where a local layout exists only layout
    ID, device, inode and safe directory mode may differ. The flag doesn't
    override versions, launch recipe, installation, slot roles, paths,
-   ownership, scope or content verification.
+   filesystem type, ownership, scope or content verification.
 4. Only after checking all paths and deletions, repeat with **both**
    `--adopt-layout --apply`. Apply keeps the live directory modes and
    records the generation's layout ID with the live identities after
@@ -257,7 +257,7 @@ preimage (including the full inventory) and restores the contents of the
 slots apply could change. It uses the layout bound by the intent and
 preimage, not today's layout file, launch recipe or package versions.
 The data directory and affected roots must still be the same directories
-(device, inode, owner and group); safe changes to their modes are preserved.
+(filesystem type, device, inode, owner and group); safe changes to their modes are preserved.
 Installed recovery still takes the install lock and checks the data
 directory but doesn't gate on the current release or journal. Keep updates
 disabled and reconcile update state before restarting. Rollback only reads
@@ -271,6 +271,28 @@ Check the data path, inventories and any audit records. If evidence is missing, 
 sync failed or commit is uncertain, reconcile both inventories and the
 actual record before acting. Never delete the guard or select another
 generation to finish a partial restore. No restore command starts a service.
+
+### Rollback after device renumbering
+
+After a reboot, Linux can assign a different device number to the same
+filesystem. Normal rollback still refuses that change. Stay stopped.
+
+1. Run `connectome restore --rollback --adopt-layout --preview`. This checks
+   the bound preimage and root identities only, not space or writability.
+   Exit 0 (`checked`) leaves targets, temporary files and intent alone.
+   Compare the `recorded` and `live` decimal `dev:ino:uid:gid` in
+   `identities` for data and every affected slot. For a file the identity
+   belongs to its parent directory.
+2. **Independently confirm the mounts** against your storage records, e.g.
+   by filesystem UUID. An ext4 mount root normally has inode 2: matching
+   inode, ownership and filesystem type don't prove it's the right volume.
+   If unsure, don't adopt. Restore the original mounts or recover manually.
+3. Only for confirmed renumbering, run
+   `connectome restore --rollback --adopt-layout` **without** `--preview`.
+   This prints the identities and performs rollback. It permits a device
+   change, not a different inode, owner, group, path or filesystem type.
+   Safe directory modes are preserved as in normal rollback. It doesn't
+   rebind the local layout. If interrupted, check again before repeating.
 
 ### Last resort: lost preimage
 

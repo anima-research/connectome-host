@@ -151,6 +151,7 @@ offlineTest('adoption distinguishes incidental drift from a changed scope or lau
     (l: typeof layout) => l.slots[1].path = join(cwd, 'input'),
     (l: typeof layout) => l.slots[1].role = 'extra',
     (l: typeof layout) => l.root = cwd,
+    (l: typeof layout) => l.slots[1].fsType = 0,
     (l: typeof layout) => l.versions += ' ',
     (l: typeof layout) => l.protected.pop(),
   ]) {
@@ -167,5 +168,5 @@ offlineTest('adoption distinguishes incidental drift from a changed scope or lau
   writeFileSync(recipe, '{}');
   expect(from('--adopt-layout').json.reason).toBe('recipe');
   expect(from('--adopt-layout', '--adopt-layout').status).toBe(2);
-  expect(restore(cwd, data, '--rollback', '--adopt-layout').status).toBe(2);
+  expect(restore(cwd, data, '--abandon', crypto.randomUUID(), '--adopt-layout').status).toBe(2);
 }, 30000);

@@ -137,7 +137,12 @@ export function apply(layout: Layout, dir: string, progress: Progress = () => {}
   });
 }
 
-export function rollback(root: string | null, data: string, progress: Progress = () => {}) {
+type DeviceAdoption = {
+  preview: boolean;
+  report: (identities: { path: string; recorded: string; live: string }[]) => void;
+};
+
+export function rollback(root: string | null, data: string, progress: Progress = () => {}, adopt?: DeviceAdoption) {
   const record = readIntent(data, true);
   const { preimage, hash, id } = record;
   const saved = verifyPreimage(preimage, hash);
@@ -145,7 +150,14 @@ export function rollback(root: string | null, data: string, progress: Progress =
   match([bound.root, bound.data], [root, data]);
   match(bound, record.layout);
   const selected = new Set(record.changed);
-  const layout = recoveryLayout(bound, selected);
+  const recover = () => recoveryLayout(bound, selected, Boolean(adopt));
+  const layout = recover();
+  const describe = (identity: string) => identity.slice(0, identity.lastIndexOf(':'));
+  const identities = adopt && layout.slots.flatMap(({ path, identity }, i) => i === 0 || selected.has(i)
+    ? [{ path, recorded: describe(bound.slots[i]!.identity), live: describe(identity) }] : []);
+  const report = { preimage, digest: hash, identities };
+  if (identities) adopt.report(identities);
+  if (adopt?.preview) return report;
   const current = () => inventory(layout, undefined, selected);
   return withRoots(layout, roots => {
     for (const slot of selected) {
@@ -158,14 +170,14 @@ export function rollback(root: string | null, data: string, progress: Progress =
     const entries = keepRootModes(saved.entries.filter(e => selected.has(e.slot)), before);
     preflight(layout, before, entries, null);
     match(readIntent(data), record);
-    match(recoveryLayout(bound, selected), layout);
+    match(recover(), layout);
     mirror(layout, roots, id, preimage, before, entries, progress, selected);
     progress('post-check');
     verifyPreimage(preimage, hash);
     match(current(), entries);
-    match(recoveryLayout(bound, selected), layout);
+    match(recover(), layout);
     commit(layout, record);
-    return { preimage, digest: hash, entries: entries.length };
+    return { ...report, entries: entries.length };
   }, selected);
 }
 

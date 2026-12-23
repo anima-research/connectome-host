@@ -3,11 +3,12 @@ import type { CliContext } from './connectome.js';
 import { dataDirOf } from './host-socket.js';
 import { maintenanceError } from './maintenance-errors.js';
 import { GuardRefusal } from '../backup/guard.js';
+import { SafetyError } from '../backup/files.js';
 import { offline } from '../backup/offline.js';
 
 export const BACKUP_USAGE = 'connectome backup [--data-dir D] --to NEW';
 
-export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--adopt-layout] [--apply] | --rollback | --abandon INTENT-ID)';
+export const RESTORE_USAGE = 'connectome restore [--data-dir D] (--from GENERATION [--adopt-layout] [--apply] | --rollback [--adopt-layout [--preview]] | --abandon INTENT-ID)';
 
 type Operation = 'backup' | 'restore';
 
@@ -32,7 +33,7 @@ function parse(op: Operation, argv: string[]) {
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i]!;
     if (flags.has(key) || values.has(key)) return null;
-    if (op === 'restore' && ['--apply', '--rollback', '--adopt-layout'].includes(key)) {
+    if (op === 'restore' && ['--apply', '--rollback', '--adopt-layout', '--preview'].includes(key)) {
       flags.add(key);
       continue;
     }
@@ -50,8 +51,10 @@ function parse(op: Operation, argv: string[]) {
   const rollback = flags.has('--rollback');
   const apply = flags.has('--apply');
   const adopt = flags.has('--adopt-layout');
-  if (Number(Boolean(path)) + Number(Boolean(abandon)) + Number(rollback) !== 1 || (!path && (apply || adopt))) return null;
-  return { path, data: values.get('--data-dir'), apply, rollback, abandon, adopt };
+  const preview = flags.has('--preview');
+  if (Number(Boolean(path)) + Number(Boolean(abandon)) + Number(rollback) !== 1) return null;
+  if ((apply && !path) || (adopt && abandon) || (preview && !(rollback && adopt))) return null;
+  return { path, data: values.get('--data-dir'), apply, rollback, abandon, adopt, preview };
 }
 
 export const backup = (ctx: CliContext) => maintenance('backup', ctx);
@@ -89,7 +92,11 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
         }
         if (args.rollback) {
           phase = 'rollback';
-          return print(0, 'rolled-back', rollback(ctx.root, data));
+          const result = rollback(ctx.root, data, undefined, args.adopt ? {
+            preview: args.preview,
+            report: identities => ctx.err('Rollback roots: ' + JSON.stringify(identities)),
+          } : undefined);
+          return print(0, args.preview ? 'checked' : 'rolled-back', result);
         }
         phase = 'layout';
         if (op === 'backup') requestLayout(data);
@@ -134,10 +141,16 @@ async function maintenance(op: Operation, ctx: CliContext): Promise<number> {
     }
     if (op === 'restore' && reason === 'missing-layout') {
       ctx.err('Do not start fresh: that can make the layout mismatch permanent. Verify the trusted generation and preview with --adopt-layout. See docs/OFFLINE.md.');
-    } else if (reason === 'identity' && (op === 'backup' || args.rollback)) {
-      ctx.err('Check the identity and ownership of the original roots. Keep stopped if a restore is pending.');
+    } else if (args.rollback && reason === 'identity') {
+      ctx.err(error instanceof SafetyError && error.message === 'changed device'
+        ? 'Keep stopped. If devices were renumbered, inspect restore --rollback --adopt-layout --preview and independently confirm the mounts before adopting. See docs/OFFLINE.md.'
+        : 'Keep stopped. Reinstate the original directories, mounts and ownership or follow manual recovery in docs/OFFLINE.md.');
+    } else if (reason === 'identity' && args.adopt) {
+      ctx.err('Reinstate the original paths, filesystem types and ownership before previewing again. See docs/OFFLINE.md.');
+    } else if (reason === 'identity' && op === 'backup') {
+      ctx.err('Check the original paths and ownership. If correct, start normally, stop cleanly and retry backup.');
     } else ctx.err(remedy);
-    if (phase === 'apply' || phase === 'rollback') ctx.err('Keep stopped. If restore is pending, verify storage and use restore --rollback.');
+    if (phase === 'apply') ctx.err('Keep stopped. If restore is pending, verify storage and use restore --rollback.');
     const failed = phase === 'apply' || phase === 'rollback' ||
       (phase === 'capture' && ['capture', 'verification', 'space', 'permissions'].includes(reason));
     return print(1, failed ? 'failed' : 'refused', { reason });

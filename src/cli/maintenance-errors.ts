@@ -43,7 +43,7 @@ function safetyReason(message: string) {
     case 'runtime artifact': case 'reserved entry': case 'reserved socket': return 'runtime';
     case 'shared directory': case 'directory not writable': case 'unsafe directory': case 'unsafe layout': return 'permissions';
     case 'unsupported filesystem': case 'bind mount': case 'nested mount': return 'filesystem';
-    case 'different identity': case 'changed root': return 'identity';
+    case 'different identity': case 'changed device': case 'changed root': return 'identity';
     case 'different binding': case 'unsafe scope': case 'overlapping roots': return 'scope';
     case 'unsupported entry': case 'extended attributes': case 'symbolic link':
     case 'linked Git worktree': case 'external Git state': return 'entry';

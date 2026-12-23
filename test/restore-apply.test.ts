@@ -221,6 +221,7 @@ offlineTest('rollback refuses a substituted target, accepts a safe mode change o
   renameSync(work, work + '-away');
   mkdirSync(work, { mode: 0o700 });
   expect(restore(cwd, data, '--rollback').status).toBe(1);
+  expect(restore(cwd, data, '--rollback', '--adopt-layout').json.reason).toBe('identity');
   expect(existsSync(join(data, '.host-backup/pending.json'))).toBe(true);
   expect(existsSync(join(work, 'later'))).toBe(false);
   renameSync(work + '-away', work);
@@ -311,4 +312,90 @@ offlineTest('rollback reports nothing pending even before layout opt-in', () => 
   expect(retry).toMatchObject({ status: 1, json: { result: 'refused', reason: 'nothing-pending' } });
   expect(retry.stderr).not.toContain('--rollback');
   expect(existsSync(join(data, '.host-backup'))).toBe(false);
+}, 30000);
+
+async function renumbered() {
+  const { data, work, destination, cwd } = fixture();
+  const layout = plan(null, data, destination);
+  capture(layout, destination);
+  for (const dir of [data, work]) writeFileSync(join(dir, 'later'), 'preserve');
+  const before = inventory(layout);
+  const { apply } = await import('../src/backup/restore');
+  expect(() => apply(layout, destination, step => {
+    if (step === 'delete') throw new Error('injected');
+  })).toThrow('injected');
+  const pending = join(data, '.host-backup/pending.json');
+  const record = JSON.parse(readFileSync(pending, 'utf8'));
+  const manifest = join(record.preimage, 'manifest.json');
+  const saved = JSON.parse(readFileSync(manifest, 'utf8'));
+  const rewrite = (alter?: (slot: typeof layout.slots[number]) => void) => {
+    const bound = structuredClone(layout);
+    for (const slot of bound.slots) {
+      slot.identity = slot.identity.replace(/^\d+/, dev => String(BigInt(dev) + 1n));
+    }
+    alter?.(bound.slots[1]!);
+    saved.layout = record.layout = bound;
+    writeFileSync(manifest, JSON.stringify(saved));
+    record.hash = digest(readFileSync(manifest));
+    writeFileSync(join(record.preimage, 'COMPLETE'), record.hash);
+    record.layoutHash = digest(JSON.stringify([bound, record.changed]));
+    writeFileSync(pending, JSON.stringify(record));
+    return bound;
+  };
+  const rollback = (...args: string[]) => restore(cwd, data, '--rollback', ...args);
+  return { data, work, before, layout, pending, rewrite, rollback };
+}
+
+offlineTest('rollback previews and explicitly adopts renumbered devices after interruption', async () => {
+  const { data, work, layout, pending, before, rewrite, rollback } = await renumbered();
+  const bound = rewrite();
+  const strict = rollback();
+  expect(strict.json).toMatchObject({ result: 'failed', reason: 'identity' });
+  expect(strict.stderr).toContain('--adopt-layout --preview');
+  const { id } = JSON.parse(readFileSync(pending, 'utf8'));
+  writeFileSync(join(work, '.restore-' + id + '-1'), 'partial');
+  const partial = inventory(layout);
+  const intent = readFileSync(pending);
+  const preview = rollback('--adopt-layout', '--preview');
+  expect(preview.json.result).toBe('checked');
+  const identities = [data, work].map((path, i) => ({
+    path, recorded: bound.slots[i]!.identity.split(':').slice(0, 4).join(':'),
+    live: layout.slots[i]!.identity.split(':').slice(0, 4).join(':'),
+  }));
+  expect(preview.json.identities).toEqual(identities);
+  expect(readFileSync(pending)).toEqual(intent);
+  expect(inventory(layout)).toEqual(partial);
+  expect(rollback().json.reason).toBe('identity');
+  const recovered = rollback('--adopt-layout');
+  expect(recovered.json).toMatchObject({ result: 'rolled-back', identities });
+  expect(recovered.stderr).toContain(identities[1]!.live);
+  expect(inventory(layout)).toEqual(before);
+  expect(existsSync(pending)).toBe(false);
+}, 30000);
+
+offlineTest('rollback adoption still binds inode, uid, gid, filesystem type and safe modes', async () => {
+  const { work, layout, pending, rewrite, rollback } = await renumbered();
+  const partial = inventory(layout);
+  for (const field of [1, 2, 3, 'filesystem'] as const) {
+    rewrite(slot => {
+      if (field === 'filesystem') {
+        slot.fsType = fs.statfsSync(work).type === 0xef53 ? 0x58465342 : 0xef53;
+      } else {
+        const parts = slot.identity.split(':');
+        parts[field] = String(BigInt(parts[field]!) + 1n);
+        slot.identity = parts.join(':');
+      }
+    });
+    const refusal = rollback('--adopt-layout');
+    expect(refusal.json).toMatchObject({ result: 'failed', reason: 'identity' });
+    expect(refusal.stderr).not.toContain('--adopt-layout');
+    expect(existsSync(pending)).toBe(true);
+    expect(inventory(layout)).toEqual(partial);
+  }
+  rewrite();
+  chmodSync(work, 0o770);
+  expect(rollback('--adopt-layout').json.reason).toBe('permissions');
+  chmodSync(work, 0o750);
+  expect(rollback('--adopt-layout').json.result).toBe('rolled-back');
+  expect(statSync(work).mode & 0o777).toBe(0o750);
 }, 30000);

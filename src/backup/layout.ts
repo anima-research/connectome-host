@@ -20,7 +20,9 @@ export const layoutSchema = z.strictObject({
   versions: path, agent: path, recipe: path.nullable(), launchHash: path.nullable(), savedHash: path.nullable(),
   mounts: z.array(z.strictObject({ name: path, path, mode: path, backend: path })),
   sockets: z.array(path), extra: z.array(path), protected: z.array(path),
-  slots: z.array(z.strictObject({ role: path, path, tree: z.boolean(), identity: path })).min(1),
+  slots: z.array(z.strictObject({
+    role: path, path, tree: z.boolean(), identity: z.string().regex(/^\d+:\d+:\d+:\d+:\d+$/), fsType: z.uint32(),
+  })).min(1),
 });
 export type Layout = z.infer<typeof layoutSchema>;
 
@@ -97,7 +99,8 @@ export function recordLayout(start: Start) {
     if (slots.some(s => s.tree && inside(path, s.path) && !tree)) return;
     if (slots.some(s => s.path === path && s.tree === tree && s.role !== 'data')) return;
     requireSafe(!slots.some(s => overlap(s.path, path)), 'overlapping slots');
-    slots.push({ role, path, tree, identity: identity(tree ? path : dirname(path), role === 'data') });
+    const dir = tree ? path : dirname(path);
+    slots.push({ role, path, tree, identity: identity(dir, role === 'data'), fsType: statfsSync(dir).type >>> 0 });
   }
   requireSafe(!child && !modules.fleet && !Object.keys(recipe.extensions ?? {}).length &&
     !recipe.agent.toolPresentation && workspace?.outsideMounts !== 'read-write' && !heartbeat?.importFrom &&
@@ -138,23 +141,26 @@ export function recordLayout(start: Start) {
 }
 
 function checkFilesystem(path: string, table: ReturnType<typeof mounts>) {
-  const fs = statfsSync(path);
-  requireSafe([0xef53, 0x58465342, 0x9123683e].includes(fs.type >>> 0), 'unsupported filesystem');
+  const type = statfsSync(path).type >>> 0;
+  requireSafe([0xef53, 0x58465342, 0x9123683e].includes(type), 'unsupported filesystem');
   requireSafe(!table.some(m => m.root !== '/' && inside(path, m.path)), 'bind mount');
+  return type;
 }
 
-export function recoveryLayout(bound: Layout, selected: Set<number>): Layout {
+export function recoveryLayout(bound: Layout, selected: Set<number>, adoptDevice: boolean): Layout {
   const table = mounts();
   const slots = bound.slots.map((slot, i) => {
     if (i !== 0 && !selected.has(i)) return slot;
     const { path, tree } = slot;
     canonical(path);
     const dir = tree ? path : dirname(path);
-    checkFilesystem(dir, table);
+    requireSafe(checkFilesystem(dir, table) === slot.fsType, 'changed root');
     requireSafe(!table.some(m => inside(m.path, path) && (path !== m.path || !tree || m.root !== '/')), 'nested mount');
     const current = identity(dir, i === 0);
-    const withoutMode = (id: string) => id.slice(0, id.lastIndexOf(':'));
-    requireSafe(withoutMode(current) === withoutMode(slot.identity), 'changed root');
+    const recorded = slot.identity.split(':');
+    const live = current.split(':');
+    requireSafe(live[1] === recorded[1] && live[2] === recorded[2] && live[3] === recorded[3], 'changed root');
+    requireSafe(adoptDevice || live[0] === recorded[0], 'changed device');
     return { ...slot, identity: current };
   });
   return { ...bound, slots };
@@ -172,7 +178,6 @@ function localLayout(data: string) {
 
 function binding({ id, slots, ...layout }: Layout) {
   return { ...layout, slots: slots.map(({ identity, ...slot }) => {
-    requireSafe(/^\d+:\d+:\d+:\d+:\d+$/.test(identity), 'invalid identity');
     return { ...slot, owner: identity.split(':').slice(2, 4) };
   }) };
 }
@@ -226,13 +231,12 @@ export function plan(root: string | null, data: string, destination: string, res
   identity(dirname(destination), true);
   const reserved = [HOST_ROOT, ...layout.protected, ...(root ? [root] : []), ...(recipe ? [recipe] : [])];
   for (const path of [...layout.protected, cwd]) canonical(path);
-  for (const path of [dirname(destination), ...slots.map(s => s.tree ? s.path : dirname(s.path))]) {
-    checkFilesystem(path, table);
-  }
+  checkFilesystem(dirname(destination), table);
   for (const [i, slot] of slots.entries()) {
     const { path, tree } = slot;
     canonical(path);
-    requireSafe(identity(tree ? path : dirname(path)) === slot.identity, 'changed root');
+    const dir = tree ? path : dirname(path);
+    requireSafe(checkFilesystem(dir, table) === slot.fsType && identity(dir) === slot.identity, 'changed root');
     requireSafe(!slots.slice(0, i).some(s => overlap(path, s.path)), 'overlapping roots');
     requireSafe(!inside(cwd, path) && !inside(homedir(), path) && dirname(path) !== '/' &&
       !reserved.some(r => overlap(path, r)) && !overlap(destination, path), 'unsafe scope');
