@@ -93,7 +93,9 @@ export interface ExtensionApi {
    *  over all its instances; what to count is in docs/fleet-protocol.md §1.3.
    *  Only stop-if-idle reads it: any other stop or restart, an update,
    *  `--exit-when-idle` and a session switch don't wait for this work. Call it
-   *  before `register()` returns or its promise settles; after that it throws.
+   *  before `register()` returns or, if it returns a promise, before that
+   *  settles. It throws once a synchronous `register()` has returned, or once
+   *  the host has seen the promise settle, which can be a few microtasks later.
    *  Absent on older hosts, so call `api.reportWork?.(…)`. */
   reportWork(count: () => number): void;
   /** True once stop-if-idle has claimed the host's stop, which is before any
@@ -273,7 +275,9 @@ async function loadOneExtension(
 
   work.loaded.push(loaded);
   try {
-    await Promise.resolve((register as (api: ExtensionApi, config: Record<string, unknown>) => unknown)(api, config));
+    const result = (register as (api: ExtensionApi, config: Record<string, unknown>) => unknown)(api, config);
+    registering = typeof (result as { then?: unknown } | null | undefined)?.then === 'function';
+    await result;
   } catch (err) {
     throw new Error(
       `extension "${name}" (${ext.path}): register() threw: ` +

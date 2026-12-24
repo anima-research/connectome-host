@@ -193,6 +193,27 @@ describe('loadExtensions', () => {
     expect(extensionsWithoutReport(['a'], work)).toEqual(['a']);
   });
 
+  test('a microtask that a synchronous register() queued is too late for reportWork, and one before an async register() settles is not', async () => {
+    const path = writeExtension('microtask-report.mjs', `
+      export function register(api, config) {
+        const attempt = Promise.resolve().then(() => api.reportWork(() => 1)).then(() => 'accepted', (err) => err.message);
+        config.attempts.push(attempt);
+        if (config.returns === 'promise') return attempt;
+        if (config.returns === 'thenable') return { then: (resolve, reject) => attempt.then(resolve, reject) };
+        return config.returns;
+      }
+    `);
+    for (const returns of [undefined, null, 1, {}, 'promise', 'thenable']) {
+      const work = newExtensionWork();
+      const attempts: Array<Promise<string>> = [];
+      await loadExtensions(
+        { ...validateRecipe(baseRecipe()), extensions: { a: { kind: 'module', path, config: { attempts, returns } } } } as unknown as Recipe, work);
+      const waits = returns === 'promise' || returns === 'thenable';
+      expect(await attempts[0]!).toMatch(waits ? /^accepted$/ : /extension "a": reportWork was called after register\(\) had finished/);
+      expect(extensionsWithoutReport(['a'], work)).toEqual(waits ? [] : ['a']);
+    }
+  });
+
   test('reportWork throws once register() has settled, whether it returned, resolved or rejected, and a later load can still report', async () => {
     const path = writeExtension('late-report.mjs', `
       export function register(api, config) {
