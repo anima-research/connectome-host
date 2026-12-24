@@ -162,7 +162,9 @@ stop those the ordinary way. A host whose wake rules include a `judge` rule
 always answers `busy` (docs/fleet-protocol.md §1.2). With heartbeat-mcpl, a
 reminder due while the host is down fires after the next start, but a tick is
 skipped and its interval starts over, so a job that runs more often than the
-interval keeps the heartbeat from ever ticking. A host whose framework, while it was created, emitted more traces than it keeps
+interval keeps the heartbeat from ever ticking; `modules.heartbeat` keeps its
+next tick across stops (see "Moving a resident off heartbeat-mcpl" below). A host
+whose framework, while it was created, emitted more traces than it keeps
 for replay and queued events answers `busy` (`processing-unseen`) until the
 framework has completed an event that isn't an `external-message` and was
 queued after `create()` returned, so that the host saw its `process:received`

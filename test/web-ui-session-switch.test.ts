@@ -138,6 +138,20 @@ describe("the web UI's own entry during a session switch", () => {
     }
   }, TEST_MS);
 
+  test('a stop latched on the server lasts past the module\'s own stop, and ends once a process that went on binds its next app', async () => {
+    const page = () => fetch(`http://127.0.0.1:${port}/`, { headers: { authorization: `Basic ${Buffer.from(`${USER}:${PASS}`).toString('base64')}` } });
+    webUiModule.setApp(hostApp({}, false) as never);
+    expect((await page()).status).toBe(200);
+    webUiModule.refuseFromNowOn();
+    expect((await page()).status).toBe(503);
+    await webUiModule.stop();
+    expect((await page()).status).toBe(503);
+    const next = new WebUiModule({ port: 0, host: '127.0.0.1', basicAuth: { username: USER, password: PASS }, staticDir: dir });
+    await next.start({} as ModuleContext);
+    next.setApp(hostApp({}, false) as never);
+    expect((await page()).status).toBe(200);
+  }, TEST_MS);
+
   test("a rollback is refused in its own reply form while the server holds the switching app, gets the not-ready answer once the old module has stopped, and reaches no framework", async () => {
     const rollbacks: unknown[] = [];
     const app = hostApp({ rollbackToMessage: async (...args: unknown[]) => { rollbacks.push(args); return {}; } }, true);

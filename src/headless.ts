@@ -1223,7 +1223,6 @@ export async function runHeadless(
     }
     if (notNow !== null) return notNow;
     app.stopping = true;
-    app.idleStopping = true;
     idleStopClaimed = true;
     extensionWork.stopClaimed = true;
     const framework = app.framework;
@@ -1232,6 +1231,7 @@ export async function runHeadless(
     try {
       const notices = framework.getModule('notices');
       if (notices instanceof NoticesModule) void notices.drainHome();
+      (framework.getModule('webui') as WebUiModule | null)?.refuseFromNowOn();
       stopping = framework.stop();
     } catch (err) {
       stopping = Promise.reject(err);

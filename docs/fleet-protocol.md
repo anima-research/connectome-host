@@ -220,7 +220,7 @@ connection carries one request line and gets one answer line, then closes:
   500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
   itself, and such a poll is busy while it lasts. From the claim on, the Web UI
   refuses every message with an error and every page, file and data request with a
-  503. A
+  503, until the host has exited. A
   message still arriving at that moment isn't seen, since the server gets it
   only once it is whole: it is refused, or its connection closes unanswered.
   A WebSocket answer the client is slow to take isn't counted once the host has
@@ -237,15 +237,20 @@ connection carries one request line and gets one answer line, then closes:
   just as by a restart, and counting it would keep the host up for as long
   as the agent sleeps. An agent's `healthSnapshot()` `upcomingWakes` is read
   too, where it is there, for the same kinds. It is absent when an MCPL
-  heartbeat server is configured, whose next tick isn't known here, and that
-  isn't busy: what else the field would list is in the gate's list,
-  `pending-requests` or `provider`. When the gate's list can't be read, the
-  host answers `refused`, `unreadable`.
+  heartbeat server is configured, whose next tick isn't known here, or when
+  agent-framework couldn't read it. Neither is busy: what else the field
+  would list is in the gate's list, `pending-requests` or `provider`. When
+  the gate's list can't be read, the host answers `refused`, `unreadable`.
 - With heartbeat-mcpl 0.4.1, a tick that falls due while the host is down is
   skipped, not made up: the server saves its interval but not its next tick,
   and counts a full interval from each start. So a host stopped more often
   than its interval, such as by a nightly job beside a 24-hour heartbeat,
-  never gets a tick. A reminder that falls due while the host is down isn't
+  never gets a tick. Moving the resident to agent-framework's own heartbeat,
+  `modules.heartbeat`, avoids that
+  ([DEPLOYMENTS.md](./DEPLOYMENTS.md), "Moving a resident off heartbeat-mcpl"):
+  it saves when its next tick is due, and one that falls due while the host is
+  down fires once after the next start. With heartbeat-mcpl, a reminder that
+  falls due while the host is down isn't
   lost: it is saved with its time, and fires once the server is running again
   and may send wakes, a recurring one once for all the times it missed.
   One whose push the host hadn't answered when it stopped is sent again, so

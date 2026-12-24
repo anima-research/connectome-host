@@ -529,7 +529,7 @@ test.concurrent('after the claim, a Web UI message, command, change or read is r
     );
     const read = await fetch(`${tab.origin}/debug/context?injections=1`);
     expect([read.status, await read.json()]).toEqual([503, { error: refused }]);
-    for (const path of ['/quota', '/healthz', '/']) {
+    for (const path of ['/quota', '/healthz', '/', '/assets/app.js', '/curve']) {
       const late = await fetch(`${tab.origin}${path}`);
       expect([late.status, await late.json()], path).toEqual([503, { error: refused }]);
     }
@@ -993,6 +993,31 @@ test.concurrent('against a real agent-framework with the Web UI: busy while its 
     expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
     await host.until(() => host.has('processed-at'), 'the message\'s processing');
     expect((await askOnceQuiet(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
+
+test.concurrent('against a real agent-framework with the Web UI: its pages and messages are refused until the host exits, also once its module has stopped', async () => {
+  const host = start({ FIXTURE_WEB_UI: '1' }, (dir) => writeFileSync(join(dir, 'hold-module-stop'), ''), join(import.meta.dir, 'real-framework-headless-child.ts'));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    expect((await fetch(`${tab.origin}/curve`)).status).toBe(200);
+    const heard = askOnceQuiet(host);
+    await host.until(() => host.has('module-stopping'), 'the teardown of the modules');
+    await Bun.sleep(100);
+    const error = 'the host is stopping, so nothing was done; try again once it is back';
+    for (const path of ['/', '/curve', '/healthz']) {
+      const late = await fetch(`${tab.origin}${path}`);
+      expect([late.status, await late.json()], path).toEqual([503, { error }]);
+    }
+    tab.send({ type: 'user-message', content: 'after the module stopped' });
+    await host.until(() => tab.frames.some((frame) => frame.type === 'error'), 'the refusal');
+    expect(tab.frames.find((frame) => frame.type === 'error')).toEqual({ type: 'error', message: error });
+    host.release('module-stop');
+    expect((await heard).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
     expect(await host.closed).toEqual({ code: 0, signal: null });
   } finally {
     await host.finish();
