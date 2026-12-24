@@ -90,6 +90,33 @@ test('a recipe\'s extension on the real host: busy for work of any strategy inst
   }
 }, 40_000);
 
+test('an armed restart on the real host waits for a recipe extension\'s work, says so once in headless.log, and nothing new starts once it stops', async () => {
+  const run = start('counter');
+  try {
+    await run.until('load-1');
+    run.write('start-review-1-1');
+    await run.until('review-1-1-started');
+    run.write('arm-restart');
+    const waits = 'the armed restart waits for work reported by extension "memory"';
+    const deadline = performance.now() + 10_000;
+    while (!run.read('headless.log').includes(waits)) {
+      if (run.host.exitCode !== null || performance.now() > deadline) throw new Error('the restart never said what it waits for');
+      await Bun.sleep(10);
+    }
+    await Bun.sleep(1_000);
+    expect(run.host.exitCode).toBeNull();
+    expect(run.has('stop-1')).toBe(false);
+    expect(run.read('headless.log').split(waits)).toHaveLength(2);
+    run.write('release-review-1-1');
+    expect(await run.host.exited).toBe(75);
+    expect(run.has('review-1-1-saved')).toBe(true);
+    expect(run.read('stop-1')).toBe('true');
+    expect([run.has('late-1-turned-away'), run.has('late-1-started')]).toEqual([true, false]);
+  } finally {
+    await run.finish();
+  }
+}, 40_000);
+
 test('work a session switch left running keeps the host busy, though the new load of its extension reports none', async () => {
   const run = start('counter');
   try {

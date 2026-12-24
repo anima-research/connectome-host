@@ -13,6 +13,7 @@ for (const [mode, named] of [
   ['operator', 'an operator\'s work'],
   ['subagents', 'subagent runs'],
   ['switch-begun', 'a session switch'],
+  ['extension', 'work that an extension reports'],
 ] as const) {
   test(`a fleet child with ${named} in flight says so in its answer to the switch's quiesce, beside the framework's drained`, async () => {
     const answer = await answerToQuiesce(mode);
@@ -20,6 +21,13 @@ for (const [mode, named] of [
     expect(answer.data).toMatchObject({ drained: true, inFlight: [named] });
   }, 20_000);
 }
+
+test('a fleet child whose extension\'s count can\'t be read answers the switch\'s quiesce as one with nothing in flight', async () => {
+  const answer = await answerToQuiesce('extension-unreadable');
+  expect(answer.ok).toBe(true);
+  expect(answer.data).toMatchObject({ drained: true });
+  expect((answer.data as Record<string, unknown>).inFlight).toBeUndefined();
+}, 20_000);
 
 test('a fleet child holding a text its framework refused says turn work is in flight in its answer to the switch\'s quiesce, though the framework reads drained', async () => {
   const answer = await answerToQuiesce('refused-text', [{ type: 'text', content: 'hello while the framework takes none' }]);

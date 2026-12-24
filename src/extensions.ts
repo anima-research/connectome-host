@@ -90,19 +90,23 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
-  /** Tell `connectome stop-if-idle` how much work the extension has under way,
-   *  over all its instances; what to count is in docs/fleet-protocol.md §1.3.
-   *  Only stop-if-idle reads it: any other stop or restart, an update,
-   *  `--exit-when-idle` and a session switch don't wait for this work. Call it
-   *  before `register()` returns or, if it returns a Promise, as an async one
-   *  does, before that settles. It throws once `register()` has returned
-   *  anything else, another thenable included, or once the host has seen the
-   *  Promise settle, which can be a few microtasks later.
-   *  Absent on older hosts, so call `api.reportWork?.(…)`. */
+  /** Tell the host how much work the extension has under way, over all its
+   *  instances; what to count is in docs/fleet-protocol.md §1.3. While it is
+   *  above 0, `connectome stop-if-idle` is refused as busy, and a restart or an
+   *  update that an agent armed, and `--exit-when-idle`, wait, with no time
+   *  limit. No other stop, no restart a person asks for and no session switch
+   *  waits for this work. A function that throws or returns no count refuses
+   *  stop-if-idle, but holds none of those that wait: the host logs it and goes
+   *  ahead. Call it before `register()` returns or, if it returns a Promise, as
+   *  an async one does, before that settles. It throws once `register()` has
+   *  returned anything else, another thenable included, or once the host has
+   *  seen the Promise settle, which can be a few microtasks later. Absent on
+   *  older hosts, so call `api.reportWork?.(…)`. */
   reportWork(count: () => number): void;
-  /** True once stop-if-idle has claimed the host's stop, which is before any
-   *  module's `stop()` runs: start no work from then on. Read it from `api`
-   *  each time. */
+  /** True once a stop that heeds `reportWork` has begun, which is before any
+   *  module's `stop()` runs: start no work from then on. Those are stop-if-idle,
+   *  a restart or an update that an agent armed, and `--exit-when-idle`. Any
+   *  other stop leaves it false. Read it from `api` each time. */
   readonly stopClaimed: boolean;
 }
 
@@ -147,6 +151,26 @@ export function extensionAtWork(work: ExtensionWork): string | null {
     }
   }
   return atWork;
+}
+
+export interface ExtensionReports {
+  atWork: string[];
+  unreadable: Array<{ extensionName: string; why: string }>;
+}
+
+export function readExtensionReports(work: ExtensionWork): ExtensionReports {
+  const atWork = new Set<string>();
+  const unreadable: ExtensionReports['unreadable'] = [];
+  for (const { extensionName, reporters } of work.loaded) {
+    for (const report of reporters) {
+      try {
+        if (readReport(extensionName, report) > 0) atWork.add(extensionName);
+      } catch (err) {
+        unreadable.push({ extensionName, why: err instanceof Error ? err.message : 'its reportWork function failed' });
+      }
+    }
+  }
+  return { atWork: [...atWork], unreadable };
 }
 
 function readReport(extensionName: string, report: () => unknown): number {

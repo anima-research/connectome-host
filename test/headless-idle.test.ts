@@ -138,7 +138,7 @@ async function idleAfterQuiet(hold: string): Promise<void> {
 }
 
 async function exitAfterQuiet(hold: string): Promise<void> {
-  const released = ['turn', 'gated', 'script', 'queue', 'subagent-active', 'subagent-queued'].includes(hold);
+  const released = ['turn', 'gated', 'script', 'queue', 'subagent-active', 'subagent-queued', 'extension'].includes(hold);
   const { dir, closed, output } = start('quiet-exit', hold, released ? { FIXTURE_HOLD_UNTIL_RELEASED: '1' } : {});
   if (released) {
     await heldFor(dir, closed, CONFIRM_MS);
@@ -162,10 +162,11 @@ const HOLDS = [
   ['wake-gap', "a subagent's end, with its wake a loop pass behind,"],
   ['command', "an operator's command still at work, as /update check reading the registry,"],
   ['credential', 'a credential action still at work, as a refresh asked of the credential monitor,'],
+  ['extension', 'work that an extension reports'],
 ] as const;
 
 for (const [hold, what] of HOLDS) {
-  if (hold !== 'script') {
+  if (hold !== 'script' && hold !== 'extension') {
     test.concurrent(`${what} holds lifecycle idle back until it has been over for the quiet's 500 ms, though every agent reads idle`,
       () => idleAfterQuiet(hold), 15_000);
   }
@@ -176,6 +177,17 @@ for (const [hold, what] of HOLDS) {
 
 test.concurrent('a background script left running doesn\'t hold lifecycle idle: it comes 500 ms after the turn, while the script runs', async () => {
   const { dir, child, closed } = start('quiet-idle', 'script-until-released');
+  try {
+    const idleAt = await firstIdle(dir, closed);
+    expect(idleAt - Number(readFileSync(join(dir, 'turn-ended'), 'utf8'))).toBeGreaterThanOrEqual(CONFIRM_MS);
+  } finally {
+    child.kill('SIGTERM');
+    await closed;
+  }
+}, 15_000);
+
+test.concurrent('work that an extension reports doesn\'t hold lifecycle idle: it comes 500 ms after the turn, while the work goes on', async () => {
+  const { dir, child, closed } = start('quiet-idle', 'extension', { FIXTURE_HOLD_UNTIL_RELEASED: '1' });
   try {
     const idleAt = await firstIdle(dir, closed);
     expect(idleAt - Number(readFileSync(join(dir, 'turn-ended'), 'utf8'))).toBeGreaterThanOrEqual(CONFIRM_MS);

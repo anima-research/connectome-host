@@ -10,6 +10,7 @@ import {
   freshStrategies,
   emptyExtensionRegistry,
   newExtensionWork,
+  readExtensionReports,
   isBuiltinStrategyType,
 } from '../src/extensions.js';
 import { buildFrameworkStrategy } from '../src/framework-strategy.js';
@@ -172,6 +173,26 @@ describe('loadExtensions', () => {
     } finally {
       delete (globalThis as { __firstLoadWork?: number }).__firstLoadWork;
     }
+  });
+
+  test('readExtensionReports names each extension at work once, and an unreadable count hides no other', () => {
+    const work = newExtensionWork();
+    work.loaded.push(
+      { extensionName: 'broken', reporters: [() => { throw new Error('the save failed'); }, () => 1] },
+      { extensionName: 'silent', reporters: [] },
+      { extensionName: 'idle', reporters: [() => 0] },
+      { extensionName: 'busy', reporters: [() => 2, () => 1] },
+      { extensionName: 'busy', reporters: [() => 1] },
+      { extensionName: 'other', reporters: [() => '1'] },
+    );
+    expect(readExtensionReports(work)).toEqual({
+      atWork: ['broken', 'busy'],
+      unreadable: [
+        { extensionName: 'broken', why: 'extension "broken": its reportWork function threw: the save failed' },
+        { extensionName: 'other', why: 'extension "other": its reportWork function returned a value of type string, not a count' },
+      ],
+    });
+    expect(readExtensionReports(newExtensionWork())).toEqual({ atWork: [], unreadable: [] });
   });
 
   test('stopClaimed follows the host for every load, and reportWork takes only a function', async () => {

@@ -163,10 +163,10 @@ export function toolWays(headless: boolean, command = 'connectome'): UpdateWays 
 export const TOOL_WAYS = toolWays(true);
 
 export const QUIET_MOMENT = 'In a quiet moment, nothing that the host counts as in flight is still going here, such ' +
-  'as a turn, subagent run, background script, session switch, operator\'s work or credential action. Each fleet child ' +
-  'that it asks also says that nothing is going there, such as a turn, background script, operator\'s work or ' +
-  'credential action. A child on a release that doesn\'t report its work outside turns says only that its turns and ' +
-  'scripts are done.';
+  'as a turn, subagent run, background script, session switch, operator\'s work, credential action or work that an ' +
+  'extension reports. Each fleet child that it asks also says that nothing is going there, such as a turn, background ' +
+  'script, operator\'s work, credential action or work that an extension reports. A child on a release that doesn\'t ' +
+  'report its work outside turns says only that its turns and scripts are done.';
 
 export const ASKS_NOBODY = 'The switch waits for a quiet moment however long that takes, so it goes only once every ' +
   'host it asked has said that no turn is running there, and it asks nobody.';

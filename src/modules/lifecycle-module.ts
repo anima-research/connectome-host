@@ -236,7 +236,8 @@ export class LifecycleModule implements Module {
         success: true,
         data:
           `A restart is already pending, asked for by ${this.asker(pending, caller)} at ${this.when(pending.requestedAt)} ` +
-          `(reason: ${pending.reason}). It happens once this turn ends and nothing is in flight. ` +
+          `(reason: ${pending.reason}). It happens once this turn ends and nothing is in flight, work that an extension ` +
+          'reports included. ' +
           '`cancel: true` disarms it.',
       };
     }
@@ -286,7 +287,8 @@ export class LifecycleModule implements Module {
     return {
       success: true,
       data:
-        `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight: ` +
+        `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight, ` +
+        'work that an extension reports included: ' +
         `the host exits with code ${SELF_RESTART_EXIT_CODE} for whatever supervises it to start it again, and if nothing does, ` +
         'it stays down until someone starts it. With prompt caching on, a restart that picks up changed tools or a ' +
         'changed system prompt writes your prompt cache afresh on your first turn after it. ' +

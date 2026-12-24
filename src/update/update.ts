@@ -54,7 +54,7 @@ export interface UpdateHost {
 
 export interface HostStop {
   supervised: boolean;
-  stop(reason: string, farewell: string): void;
+  stop(reason: string, farewell: string, armed: boolean): void;
   stopping?(): boolean;
 }
 
@@ -740,7 +740,7 @@ export class HostUpdate {
         : `Stopping to ${going}. The host's next start does it, and a service set up for updates starts the host by ` +
           'itself.') +
       (unsynced !== null ? ` ${unsyncedText(unsynced)}` : '');
-    stopper.stop(`update: ${going}`, farewell);
+    stopper.stop(`update: ${going}`, farewell, this.trying);
     return done(farewell);
   }
 

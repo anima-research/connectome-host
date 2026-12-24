@@ -40,7 +40,7 @@ import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
-import { extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
+import { extensionAtWork, extensionsWithoutReport, newExtensionWork, readExtensionReports } from './extensions.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
 import { type IncomingCommand, matchesSubscription } from './modules/fleet-types.js';
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
@@ -88,6 +88,7 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 
 const LOG_FLUSH_LIMIT_MS = 2_000;
 const EXITING_FLUSH_MS = 50;
+const EXTENSION_WAIT_LOG_MS = 60_000;
 
 const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
   'subscribe', 'describe', 'request-lessons', 'request-workspace-mounts', 'request-workspace-tree', 'request-workspace-file',
@@ -915,7 +916,7 @@ export async function runHeadless(
         try {
           const data = await (asked === 'quiesce' ? trackOperatorWork(app, "the release switch's quiesce", answering) : answering);
           const turnWork = data.drained === true && turnWorkInFlight() ? ['turn work'] : [];
-          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns()] : [];
+          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns(), ...extensionWorkForSwitch(cmd.request)] : [];
           reply({ type: 'update-response', corrId: cmd.corrId, ok: true, data: inFlight.length > 0 ? { ...data, inFlight } : data });
         } catch (error) {
           reply({ type: 'update-response', corrId: cmd.corrId, ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -977,6 +978,38 @@ export async function runHeadless(
     !turnWorkInFlight() && workBesideTurns().length === 0 && app.framework.getHostModeStatus().drained;
   const nothingInFlight = (): boolean =>
     quietButScripts() && app.framework.getHostModeStatus().backgroundScripts === 0;
+
+  let extensionWaitLogged = { request: '', names: '', at: 0 };
+  const unreadableLogged = new Set<string>();
+  const extensionsHold = (request: string, what: string, holding: (names: string) => string): boolean => {
+    const { atWork, unreadable } = readExtensionReports(extensionWork);
+    for (const { extensionName, why } of unreadable) {
+      const key = `${request} ${extensionName}`;
+      if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
+      unreadableLogged.add(key);
+    }
+    if (atWork.length === 0) return false;
+    const names = atWork.map((name) => `extension "${name}"`).join(', ');
+    const last = extensionWaitLogged;
+    const now = performance.now();
+    if (request !== last.request || (names !== last.names && now - last.at >= EXTENSION_WAIT_LOG_MS)) {
+      extensionWaitLogged = { request, names, at: now };
+      log(holding(names));
+    }
+    return true;
+  };
+  const extensionsHoldExit = (): boolean => {
+    const restart = selfRestart.armedRequest();
+    const update = restart === null ? hostUpdate.armedSwitch() : null;
+    const [request, what] = restart !== null ? [`restart ${restart.requestedAt}`, 'the armed restart']
+      : update !== null ? [`update ${update.since}`, `[update] the armed restart onto ${update.to}`]
+        : ['exit-when-idle', '--exit-when-idle'];
+    return extensionsHold(request, what, (names) => `${what} waits for work reported by ${names}`);
+  };
+  const extensionWorkForSwitch = (request: unknown): string[] => {
+    const what = `[update] the switch to ${(request as { to: string }).to} that this host's parent asks about`;
+    return extensionsHold(what, what, (names) => `${what} hears of work reported by ${names}`) ? ['work that an extension reports'] : [];
+  };
 
   const server: Server = createServer((socket) => {
     if (currentClient) {
@@ -1314,7 +1347,11 @@ export async function runHeadless(
   process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });
   hostUpdate.attachStop({
     supervised: true,
-    stop: (reason, farewell) => { log(farewell); void gracefulShutdown(reason, RESTART_EXIT_CODE); },
+    stop: (reason, farewell, armed) => {
+      log(farewell);
+      if (armed) extensionWork.stopClaimed = true;
+      void gracefulShutdown(reason, RESTART_EXIT_CODE);
+    },
     stopping: () => app.stopping === true,
   });
 
@@ -1352,7 +1389,7 @@ export async function runHeadless(
       if (armed !== windowArmed) { windowArmed = armed; idleSince = 0; exitSince = 0; }
       const turnWork = turnWorkInFlight();
       const quiet = !turnWork && hadAtLeastOneInference && allIdle && quietButScripts();
-      const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight();
+      const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight() && !extensionsHoldExit();
       // One reading of the clock, after what it times: idleSince is never earlier than turnWorkDoneSince, so an
       // idle due at this poll finds its turn-work-done due too, and comes after it. The monotonic clock: these
       // stamps are only compared with each other, and a wall-clock step back would otherwise hold the
@@ -1387,13 +1424,14 @@ export async function runHeadless(
       if (now - exitSince < IDLE_CONFIRM_MS || !idleEmitted) return;
       if (restartArmed) {
         clearInterval(idlePoll);
+        extensionWork.stopClaimed = true;
         void gracefulShutdown('self-restart', SELF_RESTART_EXIT_CODE);
         return;
       }
       if (updateArmed) {
         const since = hostUpdate.armedSwitch()?.since ?? '';
         if (hostUpdate.armedDue()) {
-          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight();
+          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight() && !extensionsHoldExit();
           void hostUpdate.runArmed(quietNow).then(
             (answer) => { if (!answer.done) logTry(since, answer.lines.join(' ')); },
             (err) => { logTry(since, `The armed update's try failed: ${String(err)}`); },
@@ -1403,6 +1441,7 @@ export async function runHeadless(
       }
       if (opts.exitWhenIdle) {
         clearInterval(idlePoll);
+        extensionWork.stopClaimed = true;
         void gracefulShutdown('exit-when-idle');
       }
     }, 100);

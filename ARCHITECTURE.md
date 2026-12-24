@@ -146,7 +146,8 @@ A recipe is JSON; the full key set is typed and validated by one schema in
 - **Extensions.** `extensions` maps names to local modules that register
   extra context strategies or framework modules; they run in-process against
   the host's own `@animalabs/*` copies. Each can report its own work, for
-  `connectome stop-if-idle` (docs/fleet-protocol.md §1.3).
+  `connectome stop-if-idle` and for an agent's armed restart or update, which
+  wait for it (docs/fleet-protocol.md §1.3).
 
 ## Providers
 

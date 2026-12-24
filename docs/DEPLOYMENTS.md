@@ -621,6 +621,13 @@ again to a fleet child whose socket another client took, and a child's socket
 keeps one client. So a person connected to a fleet child's socket loses that
 connection at each try. That goes on until the restart goes ahead, or until the
 agent's `lifecycle--update cancel` or the person's own Restart ends the wait.
+The agent's restart also waits while a recipe extension, here or on a fleet
+child, reports work under way, and so does its plain `lifecycle--restart`, for
+this host's extensions. There is no time limit. `headless.log` names the
+extension (`waits for work reported by extension "…"`). If the extension hangs,
+stop the host the ordinary way. For an update, the person's own Restart also
+goes ahead: it doesn't wait for this work. An extension whose count can't be
+read is logged and holds neither (docs/fleet-protocol.md §1.3).
 
 **Updating.** Update, Restart (with its three ways on when turns don't end) and
 Go back are each an `/update` command, and in the Web UI a button. Restart's and

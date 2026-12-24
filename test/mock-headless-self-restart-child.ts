@@ -3,13 +3,15 @@ import type { AppContext } from '../src/index.ts';
 import { selfRestart } from '../src/self-restart.ts';
 import { CredentialMonitor } from '../src/credential-state.ts';
 import { hostUpdate } from '../src/update/update.ts';
+import { newExtensionWork } from '../src/extensions.ts';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MODES = ['self-restart', 'sigterm-first', 'exit-when-idle', 'held', 'cancel-in-wait', 'arm-after-idle', 'arm-step-back', 'late-arm-gap', 'unseen-turn',
   'quiet-exit', 'quiet-idle', 'text-exit'];
 const HOLDS = ['turn', 'gated', 'parked', 'script', 'late-script', 'script-until-released', 'queue', 'subagent-active', 'subagent-queued', 'subagent-streaming', 'wake-gap',
-  'command', 'credential'];
+  'command', 'credential', 'extension', 'extensions-in-turn', 'extension-unreadable', 'extension-silent'];
+const HOLD_NOTHING = ['extension-unreadable', 'extension-silent'];
 const TURN_WORK = ['turn', 'gated', 'parked', 'queue', 'wake-gap'];
 const mode = process.argv[2];
 if (!MODES.includes(mode)) throw new Error('Unknown self-restart fixture mode');
@@ -97,6 +99,21 @@ const holding = (kind: string): boolean => {
   return hold === kind && Date.now() < heldUntil;
 };
 
+const extensionWork = newExtensionWork();
+if (hold === 'extension') extensionWork.loaded.push({ extensionName: 'memory', reporters: [() => 0, () => (holding('extension') ? 2 : 0)] });
+if (hold === 'extensions-in-turn') {
+  for (const [turn, extensionName] of ['memory', 'reviews'].entries()) {
+    extensionWork.loaded.push({
+      extensionName, reporters: [() => (holding('extensions-in-turn') && Math.floor(Date.now() / 150) % 2 === turn ? 1 : 0)],
+    });
+  }
+}
+let asked = 0;
+if (hold === 'extension-unreadable') {
+  extensionWork.loaded.push({ extensionName: 'memory', reporters: [() => { throw new Error(`the save failed, look ${++asked}`); }] });
+}
+if (hold === 'extension-silent') extensionWork.loaded.push({ extensionName: 'memory', reporters: [] });
+
 const arm = () => {
   selfRestart.arm(dataDir, { requestedAt: new Date().toISOString(), reason: 'fixture restart', requestedBy: 'fixture' });
   writeFileSync(join(dataDir, 'armed'), 'yes');
@@ -122,7 +139,7 @@ const startTurn = () => {
   setTimeout(() => {
     agent.state.status = 'idle';
     if (quiet) writeFileSync(join(dataDir, 'turn-ended'), String(Date.now()));
-    if (hold) {
+    if (hold && !HOLD_NOTHING.includes(hold)) {
       heldFrom = Date.now();
       heldUntil = heldFrom + (hold === 'wake-gap' ? 1800 : hold === 'late-script' ? 1200 : 1000);
     }
@@ -277,6 +294,7 @@ const framework = (agents: Array<{ name: string; state: { status: string } }> = 
       : [],
     async stop() {
       const early = quiet ? Date.now() < quietFrom + 540 : heldUntil > 0 && Date.now() < heldUntil + 540;
+      writeFileSync(join(dataDir, 'claimed'), String(extensionWork.stopClaimed));
       writeFileSync(join(dataDir, 'stopped'), `${agent.state.status}${early ? ' in-flight' : ''}`);
     },
   };
@@ -284,11 +302,12 @@ const framework = (agents: Array<{ name: string; state: { status: string } }> = 
 const unnamed = process.env.FIXTURE_UNNAMED_AGENT === '1';
 const app: {
   recipe: unknown; agentName: string; framework: ReturnType<typeof framework>; onFrameworkReplaced?: () => void; switching?: boolean;
-  credentials?: CredentialMonitor;
+  credentials?: CredentialMonitor; extensionWork: typeof extensionWork;
 } = {
   recipe: { name: 'Self-restart test', agent: unnamed ? {} : { name: 'fixture' } },
   agentName: unnamed ? 'imported-name' : 'fixture',
   framework: framework(),
+  extensionWork,
   ...(hold === 'credential' ? {
     credentials: new CredentialMonitor({
       source: { provider: 'fixture', canRefresh: () => true, refresh: operatorWorkSettles },

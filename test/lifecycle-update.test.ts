@@ -203,9 +203,9 @@ function residentHost(options: {
 
 const text = (result: ToolResult): string => String(result.success ? result.data : result.error);
 const QUIET = 'first quiet moment. In a quiet moment, nothing that the host counts as in flight is still going here, ' +
-  'such as a turn, subagent run, background script, session switch, operator\'s work or credential action. Each fleet ' +
-  'child that it asks also says that nothing is going there, such as a turn, background script, operator\'s work or ' +
-  'credential action. A child on a release that doesn\'t report its work outside turns says only that its turns and ' +
+  'such as a turn, subagent run, background script, session switch, operator\'s work, credential action or work ' +
+  'that an extension reports. Each fleet child that it asks also says that nothing is going there, such as a turn, ' +
+  'background script, operator\'s work, credential action or work that an extension reports. A child on a release that doesn\'t report its work outside turns says only that its turns and ' +
   'scripts are done.';
 const RETRY = 'A try that finds something still going waits at least a minute before the next.';
 const UNASKED = 'A turn that a fleet child begins after the switch last asked its children isn\'t waited for.';
@@ -283,7 +283,7 @@ for (const [kind, options, command] of [
       'The person who runs your host can\'t call this tool']) {
       expect(description).toContain(words);
     }
-    for (const words of ['SIGKILL', '2 min', 'operator\'s work or credential action']) expect(description).not.toContain(words);
+    for (const words of ['SIGKILL', '2 min', 'operator\'s work, credential action']) expect(description).not.toContain(words);
   });
 }
 
