@@ -35,12 +35,14 @@ describe('modelThinking', () => {
     expect(modelThinking(model)).toEqual(facts);
   });
 
-  test("records Opus 5.6 as Opus 5.5, from Anthropic's docs and not measured, with the window they give", () => {
-    for (const model of ['claude-opus-5-6', 'claude-opus-5-6-20261221', 'claude-opus-5-6[1m]', 'anthropic.claude-opus-5-6']) {
+  test("records Opus 5.6 and Sonnet 5.6 as the 5.5 models, from Anthropic's docs and not measured, with the window they give", () => {
+    for (const model of ['claude-opus-5-6', 'claude-opus-5-6-20261221', 'claude-opus-5-6[1m]', 'anthropic.claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-6-20261221']) {
       expect([model, modelThinking(model)]).toEqual([model, BOUND]);
     }
-    expect(thinkingBindingSettings('claude-opus-5-6', 'anthropic'))
-      .toEqual({ thinkingBinding: { binds: true, dropBlock: true }, physicalWindowTokens: 1_000_000 });
+    for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect(thinkingBindingSettings(model, 'anthropic'))
+        .toEqual({ thinkingBinding: { binds: true, dropBlock: true }, physicalWindowTokens: 1_000_000 });
+    }
   });
 
   test.each([
@@ -68,7 +70,7 @@ describe('modelThinking', () => {
   });
 
   test.each([
-    'claude-opus-5-7', 'claude-opus-5-50', 'claude-fable-5-3', 'claude-fable-5-10', 'claude-sonnet-5-6', 'claude-haiku-5-6',
+    'claude-opus-5-7', 'claude-opus-5-50', 'claude-fable-5-3', 'claude-fable-5-10', 'claude-sonnet-5-7', 'claude-haiku-5-6',
     'claude-mythos-5-3', 'claude-opus-6', 'claude-opus-4-9', 'bedrock:claude-opus-5-7', 'claude-5-opus',
   ])('records %s, which it doesn\'t name, as binding without the control', (model) => {
     expect(modelThinking(model)).toEqual(UNREACHED);
@@ -87,7 +89,7 @@ describe('LoggingAnthropicAdapter.withBinding', () => {
   const request = (model: string, more: Record<string, unknown> = {}) =>
     ({ messages: [], model, maxTokens: 1024, ...more }) as ProviderRequest;
 
-  test.each(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])(
+  test.each(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'])(
     "sends %s, which thinks with no config, an 'omitted' adaptive config with the control when there's none",
     (model) => {
       const req = request(model);

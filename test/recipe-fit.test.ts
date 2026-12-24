@@ -477,11 +477,11 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     for (const id of ['claude-fable-5-3', 'claude-mythos-5-3']) expect([id, getDefaultModelLimits(id)]).toEqual([id, undefined]);
   });
 
-  test('the Opus 5.6 row gives a 1,000,000-token window and 128,000 tokens of output, by id and dated id; a later version has none', () => {
-    for (const id of ['claude-opus-5-6', 'claude-opus-5-6-20261221']) {
+  test('the Opus 5.6 and Sonnet 5.6 rows give a 1,000,000-token window and 128,000 tokens of output, by id and dated id; a later version has none', () => {
+    for (const id of ['claude-opus-5-6', 'claude-opus-5-6-20261221', 'claude-sonnet-5-6']) {
       expect([id, getDefaultModelLimits(id)]).toEqual([id, { maxContextTokens: 1_000_000, maxOutputTokens: 128_000 }]);
     }
-    expect(getDefaultModelLimits('claude-opus-5-7')).toBeUndefined();
+    for (const id of ['claude-opus-5-7', 'claude-sonnet-5-7']) expect([id, getDefaultModelLimits(id)]).toEqual([id, undefined]);
   });
 
   test('the default recipe, which no loader checks, fits every model the table holds', () => {
