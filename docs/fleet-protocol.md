@@ -359,7 +359,9 @@ children, and stops them as before.
 restart waits for work reported by extension "memory"`, once when the wait
 begins, and again at most once a minute if another extension is at work by then.
 A count that can't be read is logged once for each extension and each restart or
-update armed. A fleet child's own `headless.log` names its extension.
+update armed. A fleet child's own `headless.log` names its extension. The child
+knows an update only by its release, so it may not log these lines again when an
+update is cancelled and armed again for the same release.
 
 ```ts
 export function register(api: ExtensionApi) {
