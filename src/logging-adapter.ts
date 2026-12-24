@@ -113,9 +113,9 @@ export function sendsDropControl(model: string): boolean {
 /** Whether `model` returns the notes it writes between tool calls ("found X,
  *  checking Y next") as signed `thinking` blocks instead of `text`, and
  *  accepts `thinking.display: 'updates'` to get their text back: Fable 5,
- *  5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5.5 and Sonnet 5.5 (Anthropic's
- *  migration docs; on Opus 5.5 and Sonnet 5.5, notes longer than a sentence
- *  or two; on Fable 5.2, its prompting guide, and the API took 'updates' on
+ *  5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5.5 and 5.6 and Sonnet 5.5 (Anthropic's
+ *  migration docs; on Opus 5.5 and 5.6 and Sonnet 5.5, notes longer than a
+ *  sentence or two; on Fable 5.2, its prompting guide, and the API took 'updates' on
  *  2026-11-09; on Mythos 5.2, untried, the same guide, which covers both
  *  models though its sentence on the notes names Fable 5.2). Thinking
  *  can't be turned off on any of them, and under the default display
@@ -126,7 +126,7 @@ export function sendsDropControl(model: string): boolean {
  *  marker ([1m]), but not with a version: a digit (`opus-5-50`) or a hyphen
  *  and one or two digits (`fable-5-3`, `fable-5-10`). */
 export function modelReturnsNotesInThinking(model: string): boolean {
-  return /claude-(fable-5(-[12])?|mythos-5-[12]|opus-5-5|sonnet-5-5)(?!\d|-\d{1,2}(?!\d))/.test(model);
+  return /claude-(fable-5(-[12])?|mythos-5-[12]|opus-5-[56]|sonnet-5-5)(?!\d|-\d{1,2}(?!\d))/.test(model);
 }
 
 /** What a model does with its signed thinking (anima-research/context-manager#155). */
@@ -158,6 +158,11 @@ const MODEL_THINKING: ReadonlyArray<readonly [string, ModelThinking]> = [
   // "> 1000000 maximum".
   ['fable-5-2', BINDS_WITH_CONTROL],
   ['fable-5-1', BINDS_WITH_CONTROL],
+  // Opus 5.6: from Anthropic's docs, read 2026-12-24, and not measured. They
+  // say it runs the prefix check, with a 400 by default where one fails,
+  // takes the control, and always thinks; its window is 1M by its docs page,
+  // not by a refusal.
+  ['opus-5-6', BINDS_WITH_CONTROL],
   ['opus-5-5', BINDS_WITH_CONTROL],
   ['sonnet-5-5', BINDS_WITH_CONTROL],
   ['haiku-5-5', BINDS_WITH_CONTROL],

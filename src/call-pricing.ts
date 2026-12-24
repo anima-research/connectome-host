@@ -6,19 +6,19 @@
  * authoritative usage buckets. Cache creation MUST remain split by TTL:
  * Anthropic bills 5m writes at 1.25x input and 1h writes at 2x input.
  *
- * Anthropic bills cache READS at 0.1x input on every model but six: Claude
+ * Anthropic bills cache READS at 0.1x input on every model but seven: Claude
  * Fable 5.1 and Claude Mythos 5.1 read at 0.025x ($0.25/MTok), a quarter of
  * the 5 pair's rate, Claude Fable 5.2 and Claude Mythos 5.2 at 0.025x too
- * ($0.20/MTok), and Claude Opus 5.5 and Claude Sonnet 5.5 at 0.05x ($0.20
- * and $0.10/MTok). This table gives all but Sonnet 5.5 their rates, and
- * Sonnet 5.5 0.1x: see the Sonnet 5 entry.
+ * ($0.20/MTok), and Claude Opus 5.5, Claude Opus 5.6 and Claude Sonnet 5.5
+ * at 0.05x ($0.20, $0.20 and $0.10/MTok). This table gives all but Sonnet 5.5
+ * their rates, and Sonnet 5.5 0.1x: see the Sonnet 5 entry.
  *
  * Source: https://platform.claude.com/docs/en/about-claude/pricing
  */
 
 import type { CallCostBreakdown } from './web/protocol.js';
 
-export const ANTHROPIC_PRICING_VERSION = 'anthropic-public-2026-10-19-5-2';
+export const ANTHROPIC_PRICING_VERSION = 'anthropic-public-2026-12-24-opus-5-6';
 
 const DEFAULT_CACHE_READ_MULTIPLIER = 0.1;
 
@@ -101,9 +101,9 @@ function anthropicBaseRate(model: string, promptTokens: number): BaseRate | unde
   // Fable 5 and Mythos 5 share pricing.
   if (starts(model, 'claude-fable-5', 'claude-mythos-5')) return rate(10, 50);
 
-  // Opus 5.5 before the Opus 5 group, whose 'claude-opus-5' prefix also
-  // matches it: $4/$20, cache reads $0.20 (0.05x).
-  if (starts(model, 'claude-opus-5-5')) return rate(4, 20, 0.05);
+  // Opus 5.5 and 5.6 before the Opus 5 group, whose 'claude-opus-5' prefix
+  // also matches them: $4/$20, cache reads $0.20 (0.05x).
+  if (starts(model, 'claude-opus-5-5', 'claude-opus-5-6')) return rate(4, 20, 0.05);
 
   if (starts(model,
     'claude-opus-5',
