@@ -1111,8 +1111,9 @@ export async function runHeadless(
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    if (extensionsUnreported().length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
+    if (app.switching) return null;
+    if (extensionsUnreported().length > 0) return 'extensions';
     const notices = app.framework.getModule('notices');
     if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
     return null;
@@ -1210,6 +1211,7 @@ export async function runHeadless(
 
   const decideIdleStop = (): IdleStopDecision => {
     if (app.stopping) return { result: 'refused', reason: 'stopping' };
+    if (!idleStopQuietNow()) idleStopQuietSince = 0;
     let notNow: IdleStopNotNow | null;
     try {
       const unsupported = idleStopUnsupported();

@@ -193,6 +193,38 @@ describe('loadExtensions', () => {
     expect(extensionsWithoutReport(['a'], work)).toEqual(['a']);
   });
 
+  test('reportWork throws once register() has settled, whether it returned, resolved or rejected, and a later load can still report', async () => {
+    const path = writeExtension('late-report.mjs', `
+      export function register(api, config) {
+        config.apis.push(api);
+        if (config.how === 'returns') { api.reportWork(() => 0); return; }
+        return (async () => {
+          await Bun.sleep(5);
+          api.reportWork(() => 0);
+          if (config.how === 'rejects') throw new Error('no database');
+        })();
+      }
+    `);
+    const work = newExtensionWork();
+    const apis: Array<{ reportWork(count: () => number): void }> = [];
+    const load = (how: string) => loadExtensions(
+      { ...validateRecipe(baseRecipe()), extensions: { a: { kind: 'module', path, config: { apis, how } } } } as unknown as Recipe, work);
+    const allLate = () => {
+      for (const api of apis) expect(() => api.reportWork(() => 1)).toThrow(/extension "a": reportWork was called after register\(\) had finished/);
+    };
+    await load('returns');
+    allLate();
+    const second = load('resolves');
+    while (apis.length < 2) await Bun.sleep(1);
+    expect(() => apis[0]!.reportWork(() => 1)).toThrow(/after register\(\) had finished/);
+    await second;
+    allLate();
+    await expect(load('rejects')).rejects.toThrow(/register\(\) threw: no database/);
+    allLate();
+    expect(work.loaded.map((each) => each.reporters.length)).toEqual([1, 1, 1]);
+    expect(extensionAtWork(work)).toBeNull();
+  });
+
   test('freshStrategies builds a strategy per call and refuses a registered factory that returns one again', async () => {
     const path = writeExtension('memo.mjs', `
       export function register(api) {

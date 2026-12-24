@@ -174,7 +174,8 @@ connection carries one request line and gets one answer line, then closes:
   idle and nothing in flight, a background script included) since it last saw
   work: an inference start, a text, a command that isn't a read, work an
   extension reports, a session switch's new framework, or a gap of over
-  300 ms between its samples. Quiet
+  300 ms between its samples. A request looks for the same work as a sample
+  does, so work that only a request saw restarts the quiet too. Quiet
   doesn't need a turn to have happened first. The host keeps serving and
   arms nothing.
 - `command` covers a line the current `ipc.sock` client has begun and not
@@ -288,6 +289,9 @@ connection carries one request line and gets one answer line, then closes:
   started first), `exit-when-idle`, `fleet`, `extensions`,
   `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
   count the host reads can't be read.
+- While a session switch is under way, `extensions` and `notices-home-failed`
+  aren't answered: the switch loads the extensions again and makes a new
+  notices home, so the host is `busy` until it has finished.
 - `extensions` is a recipe extension that registered no report of its work
   (§1.3), so the host can't tell whether it is busy. `headless.log` names it.
   An extension whose report throws, or isn't a count, is `unreadable`, and the
@@ -296,8 +300,9 @@ connection carries one request line and gets one answer line, then closes:
   restart or a session switch: its journal couldn't be started or written, or
   it met another error while handling a notice. A notice it accepted may then
   be missing from the journal or still `intent` there, and any queued behind it
-  were skipped, so `closed` would hide that. The host answers this whatever it
-  has in flight. Its output has a `[notices:home] delivery disabled`
+  were skipped, so `closed` would hide that. The host answers this whatever
+  else it has in flight but a session switch. Its output has a
+  `[notices:home] delivery disabled`
   line with the cause; keep the journal, then stop the host the ordinary way. A
   send that failed or timed out isn't this, since the journal says so, and nor
   is a notice dropped because the queue was full, which was never accepted.
@@ -327,7 +332,12 @@ connection carries one request line and gets one answer line, then closes:
 ### 1.3 What a recipe extension reports
 
 An extension runs its own code, so the host can't see whether it is busy. It
-says so itself, in its `register(api, config)`:
+says so itself, in its `register(api, config)`. Only `connectome stop-if-idle`
+reads what it reports. Nothing else that stops the host or its framework waits
+for that work: not SIGTERM, SIGINT, `shutdown` or `/quit`, not an update's
+switch, not a session switch. Nor do an agent's armed self-restart or update and
+`--exit-when-idle`, which wait for quiet but don't count this work as a break
+in it.
 
 ```ts
 export function register(api: ExtensionApi) {
@@ -376,9 +386,10 @@ for granted:
   record when the other's succeeds. An extension that retries must keep track of
   each unsaved result, and not clear one shared flag when any save succeeds.
 
-The host asks every function that every extension registered, in the
-synchronous step that decides, unless it has already found other work in
-flight. Above 0 from any of them is `busy`, `extension`. An extension that
+The host asks the functions that every extension registered in the
+synchronous step that decides. It may ask them while other work is in flight,
+and it may answer with that work's reason without asking them. Above 0 from any
+of them is `busy`, `extension`. An extension that
 registered none is `refused`, `extensions`, even if it registers no module or
 strategy, since it still runs code. A function that throws, or returns anything
 but a whole number of 0 or more (a promise included), is `refused`,
@@ -394,16 +405,20 @@ What the author must keep to:
   agent's next turn: that would keep the host up without end.
 - **Cover every instance.** The host makes a strategy for the agent and one
   for each fork, and several can be alive in one agent, so keep the count in
-  `register()`, not in one instance. A session switch calls `register()`
+  `register()`, not in one instance, and call `api.reportWork` there: once
+  `register()` has returned, or its promise has settled, `api.reportWork`
+  throws. A session switch calls `register()`
   again, on a module the runtime has already loaded. The host goes on asking
   the functions of the loads before it until the process ends, so work that
   outlived the old session's stop still counts, and a count that is never
   lowered, or a failed save never made good, keeps this path from stopping
   the host until it is restarted.
 - **Answer synchronously and cheaply,** without starting anything: return a
-  counter. While nothing else is in flight, a host that could stop this way also
-  asks about ten times a second, so work it saw end restarts the 500 ms of
-  quiet. Work shorter than that can go unseen by those samples, so the quiet is
+  counter. A host that could stop this way also asks about ten times a second,
+  so work it saw end restarts the 500 ms of quiet. It pauses that while an agent
+  isn't idle or a turn, a queued event, a script or a subagent, for example, is
+  under way, but not for a Web UI request, a notice or context maintenance. Work
+  shorter than that can go unseen by those samples, so the quiet is
   no substitute for the count.
 - **Never say 0 after a failed save.** Go on counting while the extension
   retries, and throw once it has given up, until the result is saved after all.

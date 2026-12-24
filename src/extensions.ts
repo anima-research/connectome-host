@@ -91,6 +91,9 @@ export interface ExtensionApi {
   registerModule(factory: ModuleFactory): void;
   /** Tell `connectome stop-if-idle` how much work the extension has under way,
    *  over all its instances; what to count is in docs/fleet-protocol.md §1.3.
+   *  Only stop-if-idle reads it: any other stop or restart, an update,
+   *  `--exit-when-idle` and a session switch don't wait for this work. Call it
+   *  before `register()` returns or its promise settles; after that it throws.
    *  Absent on older hosts, so call `api.reportWork?.(…)`. */
   reportWork(count: () => number): void;
   /** True once stop-if-idle has claimed the host's stop, which is before any
@@ -227,6 +230,7 @@ async function loadOneExtension(
 
   const config = ext.config ?? {};
   const loaded: LoadedExtension = { extensionName: name, reporters: [] };
+  let registering = true;
   const api: ExtensionApi = {
     registerStrategy(type, factory) {
       if (typeof type !== 'string' || !type) {
@@ -254,6 +258,9 @@ async function loadOneExtension(
       registry.modules.push({ extensionName: name, factory, config });
     },
     reportWork(count) {
+      if (!registering) {
+        throw new Error(`extension "${name}": reportWork was called after register() had finished; call it from register(), once for all instances`);
+      }
       if (typeof count !== 'function') {
         throw new Error(`extension "${name}": reportWork requires a function that returns a count`);
       }
@@ -273,5 +280,7 @@ async function loadOneExtension(
       `${err instanceof Error ? err.message : String(err)}`,
       { cause: err },
     );
+  } finally {
+    registering = false;
   }
 }

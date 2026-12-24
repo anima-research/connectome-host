@@ -788,6 +788,68 @@ test.concurrent('an extension that reports work is busy, extension, whichever of
   }
 }, 20_000);
 
+test.concurrent('work that only a request sees, between two samples, restarts the 500 ms of quiet', async () => {
+  const host = start({ FIXTURE_CONFIG: 'extension-work' });
+  try {
+    await host.listening();
+    for (const [kind, result, reason] of [
+      ['first-count', 'busy', 'extension'], ['count-threw', 'refused', 'unreadable'], ['script', 'busy', 'script'],
+    ] as const) {
+      for (let round = 0; round < 3; round++) {
+        await Bun.sleep(700);
+        host.hold(kind);
+        expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result, reason });
+        host.release(kind);
+        expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'not-yet-quiet' });
+      }
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+for (const [reason, env, prepare] of [
+  ['extensions', { FIXTURE_CONFIG: 'extension-work' }, (dir: string) => writeFileSync(join(dir, 'silent-extension'), '')],
+  ['notices-home-failed', { FIXTURE_CONFIG: 'notices-home' }, (dir: string) => {
+    mkdirSync(join(dir, HOME_DIRECTORY));
+    chmodSync(join(dir, HOME_DIRECTORY), 0o755);
+  }],
+] as const) {
+  test.concurrent(`a session switch under way is busy, switch, rather than refused, ${reason}, which the switch can change`, async () => {
+    const host = start(env, (dir) => { prepare(dir); writeFileSync(join(dir, 'hold-switching'), ''); });
+    try {
+      await host.listening();
+      await Bun.sleep(700);
+      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'switch' });
+      expect(host.log()).not.toContain('no api.reportWork');
+      host.release('switching');
+      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason });
+      expect(host.stopCalls()).toBe(0);
+    } finally {
+      await host.finish();
+    }
+  }, 20_000);
+}
+
+for (const [env, reason] of [
+  [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],
+  [{ FIXTURE_CONFIG: 'fleet' }, 'fleet'],
+  [{ FIXTURE_CONFIG: 'conversations' }, 'conversations'],
+] as const) {
+  test.concurrent(`a refusal no session switch can change (${reason}) stays one while a switch is under way`, async () => {
+    const host = start(env, (dir) => writeFileSync(join(dir, 'hold-switching'), ''));
+    try {
+      await host.listening();
+      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason });
+    } finally {
+      await host.finish();
+    }
+  }, 20_000);
+}
+
 test.concurrent('an extension whose function throws or returns no count is refused unreadable, also beside one at work, and the host keeps serving', async () => {
   const host = start({ FIXTURE_CONFIG: 'extension-work' });
   try {
