@@ -406,10 +406,11 @@ What the author must keep to:
 - **Cover every instance.** The host makes a strategy for the agent and one
   for each fork, and several can be alive in one agent, so keep the count in
   `register()`, not in one instance, and call `api.reportWork` there,
-  before it returns or, if it returns a promise, before that settles.
-  `api.reportWork` throws once a synchronous `register()` has returned, or once
-  the host has seen the promise settle. That can be a few microtasks after it
-  settled, and a call in between is still accepted. A session switch calls
+  before it returns or, if it returns a Promise, as an async one does, before
+  that settles. `api.reportWork` throws once `register()` has returned anything
+  else, another thenable included, or once the host has seen the Promise
+  settle. That can be a few microtasks after it settled, and a call in between
+  is still accepted. A session switch calls
   `register()` again, on a module the runtime has already loaded. The host goes on asking
   the functions of the loads before it until the process ends, so work that
   outlived the old session's stop still counts, and a count that is never

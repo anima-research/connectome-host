@@ -38,6 +38,7 @@
 
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { types } from 'node:util';
 import type { ContextStrategy, Module } from '@animalabs/agent-framework';
 import type { Recipe, RecipeExtension, RecipeStrategy } from './recipe.js';
 
@@ -93,9 +94,10 @@ export interface ExtensionApi {
    *  over all its instances; what to count is in docs/fleet-protocol.md §1.3.
    *  Only stop-if-idle reads it: any other stop or restart, an update,
    *  `--exit-when-idle` and a session switch don't wait for this work. Call it
-   *  before `register()` returns or, if it returns a promise, before that
-   *  settles. It throws once a synchronous `register()` has returned, or once
-   *  the host has seen the promise settle, which can be a few microtasks later.
+   *  before `register()` returns or, if it returns a Promise, as an async one
+   *  does, before that settles. It throws once `register()` has returned
+   *  anything else, another thenable included, or once the host has seen the
+   *  Promise settle, which can be a few microtasks later.
    *  Absent on older hosts, so call `api.reportWork?.(…)`. */
   reportWork(count: () => number): void;
   /** True once stop-if-idle has claimed the host's stop, which is before any
@@ -276,8 +278,8 @@ async function loadOneExtension(
   work.loaded.push(loaded);
   try {
     const result = (register as (api: ExtensionApi, config: Record<string, unknown>) => unknown)(api, config);
-    registering = typeof (result as { then?: unknown } | null | undefined)?.then === 'function';
-    await result;
+    registering = types.isPromise(result);
+    await Promise.resolve(result);
   } catch (err) {
     throw new Error(
       `extension "${name}" (${ext.path}): register() threw: ` +

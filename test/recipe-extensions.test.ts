@@ -193,25 +193,46 @@ describe('loadExtensions', () => {
     expect(extensionsWithoutReport(['a'], work)).toEqual(['a']);
   });
 
-  test('a microtask that a synchronous register() queued is too late for reportWork, and one before an async register() settles is not', async () => {
+  test('a microtask that register() queued is too late for reportWork, unless register() returned a Promise that has not settled', async () => {
     const path = writeExtension('microtask-report.mjs', `
       export function register(api, config) {
         const attempt = Promise.resolve().then(() => api.reportWork(() => 1)).then(() => 'accepted', (err) => err.message);
         config.attempts.push(attempt);
         if (config.returns === 'promise') return attempt;
+        if (config.returns === 'own then') return Object.defineProperty(attempt, 'then', { value: undefined });
         if (config.returns === 'thenable') return { then: (resolve, reject) => attempt.then(resolve, reject) };
         return config.returns;
       }
     `);
-    for (const returns of [undefined, null, 1, {}, 'promise', 'thenable']) {
+    for (const returns of [undefined, null, 1, {}, 'thenable', 'promise', 'own then']) {
       const work = newExtensionWork();
       const attempts: Array<Promise<string>> = [];
       await loadExtensions(
         { ...validateRecipe(baseRecipe()), extensions: { a: { kind: 'module', path, config: { attempts, returns } } } } as unknown as Recipe, work);
-      const waits = returns === 'promise' || returns === 'thenable';
-      expect(await attempts[0]!).toMatch(waits ? /^accepted$/ : /extension "a": reportWork was called after register\(\) had finished/);
+      const waits = returns === 'promise' || returns === 'own then';
+      expect(await Promise.prototype.then.call(attempts[0]!, (said) => said)).toMatch(waits ? /^accepted$/ : /extension "a": reportWork was called after register\(\) had finished/);
       expect(extensionsWithoutReport(['a'], work)).toEqual(waits ? [] : ['a']);
     }
+  });
+
+  test('a then getter on what register() returned runs once, when reportWork is already closed, and the load waits for the thenable', async () => {
+    const path = writeExtension('then-getter.mjs', `
+      export function register(api, config) {
+        return {
+          get then() {
+            try { api.reportWork(() => 1); config.seen.push('accepted'); }
+            catch (err) { config.seen.push(err.message); }
+            return (resolve) => setTimeout(() => { config.seen.push('resolved'); resolve(); }, 5);
+          },
+        };
+      }
+    `);
+    const work = newExtensionWork();
+    const seen: string[] = [];
+    await loadExtensions(
+      { ...validateRecipe(baseRecipe()), extensions: { a: { kind: 'module', path, config: { seen } } } } as unknown as Recipe, work);
+    expect(seen).toEqual([expect.stringMatching(/reportWork was called after register\(\) had finished/), 'resolved']);
+    expect(extensionsWithoutReport(['a'], work)).toEqual(['a']);
   });
 
   test('reportWork throws once register() has settled, whether it returned, resolved or rejected, and a later load can still report', async () => {
