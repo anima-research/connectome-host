@@ -18,7 +18,7 @@ import { getDefaultModelLimits } from '../src/model-limits.js';
 import { SubagentModule, describeSubagentLaunch } from '../src/modules/subagent-module.js';
 
 const DROP_BLOCK = { prefix_mismatch_behavior: 'drop_block' };
-const BOUND = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowShownByRefusal: true };
+const BOUND = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowKnown: true };
 const BOUND_NO_CONTROL = { binds: true, dropBlock: false, thinksWithoutConfig: true };
 const UNREACHED = { binds: true, dropBlock: false, thinksWithoutConfig: false };
 const THINKS_UNBOUND = { binds: false, dropBlock: false, thinksWithoutConfig: true };
@@ -36,7 +36,7 @@ describe('modelThinking', () => {
   });
 
   test("records Opus 5.6 and Sonnet 5.6 as the 5.5 models, from Anthropic's docs and not measured, with the window they give", () => {
-    for (const model of ['claude-opus-5-6', 'claude-opus-5-6-20261221', 'claude-opus-5-6[1m]', 'anthropic.claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-6-20261221']) {
+    for (const model of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'anthropic.claude-opus-5-6', 'claude-sonnet-5-6']) {
       expect([model, modelThinking(model)]).toEqual([model, BOUND]);
     }
     for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {

@@ -141,11 +141,12 @@ export interface ModelThinking {
   /** It thinks, minting signed thinking, when a request carries no thinking
    *  config. */
   thinksWithoutConfig: boolean;
-  /** The provider's own refusal of a longer prompt showed its context window. */
-  windowShownByRefusal?: true;
+  /** Its context window is known: the provider's own refusal of a longer
+   *  prompt showed it or, where the row says so, Anthropic's docs give it. */
+  windowKnown?: true;
 }
 
-const BINDS_WITH_CONTROL: ModelThinking = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowShownByRefusal: true };
+const BINDS_WITH_CONTROL: ModelThinking = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowKnown: true };
 const BINDS_WITHOUT_CONTROL: ModelThinking = { binds: true, dropBlock: false, thinksWithoutConfig: true };
 const THINKS_UNBOUND: ModelThinking = { binds: false, dropBlock: false, thinksWithoutConfig: true };
 const NEITHER: ModelThinking = { binds: false, dropBlock: false, thinksWithoutConfig: false };
@@ -202,6 +203,13 @@ export function modelThinking(model: string): ModelThinking {
   // (claude-3-5-sonnet, claude-2-1, Bedrock's claude-v2), or were Instant.
   if (/(^|[/.:])claude-([1-3]|v[12]|instant)(?!\d)/.test(id)) return NEITHER;
   return MODEL_THINKING_PATTERNS.find(([pattern]) => pattern.test(id))?.[1] ?? UNREACHED;
+}
+
+/** `temperature: 0` for a one-shot call to `model`, or nothing where the model
+ *  thinks with no thinking config: those refuse a sampling parameter with a
+ *  400, and membrane leaves one out only for the models it names. */
+export function zeroTemperature(model: string): { temperature?: 0 } {
+  return modelThinking(model).thinksWithoutConfig ? {} : { temperature: 0 };
 }
 
 /** What this process's account does with a signed thinking block whose

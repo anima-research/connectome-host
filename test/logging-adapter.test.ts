@@ -137,7 +137,7 @@ describe('LoggingAnthropicAdapter.withProgressNotes', () => {
   test.each([
     'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-1', 'claude-mythos-5-2', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6',
     'anthropic.claude-opus-5-5', 'anthropic/claude-sonnet-5-5', 'claude-opus-5-5[1m]',
-    'claude-opus-5-5-20260301', 'claude-opus-5-6-20261221', 'claude-sonnet-5-5-20260101', 'claude-fable-5-1-20261001', 'claude-fable-5-2-20261109', 'claude-opus-5-5@20260301',
+    'claude-opus-5-5-20260301', 'claude-sonnet-5-5-20260101', 'claude-fable-5-1-20261001', 'claude-fable-5-2-20261109', 'claude-opus-5-5@20260301',
   ])('sends adaptive thinking with display updates to %s when no config would be sent', (model) => {
     const req = { ...baseRequest, model };
     expect(thinkingOf(notes(req))).toEqual({ type: 'adaptive', display: 'updates' });

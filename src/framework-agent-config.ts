@@ -145,7 +145,7 @@ export function thinkingBindingSettings(model: string, provider: string | undefi
   const facts = modelThinking(model);
   if (!facts.binds) return {};
   const direct = provider === 'anthropic';
-  const window = direct && facts.windowShownByRefusal ? getDefaultModelLimits(model)?.maxContextTokens : undefined;
+  const window = direct && facts.windowKnown ? getDefaultModelLimits(model)?.maxContextTokens : undefined;
   return {
     ...(leavesOutChangedThinking(model) ? { thinkingBinding: { binds: true as const, dropBlock: direct && sendsDropControl(model) } } : {}),
     ...(window !== undefined ? { physicalWindowTokens: window } : {}),
