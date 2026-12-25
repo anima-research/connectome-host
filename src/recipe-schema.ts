@@ -10,6 +10,7 @@ import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
 import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
+import { baseUrlFault } from './base-url.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
@@ -1856,6 +1857,8 @@ const history = z.strictObject({
 const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
+  homeUrls: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query, fragment or whitespace',
+    (s) => baseUrlFault(s) === undefined), 'an object of home name to base URL').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
@@ -2216,7 +2219,7 @@ const modulesShape = {
    * default for `token` calls. `homes` lists further home nodes the agent
    * can enroll at, each with a keypair of its own: an `access` or service
    * name with no "@" is of `home`, and "<name>@<home>" is of the home it
-   * names.
+   * names. `homeUrls` maps a home to a nearer base URL tried first.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**

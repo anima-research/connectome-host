@@ -77,7 +77,7 @@ import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
 import { ChannelModeModule } from './modules/channel-mode-module.js';
 import { WebUiModule, stopWebUiServer } from './modules/web-ui-module.js';
 import { ObserversModule } from './modules/observers-module.js';
-import { IdentityModule, identityHomesOf, identityHomesForStartCheck, accessHomeFault } from './modules/identity-module.js';
+import { IdentityModule, identityHomesOf, identityHomesForStartCheck, accessHomeFault, identityHomeUrls } from './modules/identity-module.js';
 import { McplAdminModule } from './modules/mcpl-admin-module.js';
 import { LifecycleModule } from './modules/lifecycle-module.js';
 import { REFUSED_TURN, SETUP_MODULE, SetupModule, openingMessage, showsItself, type SecretAsker } from './modules/setup-module.js';
@@ -480,6 +480,7 @@ async function createFramework(
         keyPath: process.env.IDENTITY_KEY_FILE || resolve(config.dataDir, 'identity-key.pem'),
         home,
         ...(homes.length > 0 ? { homes } : {}),
+        ...identityHomeUrls(idCfg, process.env),
         ...(idCfg.audience ? { defaultAudience: idCfg.audience } : {}),
       });
     } catch (err) {

@@ -954,7 +954,13 @@ unknown-key warning, like those at the other levels.
   or `@`, and `IDENTITY_HOME` the same. An MCPL server's `access` and a
   service's name are of `home` unless they name another home, as
   `"<name>@<home>"`: what follows the last `@` is the home, so a name can
-  hold an `@` only to say that
+  hold an `@` only to say that. A home's requests go to `https://<home>/`, or first to
+  the nearer URL `homeUrls` names for it (`IDENTITY_HOME_URL` for the
+  default home), such as `http://127.0.0.1:7360` for a home on this machine,
+  once that URL answers as the home at `/.well-known/mcpl-identity`; one that
+  fails is passed over for 60 seconds. It must be `https`, or `http` to a
+  loopback or tailnet host, and a route you control: that check isn't
+  authentication, and proofs and invite codes are sent there
 - **Conversations** (top-level `conversations` — **deprecated, not
   recommended**) — per-channel conversation forks spawned from a dormant trunk
   agent. Being retired
@@ -1210,6 +1216,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `AGENT_TIMEZONE` | process timezone | Agent-facing clock when the recipe sets no `agent.timezone` |
 | `SLEEP_PRIVILEGED_FILE` | `./sleep-privileged.json` | Who may wake the agent during `sleep` |
 | `OBSERVERS_FILE` | `$DATA_DIR/observers.json` | Web UI observer grants |
+| `IDENTITY_HOME_URL` | — | `modules.identity.homeUrls` for the default home, when the recipe names none for it |
 | `IDENTITY_KEY_FILE`, `IDENTITY_HOME` | `$DATA_DIR/identity-key.pem`, `id.animalabs.ai` | `modules.identity`: the key file and `home`, a host name as it stands in `https://<home>/`. The registration's record is beside the key (`identity-key.json`) and names its home. That pair stays that home's whichever home the recipe makes the default; every other home's key and record are beside it, named for the home (`identity-key.<home>.pem`, `.json`) |
 | `CONNECTOME_OPS_WEBHOOK` | — | Webhook for ops alerts |
 | `COUNT_TOKENS_MODEL` | the agent's model | Override the model used for exact token counts in the context-makeup panel. To make an exact count, the host sends the agent's next request to Anthropic's API, or to `ANTHROPIC_BASE_URL` when that is set |
