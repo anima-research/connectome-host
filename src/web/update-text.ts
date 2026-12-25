@@ -221,9 +221,11 @@ export function holdLine(holds: ExtensionHold[], past: string, when?: (iso: stri
 
 const personRestart = (ways: ReaderWays): string => ways.person === undefined ? ways.restart : `the person's ${ways.person.restart}`;
 
-export function updateHoldLine(holds: ExtensionHold[], ways: ReaderWays, when?: (iso: string) => string): string {
+export function updateHoldLine(
+  holds: ExtensionHold[], ways: ReaderWays, when?: (iso: string) => string, offerCancel = true,
+): string {
   const cancel = ways.reader === 'agent' ? TOOL_CANCEL : `the agent's own ${TOOL_CANCEL}`;
-  return holdLine(holds, `To get past it: ${cancel}, or ${personRestart(ways)}, which doesn't wait for that work and cuts it off.`, when);
+  return holdLine(holds, `To get past it: ${offerCancel ? `${cancel}, or ` : ''}${personRestart(ways)}, which doesn't wait for that work and cuts it off.`, when);
 }
 
 export function notesUrl(version: string): string {

@@ -250,7 +250,7 @@ export class LifecycleModule implements Module {
         error: `Nothing was armed: ${armedName(update, false)} is armed since ${this.when(update.since)}, and it restarts ` +
           `the host at a quiet moment. If you'd rather restart without it, ${updateCancel(update.by)}.` +
           (updateHeldBy.length > 0
-            ? ` ${updateHoldLine(updateHeldBy, toolWays(this.headless, this.command), (iso) => this.when(iso))}` : ''),
+            ? ` ${updateHoldLine(updateHeldBy, toolWays(this.headless, this.command), (iso) => this.when(iso), false)}` : ''),
       };
     }
 

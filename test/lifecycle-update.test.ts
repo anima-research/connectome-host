@@ -1081,7 +1081,9 @@ test('while an extension holds a restart of either kind, the other kind\'s refus
   await host.armed();
   const plain = text(await host.call({ reason: 'pick up an edited recipe' }, 'restart'));
   expect(plain).toMatch(/It waits now for work reported by extension "memory" \(since [^)]+\)/);
-  expect(plain).toContain(`To get past it: lifecycle--update cancel, or the person's connectome update restart${CUTS_IT}`);
+  expect(plain).toEndWith(`To get past it: the person's connectome update restart${CUTS_IT}`);
+  expect(plain.split('lifecycle--update cancel')).toHaveLength(2);
+  expect(plain).toContain('lifecycle--update cancel disarms it, for an agent given that tool, such as resident, who armed it.');
   await host.call({ action: 'cancel' });
   await host.call({ reason: 'pick up an edited recipe' }, 'restart');
   for (const action of ['restart', 'check']) {
