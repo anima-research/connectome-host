@@ -168,7 +168,7 @@ connection carries one request line and gets one answer line, then closes:
   `switch`, `operator`, `credential`, `quarantine-release`, `update`,
   `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
   `stream`, `provider`, `budget-hold`, `gate`, `processing`,
-  `processing-unseen`, `notices`, `tts-relay`, `context-maintenance`, or
+  `processing-unseen`, `notices`, `tts-relay`, `web-ui`, `context-maintenance`, or
   `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
   idle and nothing in flight, a background script included) since it last saw
   work: an inference start, a text, a command that isn't a read, a session
@@ -201,21 +201,53 @@ connection carries one request line and gets one answer line, then closes:
   `external-message` can go ahead of older events. A `tool-result` whose
   `process:received` the host saw counts here, unlike for a thrown event
   above. Until such an event comes, the host stays busy; stop it the
-  ordinary way. `notices` is a post the notices module is making, and
-  `tts-relay` an interruption the voice relay is still handling.
+  ordinary way. `notices` is a post the notices module is making, or anything
+  its home has accepted and not yet finished with. The home finishes with a
+  notice once its journal says what became of it: `sent`, `not-dispatched`, or
+  `uncertain`, as after 5 s without an answer. A home that can no longer write
+  its journal is refused instead (`notices-home-failed`, below). `tts-relay` is
+  an interruption the voice relay is still handling.
+- `web-ui` is a Web UI client's command or workspace read under way, or any
+  HTTP request to its server: `/files/`, `/debug/context` and its other routes,
+  `/quota`, which can wait for the provider, and the page's own files. A
+  request counts until the host has finished with it, also once its tab has
+  closed, and until its response has been sent. The page's other work shows under
+  the reason it has on `ipc.sock`: a message is `processing`, then a turn; a
+  rollback, a suppress, a quiesce or a resume is `operator`; a credential
+  action is `credential`. As there, anything but a read also restarts the
+  500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
+  itself, and such a poll is busy while it lasts. From the claim on, the Web UI
+  refuses every message with an error and every page, file and data request with a
+  503. A
+  message still arriving at that moment isn't seen, since the server gets it
+  only once it is whole: it is refused, or its connection closes unanswered.
+  A WebSocket answer the client is slow to take isn't counted once the host has
+  handed it to the connection, so its end can be cut off.
 - `gate` is the event gate holding work. Beside what it is deciding now,
-  that is a wake it holds on a timer, as an agent's `healthSnapshot()`
-  `upcomingWakes` lists it: a `debounce` batch, a `judge-batch` in its
+  that is a wake it holds on a timer, as the gate itself lists it
+  (`eventGate.upcomingWakes()`): a `debounce` batch, a `judge-batch` in its
   quiet period, a `self-wake` (`skip_reply`'s), and any other kind but
-  `heartbeat`, `reminder` and `sleep-end`. The heartbeat keeps its ticks and
-  reminders in its file, and they come after a restart. A `sleep-end` isn't
-  counted: a pending sleep, and the wake at its end, are lost by this stop
+  `heartbeat`, `reminder` and `sleep-end`. agent-framework's own heartbeat
+  keeps its ticks and reminders in its file, and they come after a restart. A
+  `sleep-end` isn't counted: a pending sleep, and the wake at its end, are lost by this stop
   just as by a restart, and counting it would keep the host up for as long
-  as the agent sleeps. When the list can't say, the host answers `gate` too:
-  when the field is absent (an MCPL heartbeat server is configured, so its
-  next tick isn't known here, or the read failed), and when it holds 8
-  entries, its cap, so that more may have been cut. A host with an MCPL
-  heartbeat server therefore always answers `busy`.
+  as the agent sleeps. An agent's `healthSnapshot()` `upcomingWakes` is read
+  too, where it is there, for the same kinds. It is absent when an MCPL
+  heartbeat server is configured, whose next tick isn't known here, and that
+  isn't busy: what else the field would list is in the gate's list,
+  `pending-requests` or `provider`. When the gate's list can't be read, the
+  host answers `refused`, `unreadable`.
+- With heartbeat-mcpl 0.4.1, a tick that falls due while the host is down is
+  skipped, not made up: the server saves its interval but not its next tick,
+  and counts a full interval from each start. So a host stopped more often
+  than its interval, such as by a nightly job beside a 24-hour heartbeat,
+  never gets a tick. A reminder that falls due while the host is down isn't
+  lost: it is saved with its time, and fires once the server is running again
+  and may send wakes, a recurring one once for all the times it missed.
+  One whose push the host hadn't answered when it stopped is sent again, so
+  the agent can hear it twice. The exception is a reminder that the server
+  couldn't save, as its reply to the agent then said: that one is lost, as at
+  any restart.
 - A limit until agent-framework counts it: a `judge` rule's batch whose model
   call is open is counted nowhere in agent-framework 0.37.2. So a host whose
   gate has any `judge` rule in force answers `busy`, `gate`, whatever its
@@ -244,12 +276,23 @@ connection carries one request line and gets one answer line, then closes:
   a channel registered after boot (agent-framework#900), so the reader may
   not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
-  started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
-  `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
-  can't be read.
-- Otherwise, in the same synchronous step, the host marks itself stopping
-  and calls `framework.stop()`, without the 50 ms `exiting` wait or the
-  notices home drain of §1's shutdown. It then emits `lifecycle:exiting` with
+  started first), `exit-when-idle`, `fleet`, `extensions`,
+  `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
+  count the host reads can't be read.
+- `notices-home-failed` is a notices home that has stopped for good, until a
+  restart or a session switch: its journal couldn't be started or written, or
+  it met another error while handling a notice. A notice it accepted may then
+  be missing from the journal or still `intent` there, and any queued behind it
+  were skipped, so `closed` would hide that. The host answers this whatever it
+  has in flight. Its output has a `[notices:home] delivery disabled`
+  line with the cause; keep the journal, then stop the host the ordinary way. A
+  send that failed or timed out isn't this, since the journal says so, and nor
+  is a notice dropped because the queue was full, which was never accepted.
+- Otherwise, in the same synchronous step, the host marks itself stopping,
+  closes the notices home to new observations and calls `framework.stop()`,
+  without the 50 ms `exiting` wait of §1's shutdown. It has no notices to
+  drain, since a home with any is busy; as in §1's shutdown, an alert raised
+  by the stop itself isn't posted. It then emits `lifecycle:exiting` with
   `reason: "stop-if-idle"`, refuses every later `ipc.sock` line but
   `subscribe` and `describe` (a `command` with a `corrId` hears
   `command-done` with `refused: true`; a `text` is only logged, since the

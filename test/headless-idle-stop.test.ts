@@ -1,12 +1,14 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HOME_DIRECTORY } from './idle-stop-notice-home.ts';
 import { connectWhenAccepting } from './ipc-connect.ts';
 
 const FIXTURE = join(import.meta.dir, 'mock-headless-idle-stop-child.ts');
+const MCP_SERVER = join(import.meta.dir, 'idle-stop-mcp-server.mjs');
 
 type Host = ReturnType<typeof start>;
 
@@ -83,6 +85,16 @@ async function askOnceQuiet(host: Host): Promise<Heard> {
   }
 }
 
+async function askWhileBusy(host: Host): Promise<Heard> {
+  const deadline = performance.now() + 8_000;
+  let heard = await ask(host);
+  while (heard.reply?.result === 'busy' && performance.now() < deadline) {
+    await Bun.sleep(20);
+    heard = await ask(host);
+  }
+  return heard;
+}
+
 async function ipcClient(host: Host) {
   const socket = await connectWhenAccepting(join(host.dir, 'ipc.sock'));
   const lines: Array<Record<string, unknown>> = [];
@@ -157,7 +169,7 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
       ['pending', 'pending-requests'], ['stream', 'stream'], ['gate', 'gate'], ['provider', 'provider'], ['budget', 'budget-hold'],
       ['maintenance', 'context-maintenance'], ['not-ready', 'context-maintenance'], ['update', 'update'], ['switching', 'switch'],
       ['wake-debounce', 'gate'], ['wake-judge-batch', 'gate'], ['wake-self-wake', 'gate'], ['wake-queued', 'gate'],
-      ['wake-provider-hold', 'gate'], ['wakes-unknown', 'gate'], ['wakes-eight', 'gate'], ['judge-rule', 'gate'],
+      ['wake-provider-hold', 'gate'], ['wake-not-known-yet', 'gate'], ['judge-rule', 'gate'],
     ] as const) {
       host.hold(kind);
       expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason });
@@ -183,6 +195,45 @@ test.concurrent('each kind of work in flight is answered busy with its own reaso
     await host.finish();
   }
 }, 30_000);
+
+for (const [name, holds] of [
+  ['a heartbeat server that leaves the health snapshot\'s wakes out', ['heartbeat-server']],
+  ['more reminders than the health snapshot lists', ['reminders-eight']],
+] as const) {
+  test.concurrent(`with ${name}, only what the gate itself holds is busy: a batch, a self-wake or a list that can't be read`, async () => {
+    const host = start();
+    try {
+      await host.listening();
+      for (const hold of holds) host.hold(hold);
+      await Bun.sleep(700);
+      for (const kind of ['wake-debounce', 'wake-judge-batch', 'wake-self-wake', 'wake-not-known-yet', 'judge-rule']) {
+        host.hold(kind);
+        expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'gate' });
+        host.release(kind);
+      }
+      host.hold('gate-wakes-throw');
+      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'unreadable' });
+      host.release('gate-wakes-throw');
+      expect(host.stopCalls()).toBe(0);
+      expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+      expect(await host.closed).toEqual({ code: 0, signal: null });
+    } finally {
+      await host.finish();
+    }
+  }, 20_000);
+}
+
+test.concurrent('a gate without a list of its wakes is refused unreadable, never taken for an idle one', async () => {
+  const host = start({}, (dir) => { for (const kind of ['heartbeat-server', 'gate-wakes-missing']) writeFileSync(join(dir, `hold-${kind}`), ''); });
+  try {
+    await host.listening();
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'unreadable' });
+    expect(host.stopCalls()).toBe(0);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
 
 test.concurrent('an event is busy from its process:received to its process:completed; a tool result\'s missing completion isn\'t', async () => {
   const host = start();
@@ -214,6 +265,277 @@ test.concurrent('a notices post or a tts-relay interruption under way is busy', 
     }
     expect(host.stopCalls()).toBe(0);
     expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+type HomeRecord = { kind: string; outcome: { state: string } };
+const homeRecords = (host: Host): HomeRecord[] => JSON.parse(readFileSync(join(host.dir, HOME_DIRECTORY, 'journal.json'), 'utf8')).records;
+
+test.concurrent('a notices home is busy until what it accepted is sent and written, and takes nothing once the stop is claimed', async () => {
+  const host = start({ FIXTURE_CONFIG: 'notices-home' }, (dir) => writeFileSync(join(dir, 'hold-send'), ''));
+  try {
+    await host.listening();
+    await host.until(() => host.has('reached-send'), 'the startup send');
+    host.write('raise-alert');
+    await host.until(() => host.has('alert-raised'), 'the alert');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'notices' });
+    expect(homeRecords(host).map((record) => record.outcome.state)).toEqual(['intent']);
+    expect(host.stopCalls()).toBe(0);
+    host.release('send');
+    expect((await askWhileBusy(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    expect(readFileSync(join(host.dir, 'home-queued-in-stop'), 'utf8')).toBe('0');
+    const records = homeRecords(host);
+    expect(records.map((record) => record.kind)).toEqual(['startup-observation', 'hard-down', 'status-change']);
+    expect(records.map((record) => record.outcome.state)).toEqual(['sent', 'sent', 'sent']);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+for (const real of [false, true]) {
+  test.concurrent(`${real ? 'against a real agent-framework, ' : ''}a notices home that can't write what became of a notice is refused, never closed, and the ordinary stop still works`, async () => {
+    const host = start(real ? { FIXTURE_HOME_SERVER: MCP_SERVER } : { FIXTURE_CONFIG: 'notices-home' }, (dir) => writeFileSync(join(dir, 'hold-send'), ''),
+      real ? join(import.meta.dir, 'real-framework-headless-child.ts') : FIXTURE);
+    try {
+      await host.listening();
+      await host.until(() => host.has(real ? 'send-1' : 'reached-send'), 'the startup send');
+      await Bun.sleep(700);
+      expect((await askOnceQuiet(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'notices' });
+      mkdirSync(join(host.dir, HOME_DIRECTORY, 'journal.next'));
+      host.release('send');
+      await host.until(() => host.output().includes('[notices:home] delivery disabled'), 'the home\'s failure');
+      await Bun.sleep(700);
+      expect((await askWhileBusy(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'notices-home-failed' });
+      expect(homeRecords(host).map((record) => record.outcome.state)).toEqual(['intent']);
+      expect(host.child.exitCode).toBeNull();
+      host.child.kill('SIGTERM');
+      expect(await host.closed).toEqual({ code: 0, signal: null });
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}
+
+test.concurrent('a notices home whose journal couldn\'t be started is refused: its startup notice is written nowhere', async () => {
+  const host = start({ FIXTURE_CONFIG: 'notices-home' }, (dir) => {
+    mkdirSync(join(dir, HOME_DIRECTORY));
+    chmodSync(join(dir, HOME_DIRECTORY), 0o755);
+  });
+  try {
+    await host.listening();
+    await host.until(() => host.output().includes('[notices:home] delivery disabled'), 'the home\'s failure');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'notices-home-failed' });
+    expect(host.has('reached-send')).toBe(false);
+    expect(existsSync(join(host.dir, HOME_DIRECTORY, 'journal.json'))).toBe(false);
+    expect(host.stopCalls()).toBe(0);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a notice whose send failed doesn\'t keep the host up or refuse the stop once its journal says so', async () => {
+  const host = start({ FIXTURE_CONFIG: 'notices-home' }, (dir) => writeFileSync(join(dir, 'hold-send-refused'), ''));
+  try {
+    await host.listening();
+    expect((await askWhileBusy(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    expect(homeRecords(host).map((record) => record.outcome.state)).toEqual(['uncertain']);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+async function openTab(host: Host) {
+  await host.until(() => host.has('web-port'), 'the Web UI');
+  const origin = `http://127.0.0.1:${readFileSync(join(host.dir, 'web-port'), 'utf8')}`;
+  const page = new WebSocket(`${origin.replace('http', 'ws')}/ws`, { headers: { origin } } as unknown as undefined);
+  const frames: Array<Record<string, unknown>> = [];
+  page.addEventListener('message', (event) => { frames.push(JSON.parse(String(event.data))); });
+  await host.until(() => frames.some((frame) => frame.type === 'welcome'), 'the welcome');
+  return { origin, frames, send: (message: object) => page.send(JSON.stringify(message)), close: () => page.close() };
+}
+
+test.concurrent('an open Web UI tab, its polls and its reads that have ended don\'t keep the host up', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    await Bun.sleep(700);
+    for (const path of ['/healthz', '/quota', '/nothing']) await fetch(`${tab.origin}${path}`);
+    tab.send({ type: 'ping' });
+    tab.send({ type: 'request-host-mode', corrId: 'mode' });
+    tab.send({ type: 'request-workspace-mounts' });
+    await host.until(() => tab.frames.some((frame) => frame.type === 'workspace-mounts'), 'the mounts');
+    expect((await ask(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('whatever a Web UI client started is busy, web-ui, while it runs, also once its tab has closed', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const web = (path: string) => (): void => { void fetch(`${tab.origin}${path}`).catch(() => {}); };
+    const wire = (message: object) => (): void => { tab.send(message); };
+    for (const [kind, begin] of [
+      ['read', wire({ type: 'request-workspace-mounts' })],
+      ['read', wire({ type: 'request-workspace-tree', mount: 'm' })],
+      ['read', wire({ type: 'request-workspace-file', path: 'm/x.txt' })],
+      ['file', web('/files/m/x.txt')],
+      ['preview', web('/debug/context?injections=1')],
+      ['preview', web('/debug/context/makeup')],
+      ['compile', web('/debug/context/curve')],
+      ['quota', web('/quota')],
+      ['peek', wire({ type: 'subscribe-peek', scope: 'reader', active: true })],
+      ['session', wire({ type: 'command', command: '/session new', corrId: 'c1' })],
+    ] as const) {
+      host.hold(kind);
+      begin();
+      await host.until(() => host.has(`reached-${kind}`), kind);
+      if (kind === 'session') tab.close();
+      await Bun.sleep(700);
+      expect((await ask(host)).reply, kind).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+      host.release(kind);
+      unlinkSync(join(host.dir, `reached-${kind}`));
+      await Bun.sleep(50);
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
+
+test.concurrent('a /quota read that waits for the provider is busy, web-ui, and its client gets the answer', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' }, (dir) => writeFileSync(join(dir, 'hold-quota'), ''));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const read = fetch(`${tab.origin}/quota`);
+    await host.until(() => host.has('reached-quota'), 'the read');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    host.release('quota');
+    const answer = await read;
+    expect([answer.status, await answer.json()]).toMatchObject([200, { subscription: true, provider: 'fixture', windows: [] }]);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('an HTTP read is busy after its client has gone, while the host still works on it', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' }, (dir) => writeFileSync(join(dir, 'hold-preview'), ''));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const leaving = new AbortController();
+    const read = fetch(`${tab.origin}/debug/context?injections=1`, { signal: leaving.signal }).catch(() => 'left');
+    await host.until(() => host.has('reached-preview'), 'the read');
+    leaving.abort();
+    expect(await read).toBe('left');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    host.release('preview');
+    expect((await askWhileBusy(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a response its client is still taking is busy, web-ui, and arrives whole before the stop', async () => {
+  const size = 40_000_000;
+  const host = start({ FIXTURE_CONFIG: 'webui' }, (dir) => {
+    mkdirSync(join(dir, 'static'));
+    writeFileSync(join(dir, 'static', 'large.bin'), new Uint8Array(size));
+  });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const slow = connect(Number(new URL(tab.origin).port), '127.0.0.1');
+    let received = 0;
+    const taken = new Promise<void>((resolve) => slow.on('close', () => resolve()));
+    slow.on('data', (chunk) => { received += chunk.length; });
+    slow.pause();
+    slow.write(`GET /large.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    slow.resume();
+    expect((await askWhileBusy(host)).reply).toMatchObject({ result: 'closed' });
+    await taken;
+    expect(received).toBeGreaterThan(size);
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a Web UI message under way is busy, and one just handled keeps the host up for 500 ms', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    const pushed = (content: string) => host.has('pushes') && readFileSync(join(host.dir, 'pushes'), 'utf8').includes(`${content}\n`);
+    tab.send({ type: 'user-message', content: 'slow' });
+    await host.until(() => pushed('slow'), 'the slow message');
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+    host.write('release-text');
+    await Bun.sleep(700);
+    for (const message of [{ type: 'user-message', content: 'quick' }, { type: 'command', command: '/no-such-command', corrId: 'c1' }]) {
+      tab.send(message);
+      await host.until(() => (message.corrId ? tab.frames.some((frame) => frame.corrId === message.corrId) : pushed('quick')), message.type);
+      expect((await ask(host)).reply, message.type).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'not-yet-quiet' });
+      await Bun.sleep(700);
+    }
+    expect(host.stopCalls()).toBe(0);
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('after the claim, a Web UI message, command, change or read is refused and reaches no framework', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui', FIXTURE_STOP: 'slow' });
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    await Bun.sleep(700);
+    const heard = ask(host);
+    await host.until(() => host.has('stop-entered'), 'the claim');
+    const refused = 'the host is stopping, so nothing was done; try again once it is back';
+    tab.send({ type: 'user-message', content: 'after the claim' });
+    tab.send({ type: 'command', command: '/session new', corrId: 'late' });
+    tab.send({ type: 'rollback', corrId: 'surgery', messageId: 'm1', sessionId: 'session-1' });
+    await host.until(() => tab.frames.some((frame) => frame.corrId === 'surgery'), 'the last refusal');
+    expect(tab.frames.filter((frame) => frame.type === 'error')).toEqual([
+      { type: 'error', message: refused }, { type: 'error', corrId: 'late', message: refused },
+    ]);
+    expect(tab.frames.find((frame) => frame.corrId === 'surgery')).toEqual(
+      { type: 'surgery-result', corrId: 'surgery', op: 'rollback', ok: false, error: `rollback refused: ${refused}` },
+    );
+    const read = await fetch(`${tab.origin}/debug/context?injections=1`);
+    expect([read.status, await read.json()]).toEqual([503, { error: refused }]);
+    for (const path of ['/quota', '/healthz', '/']) {
+      const late = await fetch(`${tab.origin}${path}`);
+      expect([late.status, await late.json()], path).toEqual([503, { error: refused }]);
+    }
+    for (const name of ['pushes', 'reached-session', 'reached-preview', 'reached-quota']) expect(host.has(name), name).toBe(false);
+    host.write('release-stop');
+    expect((await heard).reply).toMatchObject({ result: 'closed' });
     expect(await host.closed).toEqual({ code: 0, signal: null });
   } finally {
     await host.finish();
@@ -448,8 +770,6 @@ test.concurrent('a request never takes the interactive client\'s place on ipc.so
 for (const [env, reason] of [
   [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],
   [{ FIXTURE_CONFIG: 'fleet' }, 'fleet'],
-  [{ FIXTURE_CONFIG: 'webui' }, 'web-ui'],
-  [{ FIXTURE_CONFIG: 'notices-home' }, 'notices-home'],
   [{ FIXTURE_CONFIG: 'extensions' }, 'extensions'],
   [{ FIXTURE_CONFIG: 'conversations' }, 'conversations'],
 ] as const) {
@@ -567,6 +887,75 @@ for (const gated of ['debounce', 'self-wake', 'judge'] as const) {
       expect(host.child.exitCode).toBeNull();
       expect(host.log()).not.toContain('shutdown: stop-if-idle');
       ipc.close();
+    } finally {
+      await host.finish();
+    }
+  }, 30_000);
+}
+
+test.concurrent('against a real agent-framework with the Web UI: busy while its message or its context read is under way, then closed with a tab open', async () => {
+  const host = start({ FIXTURE_WEB_UI: '1' }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+  try {
+    await host.listening();
+    const tab = await openTab(host);
+    await Bun.sleep(700);
+    const read = fetch(`${tab.origin}/debug/context?injections=1`);
+    await host.until(() => host.has('gathering'), 'the read');
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'web-ui' });
+    host.write('release-gather');
+    expect((await read).status).toBe(200);
+    tab.send({ type: 'user-message', content: 'hello' });
+    await Bun.sleep(700);
+    expect(host.has('processed-at')).toBe(false);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'processing' });
+    await host.until(() => host.has('processed-at'), 'the message\'s processing');
+    expect((await askOnceQuiet(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
+
+test.concurrent('against a real agent-framework with a notices home: busy while its connector hasn\'t answered, then closed with every notice sent', async () => {
+  const host = start({ FIXTURE_HOME_SERVER: MCP_SERVER }, (dir) => writeFileSync(join(dir, 'hold-send'), ''), join(import.meta.dir, 'real-framework-headless-child.ts'));
+  try {
+    await host.listening();
+    await host.until(() => host.has('send-1'), 'the startup send');
+    host.write('raise-alert');
+    await Bun.sleep(700);
+    expect((await askOnceQuiet(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'notices' });
+    host.release('send');
+    await host.until(() => homeRecords(host).length === 5 && homeRecords(host).every((record) => record.outcome.state !== 'intent'), 'the notices');
+    expect((await askWhileBusy(host)).reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+    const records = homeRecords(host);
+    expect(records.map((record) => record.kind)).toEqual(['startup-observation', 'hard-down', 'status-change', 'quota-spent', 'status-change']);
+    expect(records.every((record) => record.outcome.state === 'sent')).toBe(true);
+  } finally {
+    await host.finish();
+  }
+}, 30_000);
+
+for (const gated of ['open', 'debounce', 'self-wake'] as const) {
+  test.concurrent(`against a real agent-framework with a heartbeat server: ${gated === 'open' ? 'closed when nothing else is pending' : `a ${gated} is still busy, gate`}`, async () => {
+    const host = start({ FIXTURE_GATE: gated, FIXTURE_HEARTBEAT_SERVER: MCP_SERVER }, undefined, join(import.meta.dir, 'real-framework-headless-child.ts'));
+    try {
+      await host.listening();
+      expect(readFileSync(join(host.dir, 'health-wakes'), 'utf8')).toBe('left out');
+      const ipc = await ipcClient(host);
+      await ipc.next((e) => e.phase === 'ready', 'ready');
+      if (gated === 'debounce') {
+        ipc.send({ type: 'text', content: 'hello' });
+        await host.until(() => host.has('processed-at'), 'the text\'s processing');
+      }
+      const heard = await askOnceQuiet(host);
+      if (gated === 'open') {
+        expect(heard.reply).toMatchObject({ v: 1, id: 'req1', result: 'closed', pid: host.child.pid });
+        expect(await host.closed).toEqual({ code: 0, signal: null });
+      } else {
+        expect(heard.reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'gate' });
+        expect(host.child.exitCode).toBeNull();
+      }
     } finally {
       await host.finish();
     }
