@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, lstatSync, readlinkSync } from 'node:fs';
 import { serviceNameFault } from './modules/identity-module.js';
 import { resolve, dirname } from 'node:path';
 import { agentOverlayPath } from './update/agent-overlay-path.js';
@@ -26,6 +26,63 @@ function parseServersFile(path: string): unknown {
   }
   if (parsed === null) throw new TypeError(`${path} holds null, not an object with mcplServers`);
   return parsed;
+}
+
+/** The start's refusal for what stopped loadMcplServers on `path`, or null
+ *  where the error is not the file's: its readers keep the SyntaxError and
+ *  TypeError they had, and the host turns them into the sentence (#784 R1-2). */
+export function serversFileRefusal(path: string, error: unknown): ServersFileUnreadableError | null {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === 'EISDIR') return new ServersFileUnreadableError(path, 'directory', error instanceof Error ? error.message : String(error), error);
+  if (code === 'ENOENT') {
+    // Only a link whose target is gone reads this far: a path with nothing at it is "no file" to the readers.
+    const dangling = danglingLinkDetail(path);
+    return dangling ? new ServersFileUnreadableError(path, 'unreadable', dangling, error) : null;
+  }
+  if (typeof code === 'string') return new ServersFileUnreadableError(path, 'unreadable', error instanceof Error ? error.message : String(error), error);
+  if (error instanceof SyntaxError) return new ServersFileUnreadableError(path, isBlank(path) ? 'empty' : 'not-json');
+  if (error instanceof TypeError && error.message.endsWith('holds null, not an object with mcplServers')) return new ServersFileUnreadableError(path, 'null-root');
+  return null;
+}
+
+/** The text of one of the two hand-edited files, or the error `make` gives
+ *  for what stopped the read: a directory where the file should be (what
+ *  Docker makes when a single-file bind mount's source doesn't exist), a
+ *  file that can't be read, or one that is empty (what a write that failed
+ *  leaves; there is nothing in it to fix). */
+function readMcplFile(path: string, make: (problem: McplFileProblem, detail?: string, underlying?: unknown) => Error): string {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf-8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    const detail = (code === 'ENOENT' ? danglingLinkDetail(path) : undefined) ?? (error instanceof Error ? error.message : String(error));
+    throw make(code === 'EISDIR' ? 'directory' : 'unreadable', detail, error);
+  }
+  if (raw.trim() === '') throw make('empty');
+  return raw;
+}
+
+/** Whether something stands at `path`: a file, a directory, or a link, even one whose target is gone. existsSync
+ *  follows links, so a dangling link read as "no file" and the start went on without the file (#784 R2-3). */
+function present(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+/** For a link whose target is gone, what to say in place of the read's ENOENT; undefined for anything else. */
+function danglingLinkDetail(path: string): string | undefined {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return undefined;
+    return `a link to ${readlinkSync(path)}, which doesn't exist`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the file's text is empty once trimmed: the one rule for "empty" in both files (#784 N1), so a file of
+ *  whitespace or a BOM alone is "empty" to the servers file as it is to the overlay. */
+function isBlank(path: string): boolean {
+  try { return readFileSync(path, 'utf-8').trim() === ''; } catch { return false; }
 }
 
 /**
@@ -70,7 +127,7 @@ export interface McplServersFile {
 export type LoadedServerConfig = ServerFileEntry & { id: string };
 
 export function loadMcplServers(configPath: string): LoadedServerConfig[] {
-  if (!existsSync(configPath)) return [];
+  if (!present(configPath)) return [];
 
   const parsed = parseServersFile(configPath) as McplServersFile;
   if (!parsed.mcplServers || typeof parsed.mcplServers !== 'object') return [];
@@ -220,12 +277,51 @@ export interface AgentOverlayFile {
   mcplServers: Record<string, AgentOverlayEntry>;
 }
 
-export class OverlayUnreadableError extends Error {
-  constructor(readonly path: string, readonly problem: 'not-json' | 'null-root') {
-    super(
-      `the agent overlay ${path} ${problem === 'not-json' ? 'isn\'t valid JSON' : 'isn\'t an object with mcplServers'}: ` +
-        'fix it: moving it aside would load every server the agent unloaded and drop its deployments',
-    );
+export type McplFileProblem = 'not-json' | 'null-root' | 'empty' | 'directory' | 'unreadable';
+
+/** One of the two hand-edited files couldn't be read as what it is: the
+ *  message names the file, what is wrong with it, and the way on, and is
+ *  the start's refusal (#783). `phrase` is what is wrong with it alone, in
+ *  the words mcpl-admin's sentences have always used, for one of theirs. */
+export class McplFileUnreadableError extends Error {
+  readonly phrase: string;
+  /** The read's own error, where the problem is 'directory' or 'unreadable'. */
+  readonly underlying: unknown;
+  constructor(readonly path: string, readonly problem: McplFileProblem, readonly file: 'agent overlay' | 'servers file', detail?: string, underlying?: unknown) {
+    const middle = problem === 'not-json' ? 'isn\'t valid JSON'
+      : problem === 'null-root' ? (file === 'agent overlay' ? 'isn\'t an object with mcplServers' : 'holds null, not an object with mcplServers')
+      : problem === 'empty' ? 'is empty'
+      : problem === 'directory' ? 'is a directory, not a file'
+      : `can't be read (${detail})`;
+    const phrase = problem === 'not-json' ? 'isn\'t valid JSON'
+      : problem === 'null-root' ? 'holds null, not an object with mcplServers'
+      : problem === 'empty' ? 'is empty'
+      : `couldn't be read (${detail})`;
+    const wayOn = problem === 'directory'
+      ? 'move or remove it, then start again (the source of a single-file bind mount there has to be a file that exists before the container starts)'
+      : problem === 'unreadable' ? 'fix that, then start again'
+      : file === 'agent overlay'
+        ? (problem === 'empty'
+          ? 'the agent\'s deployments and unloads are lost: restore it from a copy, or remove it to start without them, which loads every server the agent had unloaded'
+          : 'fix it: moving it aside would load every server the agent unloaded and drop its deployments')
+        : (problem === 'empty'
+          ? 'write its servers as {"mcplServers": {…}}, or remove it to start with the recipe\'s servers alone'
+          : 'fix it, or move it aside to start with the recipe\'s servers alone');
+    super(`the ${file} ${path} ${middle}${problem === 'empty' && file === 'agent overlay' ? ', so ' : ': '}${wayOn}`);
+    this.phrase = phrase;
+    this.underlying = underlying;
+  }
+}
+
+export class OverlayUnreadableError extends McplFileUnreadableError {
+  constructor(path: string, problem: McplFileProblem, detail?: string, underlying?: unknown) {
+    super(path, problem, 'agent overlay', detail, underlying);
+  }
+}
+
+export class ServersFileUnreadableError extends McplFileUnreadableError {
+  constructor(path: string, problem: McplFileProblem, detail?: string, underlying?: unknown) {
+    super(path, problem, 'servers file', detail, underlying);
   }
 }
 
@@ -234,8 +330,8 @@ export function readAgentOverlayFile(overlayPath: string): {
   otherKeys: string[];
   notes: string[];
 } {
-  if (!existsSync(overlayPath)) return { servers: {}, otherKeys: [], notes: [] };
-  const raw = readFileSync(overlayPath, 'utf-8');
+  if (!present(overlayPath)) return { servers: {}, otherKeys: [], notes: [] };
+  const raw = readMcplFile(overlayPath, (problem, detail, underlying) => new OverlayUnreadableError(overlayPath, problem, detail, underlying));
   let parsed: unknown;
   try {
     parsed = parseHandWrittenJson(raw);

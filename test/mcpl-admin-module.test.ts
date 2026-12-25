@@ -1880,14 +1880,30 @@ describe('a failed call says what changed and what to do', () => {
       .toThrow(`the agent overlay ${overlayPath} isn't an object with mcplServers: fix it`);
   });
 
-  test('a deploy whose overlay save fails says nothing was deployed, and connects nothing', async () => {
+  test('a deploy on an empty overlay says what it recorded is lost and names the operator\'s ways on, as the start does; it saves and connects nothing (#784 R2-2)', async () => {
     const { stub, calls } = makeStubFramework();
     const mod = makeModule(stub);
+    writeFileSync(overlayPath, '');
+    const result = await call(mod, 'mcpl_deploy', { id: 'mytool', command: 'node' });
+    expect(result.error).toBe(
+      `Nothing was deployed or saved: your overlay file, ${overlayPath}, is empty, so what it recorded is lost and your entry can't be saved in it. ` +
+      'The next host start will stop on the file until it\'s restored. Ask your operator to restore it from a copy; removing it starts the host without your deployments and unloads.',
+    );
+    expect(result.error).not.toContain('Fix the file');
+    expect(calls).toEqual([]);
+    expect(readFileSync(overlayPath, 'utf-8')).toBe('');
+  });
+
+  test('a deploy on an overlay that is a link to nothing says the file can\'t be read, saves nothing and connects nothing (#784 R2-3)', async () => {
+    const { stub, calls } = makeStubFramework();
+    const mod = makeModule(stub);
+    // Once read as "no file" (existsSync follows the link), so the deploy went on to a save that failed with a bare
+    // ENOENT; now the read itself refuses it, naming the link's target, the way the start does.
     symlinkSync(join(dir, 'missing', 'overlay.json'), overlayPath);
     const result = await call(mod, 'mcpl_deploy', { id: 'mytool', command: 'node' });
     expectSays(
-      result.error, `Nothing was deployed: saving your overlay file, ${overlayPath}, failed (ENOENT`,
-      'so no server was connected or restarted. Ask your operator to fix it, then call mcpl-admin--mcpl_deploy again.',
+      result.error, `Nothing was deployed or saved: your overlay file, ${overlayPath}, couldn't be read (a link to ${join(dir, 'missing', 'overlay.json')}, which doesn't exist), so your entry can't be saved in it.`,
+      'The next host start will stop on the file while it can\'t be read. Ask your operator to fix it, then call mcpl-admin--mcpl_deploy again.',
     );
     expect(result.error).not.toContain('cut short');
     expect(calls).toEqual([]);
