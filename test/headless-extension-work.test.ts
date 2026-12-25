@@ -99,7 +99,7 @@ test('an armed restart on the real host waits for a recipe extension\'s work, sa
     run.write('arm-restart');
     const waits = 'the armed restart waits for work reported by extension "memory"';
     const deadline = performance.now() + 10_000;
-    while (!run.read('headless.log').includes(waits)) {
+    while (!run.has('headless.log') || !run.read('headless.log').includes(waits)) {
       if (run.host.exitCode !== null || performance.now() > deadline) throw new Error('the restart never said what it waits for');
       await Bun.sleep(10);
     }
