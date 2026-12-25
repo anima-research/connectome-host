@@ -38,6 +38,7 @@
 
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { types } from 'node:util';
 import type { ContextStrategy, Module } from '@animalabs/agent-framework';
 import type { Recipe, RecipeExtension, RecipeStrategy } from './recipe.js';
 
@@ -89,6 +90,20 @@ export interface ExtensionApi {
    *  it is called after framework creation (same duck-typed contract the
    *  built-in modules use). */
   registerModule(factory: ModuleFactory): void;
+  /** Tell `connectome stop-if-idle` how much work the extension has under way,
+   *  over all its instances; what to count is in docs/fleet-protocol.md §1.3.
+   *  Only stop-if-idle reads it: any other stop or restart, an update,
+   *  `--exit-when-idle` and a session switch don't wait for this work. Call it
+   *  before `register()` returns or, if it returns a Promise, as an async one
+   *  does, before that settles. It throws once `register()` has returned
+   *  anything else, another thenable included, or once the host has seen the
+   *  Promise settle, which can be a few microtasks later.
+   *  Absent on older hosts, so call `api.reportWork?.(…)`. */
+  reportWork(count: () => number): void;
+  /** True once stop-if-idle has claimed the host's stop, which is before any
+   *  module's `stop()` runs: start no work from then on. Read it from `api`
+   *  each time. */
+  readonly stopClaimed: boolean;
 }
 
 export interface RegisteredModule {
@@ -102,6 +117,53 @@ export interface RegisteredModule {
 export interface ExtensionRegistry {
   strategies: Map<string, StrategyFactory>;
   modules: RegisteredModule[];
+}
+
+export interface LoadedExtension {
+  extensionName: string;
+  reporters: Array<() => unknown>;
+}
+
+export interface ExtensionWork {
+  loaded: LoadedExtension[];
+  stopClaimed: boolean;
+}
+
+export function newExtensionWork(): ExtensionWork {
+  return { loaded: [], stopClaimed: false };
+}
+
+export function extensionsWithoutReport(declared: string[], work: ExtensionWork): string[] {
+  const loaded = new Set(work.loaded.map((each) => each.extensionName));
+  const silent = work.loaded.filter((each) => each.reporters.length === 0).map((each) => each.extensionName);
+  return [...new Set([...declared.filter((name) => !loaded.has(name)), ...silent])];
+}
+
+export function extensionAtWork(work: ExtensionWork): string | null {
+  let atWork: string | null = null;
+  for (const { extensionName, reporters } of work.loaded) {
+    for (const report of reporters) {
+      if (readReport(extensionName, report) > 0) atWork ??= extensionName;
+    }
+  }
+  return atWork;
+}
+
+function readReport(extensionName: string, report: () => unknown): number {
+  let count: unknown;
+  try {
+    count = report();
+  } catch (err) {
+    throw new Error(
+      `extension "${extensionName}": its reportWork function threw: ${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
+    );
+  }
+  if (typeof count === 'number' && Number.isInteger(count) && count >= 0) return count;
+  if (count instanceof Promise) count.catch(() => {});
+  throw new Error(
+    `extension "${extensionName}": its reportWork function returned ${typeof count === 'number' ? count : `a value of type ${typeof count}`}, not a count`,
+  );
 }
 
 export const BUILTIN_STRATEGY_TYPES = ['autobiographical', 'passthrough', 'frontdesk'] as const;
@@ -129,10 +191,10 @@ export function emptyExtensionRegistry(): ExtensionRegistry {
   return { strategies: new Map(), modules: [] };
 }
 
-export async function loadExtensions(recipe: Recipe): Promise<ExtensionRegistry> {
+export async function loadExtensions(recipe: Recipe, work: ExtensionWork = newExtensionWork()): Promise<ExtensionRegistry> {
   const registry = emptyExtensionRegistry();
   for (const [name, ext] of Object.entries(recipe.extensions ?? {})) {
-    await loadOneExtension(name, ext, registry);
+    await loadOneExtension(name, ext, registry, work);
   }
   return registry;
 }
@@ -141,6 +203,7 @@ async function loadOneExtension(
   name: string,
   ext: RecipeExtension,
   registry: ExtensionRegistry,
+  work: ExtensionWork,
 ): Promise<void> {
   if (!isAbsolute(ext.path)) {
     throw new Error(
@@ -170,6 +233,8 @@ async function loadOneExtension(
   }
 
   const config = ext.config ?? {};
+  const loaded: LoadedExtension = { extensionName: name, reporters: [] };
+  let registering = true;
   const api: ExtensionApi = {
     registerStrategy(type, factory) {
       if (typeof type !== 'string' || !type) {
@@ -196,15 +261,32 @@ async function loadOneExtension(
       }
       registry.modules.push({ extensionName: name, factory, config });
     },
+    reportWork(count) {
+      if (!registering) {
+        throw new Error(`extension "${name}": reportWork was called after register() had finished; call it from register(), once for all instances`);
+      }
+      if (typeof count !== 'function') {
+        throw new Error(`extension "${name}": reportWork requires a function that returns a count`);
+      }
+      loaded.reporters.push(count);
+    },
+    get stopClaimed() {
+      return work.stopClaimed;
+    },
   };
 
+  work.loaded.push(loaded);
   try {
-    await Promise.resolve((register as (api: ExtensionApi, config: Record<string, unknown>) => unknown)(api, config));
+    const result = (register as (api: ExtensionApi, config: Record<string, unknown>) => unknown)(api, config);
+    registering = types.isPromise(result);
+    await Promise.resolve(result);
   } catch (err) {
     throw new Error(
       `extension "${name}" (${ext.path}): register() threw: ` +
       `${err instanceof Error ? err.message : String(err)}`,
       { cause: err },
     );
+  } finally {
+    registering = false;
   }
 }

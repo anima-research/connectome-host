@@ -40,6 +40,7 @@ import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
+import { extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
 import { type IncomingCommand, matchesSubscription } from './modules/fleet-types.js';
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
@@ -63,6 +64,7 @@ import {
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
+import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { StartRefusal } from './update/host.js';
 
@@ -501,6 +503,7 @@ export async function runHeadless(
   let idleStopQuietSince = 0;
   let idleStopSampledAt = 0;
   let idleStopClaimed = false;
+  const extensionWork = app.extensionWork ?? newExtensionWork();
   let storeHeldLostWhileStopping = false;
   let commandsInFlight = 0;
   const unreadInbound = new WeakMap<Socket, () => string>();
@@ -1103,14 +1106,16 @@ export async function runHeadless(
     try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
   };
 
+  const extensionsUnreported = (): string[] => extensionsWithoutReport(Object.keys(app.recipe.extensions ?? {}), extensionWork);
+
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    if (app.framework.getModule('webui') !== null) return 'web-ui';
-    const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
-    if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
+    if (app.switching) return null;
+    if (extensionsUnreported().length > 0) return 'extensions';
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
     return null;
   };
 
@@ -1133,13 +1138,21 @@ export async function runHeadless(
     const unfinished = processing?.blocker() ?? null;
     if (unfinished !== null) return busy(unfinished);
     const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
+    if (notices instanceof NoticesModule && (notices.postsUnderWay() > 0 || (notices.homeState()?.queued ?? 0) > 0)) return busy('notices');
     const ttsRelay = app.framework.getModule('tts-relay');
     if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
+    const webUi = app.framework.getModule('webui') as WebUiModule | null;
+    if (webUi !== null && webUi.clientWorkUnderWay() > 0) return busy('web-ui');
+    const extension = extensionAtWork(extensionWork);
+    if (extension !== null) {
+      log(`stop-if-idle: extension "${extension}" reports work under way`);
+      return busy('extension');
+    }
     const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
     if (inFramework !== null) return busy(inFramework);
     const now = performance.now();
-    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS) {
+    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS ||
+      (webUi !== null && now - webUi.clientAskedAt() < IDLE_STOP_QUIET_MS)) {
       return busy('not-yet-quiet');
     }
     return null;
@@ -1149,7 +1162,7 @@ export async function runHeadless(
     try {
       const agents = app.framework.getAllAgents();
       return agents.some((agent) => agent.name === primaryAgentName) && agents.every((agent) => agent.state.status === 'idle') &&
-        nothingInFlight();
+        nothingInFlight() && idleStopUnsupported() === null && extensionAtWork(extensionWork) === null;
     } catch {
       return false;
     }
@@ -1198,9 +1211,13 @@ export async function runHeadless(
 
   const decideIdleStop = (): IdleStopDecision => {
     if (app.stopping) return { result: 'refused', reason: 'stopping' };
+    if (!idleStopQuietNow()) idleStopQuietSince = 0;
     let notNow: IdleStopNotNow | null;
     try {
       const unsupported = idleStopUnsupported();
+      if (unsupported === 'extensions') {
+        log(`stop-if-idle: the host can't tell whether ${extensionsUnreported().map((name) => `extension "${name}"`).join(', ')} is busy: no api.reportWork`);
+      }
       notNow = unsupported !== null ? { result: 'refused', reason: unsupported } : idleStopBlocker();
     } catch (err) {
       log(`stop-if-idle: the host's state couldn't be read, so nothing was stopped: ${String(err)}`);
@@ -1209,10 +1226,14 @@ export async function runHeadless(
     if (notNow !== null) return notNow;
     app.stopping = true;
     idleStopClaimed = true;
+    extensionWork.stopClaimed = true;
     const framework = app.framework;
     const session = sessionNow();
     let stopping: Promise<void>;
     try {
+      const notices = framework.getModule('notices');
+      if (notices instanceof NoticesModule) void notices.drainHome();
+      (framework.getModule('webui') as WebUiModule | null)?.refuseFromNowOn();
       stopping = framework.stop();
     } catch (err) {
       stopping = Promise.reject(err);
@@ -1315,7 +1336,7 @@ export async function runHeadless(
 
     const idlePoll = setInterval(() => {
       if (app.stopping) { clearInterval(idlePoll); return; }
-      if (idleStopEnabled) {
+      if (idleStopServer?.listening() === true) {
         const sampledAt = performance.now();
         const gap = idleStopSampledAt !== 0 && sampledAt - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS;
         idleStopSampledAt = sampledAt;

@@ -971,7 +971,9 @@ unknown-key warning, like those at the other levels.
 - **Activity** (`modules.activity`) typing indicators and a **TTS relay**
   (`modules.ttsRelay`) for voice clients
 - **Extensions** (top-level `extensions`) — local modules that register
-  custom context strategies or framework modules
+  custom context strategies or framework modules. One that reports its own work
+  lets `connectome stop-if-idle` stop its host
+  ([`docs/fleet-protocol.md`](docs/fleet-protocol.md) §1.3)
 
 **Looking after it**
 

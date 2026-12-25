@@ -168,11 +168,14 @@ connection carries one request line and gets one answer line, then closes:
   `switch`, `operator`, `credential`, `quarantine-release`, `update`,
   `restart-armed`, `quiesced`, `deferred-writes`, `pending-requests`,
   `stream`, `provider`, `budget-hold`, `gate`, `processing`,
-  `processing-unseen`, `notices`, `tts-relay`, `context-maintenance`, or
+  `processing-unseen`, `notices`, `tts-relay`, `web-ui`, `extension`,
+  `context-maintenance`, or
   `not-yet-quiet` when the host hasn't sampled 500 ms of quiet (every agent
   idle and nothing in flight, a background script included) since it last saw
-  work: an inference start, a text, a command that isn't a read, a session
-  switch's new framework, or a gap of over 300 ms between its samples. Quiet
+  work: an inference start, a text, a command that isn't a read, work an
+  extension reports, a session switch's new framework, or a gap of over
+  300 ms between its samples. A request looks for the same work as a sample
+  does, so work that only a request saw restarts the quiet too. Quiet
   doesn't need a turn to have happened first. The host keeps serving and
   arms nothing.
 - `command` covers a line the current `ipc.sock` client has begun and not
@@ -201,21 +204,60 @@ connection carries one request line and gets one answer line, then closes:
   `external-message` can go ahead of older events. A `tool-result` whose
   `process:received` the host saw counts here, unlike for a thrown event
   above. Until such an event comes, the host stays busy; stop it the
-  ordinary way. `notices` is a post the notices module is making, and
-  `tts-relay` an interruption the voice relay is still handling.
+  ordinary way. `notices` is a post the notices module is making, or anything
+  its home has accepted and not yet finished with. The home finishes with a
+  notice once its journal says what became of it: `sent`, `not-dispatched`, or
+  `uncertain`, as after 5 s without an answer. A home that can no longer write
+  its journal is refused instead (`notices-home-failed`, below). `tts-relay` is
+  an interruption the voice relay is still handling.
+- `web-ui` is a Web UI client's command or workspace read under way, or any
+  HTTP request to its server: `/files/`, `/debug/context` and its other routes,
+  `/quota`, which can wait for the provider, and the page's own files. A
+  request counts until the host has finished with it, also once its tab has
+  closed, and until its response has been sent. The page's other work shows under
+  the reason it has on `ipc.sock`: a message is `processing`, then a turn; a
+  rollback, a suppress, a quiesce or a resume is `operator`; a credential
+  action is `credential`. As there, anything but a read also restarts the
+  500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
+  itself, and such a poll is busy while it lasts. From the claim on, the Web UI
+  refuses every message with an error and every page, file and data request with a
+  503, until the host has exited. A
+  message still arriving at that moment isn't seen, since the server gets it
+  only once it is whole: it is refused, or its connection closes unanswered.
+  A WebSocket answer the client is slow to take isn't counted once the host has
+  handed it to the connection, so its end can be cut off.
+- `extension` is work that a recipe extension reports (§1.3).
+  `headless.log` names the extension.
 - `gate` is the event gate holding work. Beside what it is deciding now,
-  that is a wake it holds on a timer, as an agent's `healthSnapshot()`
-  `upcomingWakes` lists it: a `debounce` batch, a `judge-batch` in its
+  that is a wake it holds on a timer, as the gate itself lists it
+  (`eventGate.upcomingWakes()`): a `debounce` batch, a `judge-batch` in its
   quiet period, a `self-wake` (`skip_reply`'s), and any other kind but
-  `heartbeat`, `reminder` and `sleep-end`. The heartbeat keeps its ticks and
-  reminders in its file, and they come after a restart. A `sleep-end` isn't
-  counted: a pending sleep, and the wake at its end, are lost by this stop
+  `heartbeat`, `reminder` and `sleep-end`. agent-framework's own heartbeat
+  keeps its ticks and reminders in its file, and they come after a restart. A
+  `sleep-end` isn't counted: a pending sleep, and the wake at its end, are lost by this stop
   just as by a restart, and counting it would keep the host up for as long
-  as the agent sleeps. When the list can't say, the host answers `gate` too:
-  when the field is absent (an MCPL heartbeat server is configured, so its
-  next tick isn't known here, or the read failed), and when it holds 8
-  entries, its cap, so that more may have been cut. A host with an MCPL
-  heartbeat server therefore always answers `busy`.
+  as the agent sleeps. An agent's `healthSnapshot()` `upcomingWakes` is read
+  too, where it is there, for the same kinds. It is absent when an MCPL
+  heartbeat server is configured, whose next tick isn't known here, or when
+  agent-framework couldn't read it. Neither is busy: what else the field
+  would list is in the gate's list, `pending-requests` or `provider`. When
+  the gate's list can't be read, the host answers `refused`, `unreadable`.
+- With heartbeat-mcpl 0.4.1, a tick that falls due while the host is down is
+  skipped, not made up: the server saves its interval but not its next tick,
+  and counts a full interval from each start. So a host stopped more often
+  than its interval, such as by a nightly job beside a 24-hour heartbeat,
+  never gets a tick. Moving the resident to agent-framework's own heartbeat,
+  `modules.heartbeat`, avoids that
+  ([DEPLOYMENTS.md](./DEPLOYMENTS.md), "Moving a resident off heartbeat-mcpl"):
+  it saves when its next tick is due, and one that falls due while the host is
+  down fires once after the next start. With heartbeat-mcpl, a reminder that
+  falls due while the host is down isn't
+  lost: it is saved with its time, and fires once the server is running again
+  and may send wakes, a recurring one once for all the times it missed.
+  One whose push the host hadn't answered when it stopped is sent again, so
+  the agent can hear it twice. The exception is a reminder that the server
+  couldn't save, as its reply to the agent then said: that one is lost, as at
+  any restart.
 - A limit until agent-framework counts it: a `judge` rule's batch whose model
   call is open is counted nowhere in agent-framework 0.37.2. So a host whose
   gate has any `judge` rule in force answers `busy`, `gate`, whatever its
@@ -244,12 +286,32 @@ connection carries one request line and gets one answer line, then closes:
   a channel registered after boot (agent-framework#900), so the reader may
   not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
-  started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
-  `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
-  can't be read.
-- Otherwise, in the same synchronous step, the host marks itself stopping
-  and calls `framework.stop()`, without the 50 ms `exiting` wait or the
-  notices home drain of §1's shutdown. It then emits `lifecycle:exiting` with
+  started first), `exit-when-idle`, `fleet`, `extensions`,
+  `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
+  count the host reads can't be read.
+- While a session switch is under way, `extensions` and `notices-home-failed`
+  aren't answered: the switch loads the extensions again and makes a new
+  notices home, so the host is `busy` until it has finished.
+- `extensions` is a recipe extension that registered no report of its work
+  (§1.3), so the host can't tell whether it is busy. `headless.log` names it.
+  An extension whose report throws, or isn't a count, is `unreadable`, and the
+  log names it and says why.
+- `notices-home-failed` is a notices home that has stopped for good, until a
+  restart or a session switch: its journal couldn't be started or written, or
+  it met another error while handling a notice. A notice it accepted may then
+  be missing from the journal or still `intent` there, and any queued behind it
+  were skipped, so `closed` would hide that. The host answers this whatever
+  else it has in flight but a session switch. Its output has a
+  `[notices:home] delivery disabled`
+  line with the cause; keep the journal, then stop the host the ordinary way. A
+  send that failed or timed out isn't this, since the journal says so, and nor
+  is a notice dropped because the queue was full, which was never accepted.
+- Otherwise, in the same synchronous step, the host marks itself stopping,
+  tells extensions so (`api.stopClaimed`, §1.3), closes the notices home to
+  new observations and calls `framework.stop()`,
+  without the 50 ms `exiting` wait of §1's shutdown. It has no notices to
+  drain, since a home with any is busy; as in §1's shutdown, an alert raised
+  by the stop itself isn't posted. It then emits `lifecycle:exiting` with
   `reason: "stop-if-idle"`, refuses every later `ipc.sock` line but
   `subscribe` and `describe` (a `command` with a `corrId` hears
   `command-done` with `refused: true`; a `text` is only logged, since the
@@ -266,6 +328,122 @@ connection carries one request line and gets one answer line, then closes:
   It finishes the same way when the client has gone.
 - `closed` says the framework stopped cleanly, not that every accepted
   delivery was persisted. Only the supervisor can tell how the process exited.
+
+### 1.3 What a recipe extension reports
+
+An extension runs its own code, so the host can't see whether it is busy. It
+says so itself, in its `register(api, config)`. Only `connectome stop-if-idle`
+reads what it reports. Nothing else that stops the host or its framework waits
+for that work: not SIGTERM, SIGINT, `shutdown` or `/quit`, not an update's
+switch, not a session switch. Nor do an agent's armed self-restart or update and
+`--exit-when-idle`, which wait for quiet but don't count this work as a break
+in it.
+
+```ts
+export function register(api: ExtensionApi) {
+  let atWork = 0;
+  let saveFailed = false;
+  api.reportWork?.(() => {
+    if (saveFailed) throw new Error('a review was not saved');
+    return atWork;
+  });
+  const review = async (): Promise<void> => {
+    if (api.stopClaimed) return;
+    atWork++;
+    try {
+      const result = await runReview();
+      try {
+        await save(result);
+      } catch (err) {
+        saveFailed = true;
+        throw err;
+      }
+    } catch (err) {
+      console.error('a review failed:', err);
+    } finally {
+      atWork--;
+    }
+  };
+  // The strategies and modules it registers all start their work through review().
+}
+```
+
+`await save(result)` inside a `try` catches a save that rejects and one that
+throws before it returns a promise; `save(result).catch(…)` would miss the
+second, and the count would read 0 with the result lost. The example takes these
+for granted:
+
+- `save()` rejects or throws unless the result is stored. One that only logs its
+  error, or resolves to `false`, looks saved.
+- `runReview()` failing means there is no result to lose, so the count comes down
+  and 0 is right: what it was to review is still stored, for a later try. If it
+  can fail with something made and not saved, treat that as a failed save. It
+  must not settle while anything it started still runs, such as a child process
+  after a timeout.
+- `review()` never rejects, so a timer can call it without waiting. The host
+  handles no stray rejection: one ends the process.
+- Two reviews at once are two in the count, and one's failed save stays on
+  record when the other's succeeds. An extension that retries must keep track of
+  each unsaved result, and not clear one shared flag when any save succeeds.
+
+The host asks the functions that every extension registered in the
+synchronous step that decides. It may ask them while other work is in flight,
+and it may answer with that work's reason without asking them. Above 0 from any
+of them is `busy`, `extension`. An extension that
+registered none is `refused`, `extensions`, even if it registers no module or
+strategy, since it still runs code. A function that throws, or returns anything
+but a whole number of 0 or more (a promise included), is `refused`,
+`unreadable`, never taken as idle.
+
+What the author must keep to:
+
+- **Count active work, from its start until its result is saved.** That
+  includes work in the background while the chat is free, and a child process
+  until it has exited and what it made is saved. Where one piece of work leads
+  to another, or to an event for the framework, start that before lowering the
+  count. Don't count what is already saved and only waits, such as for the
+  agent's next turn: that would keep the host up without end.
+- **Cover every instance.** The host makes a strategy for the agent and one
+  for each fork, and several can be alive in one agent, so keep the count in
+  `register()`, not in one instance, and call `api.reportWork` there,
+  before it returns or, if it returns a Promise, as an async one does, before
+  that settles. `api.reportWork` throws once `register()` has returned anything
+  else, another thenable included, or once the host has seen the Promise
+  settle. That can be a few microtasks after it settled, and a call in between
+  is still accepted. A session switch calls
+  `register()` again, on a module the runtime has already loaded. The host goes on asking
+  the functions of the loads before it until the process ends, so work that
+  outlived the old session's stop still counts, and a count that is never
+  lowered, or a failed save never made good, keeps this path from stopping
+  the host until it is restarted.
+- **Answer synchronously and cheaply,** without starting anything: return a
+  counter. A host that could stop this way also asks about ten times a second,
+  so work it saw end restarts the 500 ms of quiet. It pauses that while an agent
+  isn't idle or a turn, a queued event, a script or a subagent, for example, is
+  under way, but not for a Web UI request, a notice or context maintenance. Work
+  shorter than that can go unseen by those samples, so the quiet is
+  no substitute for the count.
+- **Never say 0 after a failed save.** Go on counting while the extension
+  retries, and throw once it has given up, until the result is saved after all.
+- **Start nothing once `api.stopClaimed` is true.** Check it where work starts,
+  a timer's or a child process's callback included. Read it from `api` each
+  time: a copy keeps its old value. It turns true in the step that claims the
+  stop, before `framework.stop()` is called. A `busy` or `refused` answer never
+  sets it, and nothing sets it back. Only stop-if-idle sets it, no other stop
+  does.
+
+A module's `stop()` comes too late for that last rule. agent-framework 0.38.0
+first waits for streams, scripts, a maintenance pass, its event loop and
+operators' operations, with no limit here, and even an idle framework took
+about 6 ms to get there, so timers run in between. From `stop()` on, an
+extension starts nothing either, whatever stop it is; the framework waits for
+the promise it returns. A strategy has no `stop()`: its `detach()` comes as the
+store closes, and isn't waited for. An extension with neither module nor
+strategy hears nothing else.
+
+An older host has neither member, and with extensions it never stops this way.
+Call `api.reportWork?.(…)`, with the `?.`, so that the extension
+still loads there; `api.stopClaimed` is then `undefined`, which reads as false.
 
 ---
 
