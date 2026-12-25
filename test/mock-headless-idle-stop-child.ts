@@ -1,10 +1,15 @@
 import { runHeadless } from '../src/headless.ts';
 import type { AppContext } from '../src/index.ts';
 import { NoticesModule } from '../src/modules/notices-module.ts';
+import type { QuotaMeter } from '../src/quota-meter.ts';
 import { TtsRelayModule } from '../src/modules/tts-relay-module.ts';
+import { WebUiModule, __getSharedServerPortForTests } from '../src/modules/web-ui-module.ts';
+import { newExtensionWork } from '../src/extensions.ts';
 import { selfRestart } from '../src/self-restart.ts';
 import { trackOperatorWork } from '../src/session-switch.ts';
 import { hostUpdate } from '../src/update/update.ts';
+import { sendMessageSchema } from './idle-stop-send-message.mjs';
+import { HOME_SERVER, homeNotices } from './idle-stop-notice-home.ts';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -58,9 +63,28 @@ whenWritten('complete-event', () => {
   mark('event-completed');
 });
 
+const BAD_COUNTS: Record<string, () => unknown> = {
+  threw: () => { throw new Error('the save failed'); },
+  nan: () => NaN, infinite: () => Infinity, negative: () => -1, fraction: () => 0.5,
+  nothing: () => undefined, null: () => null, text: () => '0', false: () => false, bigint: () => 0n,
+  promise: async () => 0, 'rejected-promise': async () => { throw new Error('an async reporter failed'); },
+};
+const extensionWork = newExtensionWork();
+if (config === 'extension-work') {
+  extensionWork.loaded.push(
+    { extensionName: 'worker', reporters: [() => { mark('extension-asked'); return held('first-count') ? 1 : 0; }, () => (held('second-count') ? 2 : 0)] },
+    { extensionName: 'other', reporters: [() => {
+      const kind = Object.keys(BAD_COUNTS).find((each) => held(`count-${each}`));
+      return kind === undefined ? 0 : BAD_COUNTS[kind]!();
+    }] },
+  );
+  if (existsSync(at('silent-extension'))) extensionWork.loaded.push({ extensionName: 'silent', reporters: [] });
+}
+
 let storeClosed = false;
 const pushEvent = (event: { content?: string }): void => {
   appendFileSync(at('pushes'), `${event.content}\n`);
+  trace({ type: 'process:received', processEvent: event });
   if (event.content === 'slow') {
     whenWritten('release-text', () => {
       trace({ type: 'process:completed', processEvent: event });
@@ -70,13 +94,42 @@ const pushEvent = (event: { content?: string }): void => {
   trace({ type: 'process:completed', processEvent: event });
 };
 
-const resident = { name: 'fixture', state: { status: 'idle' as string } };
+const whileHeld = async (kind: string): Promise<void> => {
+  mark(`reached-${kind}`);
+  while (held(kind)) await Bun.sleep(10);
+};
+const home = config === 'notices-home' ? homeNotices(dataDir) : null;
+const alert = (kind: string): void => trace({ type: 'ops:alert', kind, agentName: 'fixture', message: 'fixture', timestamp: Date.now() });
+whenWritten('raise-alert', () => { alert('hard-down'); mark('alert-raised'); });
+const quotaMeter = {
+  provider: 'fixture',
+  refresh: async () => { await whileHeld('quota'); return null; },
+  blockedUntil: () => undefined,
+} as unknown as QuotaMeter;
+const webUi = config === 'webui' ? new WebUiModule({ port: 0, host: '127.0.0.1', quotaMeter, staticDir: at('static') }) : null;
+const workspace = {
+  name: 'workspace',
+  handleToolCall: async () => { await whileHeld('read'); return { success: true, data: { mounts: [], entries: [] } }; },
+  readFileFromDisk: async () => { await whileHeld('file'); return { bytes: new Uint8Array(), realPath: 'x.txt' }; },
+};
+const contextManager = {
+  getAllMessages: () => [],
+  currentBranch: () => ({ id: 'b1', name: 'main' }),
+  compile: async () => { await whileHeld('compile'); throw new Error('no context in this fixture'); },
+};
+const subagents = {
+  name: 'subagent',
+  getConcurrencyStatus: () => ({ active: 0, queued: 0 }),
+  isSubagentAgent: () => false,
+  onPeekStream: () => () => {},
+  peek: async () => { await whileHeld('peek'); return []; },
+};
+const resident = { name: 'fixture', model: 'mock', state: { status: 'idle' as string }, getContextManager: () => contextManager };
 const modules: Record<string, unknown> = {
-  fleet: config === 'fleet' ? { name: 'fleet' } : null,
-  webui: config === 'webui' ? { name: 'webui' } : null,
-  notices: config === 'notices-home'
-    ? Object.create(NoticesModule.prototype, { homeState: { value: () => ({ state: 'idle' }) } })
-    : config === 'busy-modules'
+  fleet: config === 'fleet' || existsSync(at('with-fleet')) ? { name: 'fleet' } : null,
+  webui: webUi,
+  workspace: webUi ? workspace : null,
+  notices: home !== null ? home : config === 'busy-modules'
       ? Object.create(NoticesModule.prototype, {
         homeState: { value: () => null }, postsUnderWay: { value: () => (held('notices-post') ? 1 : 0) },
       })
@@ -86,21 +139,22 @@ const modules: Record<string, unknown> = {
     : null,
 };
 
-const upcomingWakes = (): Array<{ at?: number; kind: string; certain: boolean }> => {
+type Wake = { at?: number; kind: string; certain: boolean };
+const wakesHeld = (kinds: readonly string[]): Wake[] => kinds.filter((kind) => held(`wake-${kind}`))
+  .map((kind) => ({ at: Date.now() + 60_002, kind, certain: kind !== 'judge-batch' }));
+const gateWakes = (names: string[]): Wake[] => {
+  if (held('gate-wakes-throw')) throw new Error('injected unreadable gate wakes');
+  return names.includes('fixture') ? wakesHeld(['debounce', 'judge-batch', 'self-wake', 'sleep-end', 'not-known-yet']) : [];
+};
+const upcomingWakes = (): Wake[] => {
   const due = Date.now() + 60_000;
-  if (held('wakes-eight')) {
-    return Array.from({ length: 8 }, (_, i) => ({ at: due + i, kind: i % 2 === 0 ? 'reminder' : 'heartbeat', certain: true }));
-  }
-  return [
-    { at: due, kind: 'heartbeat', certain: true },
-    { at: due + 1, kind: 'reminder', certain: true },
-    ...(['debounce', 'judge-batch', 'self-wake', 'sleep-end', 'queued', 'provider-hold'] as const)
-      .filter((kind) => held(`wake-${kind}`)).map((kind) => ({ at: due + 2, kind, certain: kind !== 'judge-batch' })),
-  ];
+  const reminders = Array.from({ length: held('reminders-eight') ? 8 : 1 }, (_, i) => ({ at: due + i / 10, kind: 'reminder', certain: true }));
+  return [{ at: due, kind: 'heartbeat', certain: true }, ...reminders, ...wakesHeld(['queued', 'provider-hold']), ...gateWakes(['fixture'])].slice(0, 8);
 };
 
 const framework = {
   eventGate: {
+    ...(held('gate-wakes-missing') ? {} : { upcomingWakes: gateWakes }),
     policiesInForce: () => [
       { name: 'quiet', match: {}, behavior: { debounce: 1000 } },
       ...(held('judge-rule') ? [{ name: 'judged', match: {}, behavior: { judge: { debounceMs: 1000 } } }] : []),
@@ -142,7 +196,7 @@ const framework = {
           primaryActive: false, primaryPending: false, auxiliaryInFlight: held('provider') ? 1 : 0, auxiliaryDeferred: 0,
           heldRequests: 0,
         },
-        ...(held('wakes-unknown') ? {} : { upcomingWakes: upcomingWakes() }),
+        ...(held('heartbeat-server') ? {} : { upcomingWakes: upcomingWakes() }),
       }],
     };
   },
@@ -152,14 +206,22 @@ const framework = {
     agents: [{ agentName: 'fixture', ready: !held('not-ready') }],
   }),
   pushEvent,
-  getAllModules: () => held('subagent')
+  getAgent: () => resident,
+  listMcplServers: () => [{
+    id: HOME_SERVER, connected: true, toolPrefix: `mcpl--${HOME_SERVER}`,
+    toolClasses: [{ tool: `mcpl--${HOME_SERVER}--send_message`, serverTool: 'send_message' }],
+  }],
+  getAllTools: () => [{ name: `mcpl--${HOME_SERVER}--send_message`, description: 'fixture', inputSchema: sendMessageSchema }],
+  getSessionUsage: () => { throw new Error('no usage in this fixture'); },
+  previewActivation: async () => { await whileHeld('preview'); return {}; },
+  getAllModules: () => webUi ? [workspace, subagents] : held('subagent')
     ? [{ name: 'subagent', getConcurrencyStatus: () => ({ active: 1, queued: 0 }), isSubagentAgent: () => false }]
     : [],
   getModule: (name: string) => modules[name] ?? null,
   getStore: () => ({ isClosed: () => storeClosed }),
   stop(): Promise<void> {
     appendFileSync(at('stop-calls'), 'stop\n');
-    mark('stop-entered');
+    mark('stop-entered', String(extensionWork.stopClaimed));
     if (stopMode === 'reentrant') {
       trace({ type: 'inference:started', agentName: 'fixture' });
       process.emit('SIGTERM');
@@ -168,6 +230,11 @@ const framework = {
       if (stopMode === 'lost-alert') trace({ type: 'ops:alert', kind: 'store-held-lost', agentName: 'fixture' });
       if (stopMode !== 'store-open') storeClosed = true;
     };
+    if (home !== null) {
+      alert('quota-spent');
+      mark('home-queued-in-stop', String(home.homeState()?.queued));
+      return home.stop().then(finish);
+    }
     if (stopMode === 'throws') return Promise.reject(new Error('injected framework stop failure'));
     if (stopMode === 'reentrant') return new Promise((done) => setTimeout(() => { finish(); done(); }, 300));
     if (stopMode === 'slow') {
@@ -180,15 +247,40 @@ const framework = {
 
 const app = {
   recipe: { name: 'Idle stop test', agent: { name: 'fixture' }, ...(config === 'extensions' ? { extensions: { x: {} } } : {}),
+    ...(config === 'extension-work' ? { extensions: { worker: {}, other: {} } } : {}),
     ...(config === 'conversations' ? { conversations: {} } : {}) },
   agentName: 'fixture',
   framework,
+  extensionWork,
   credentials: null,
-  sessionManager: { getActiveSession: () => ({ id: 'session-1' }) },
+  frameworkSessionId: 'session-1',
+  sessionManager: {
+    getActiveSession: () => ({ id: 'session-1', name: 'first' }),
+    findSession: () => null,
+    createSession: () => ({ id: 'session-2', name: 'second' }),
+  },
+  branchState: { checkpoints: new Map(), undoStack: [], redoStack: [] },
+  switchSession: () => whileHeld('session'),
   get switching(): boolean { return held('switching'); },
   set switching(_value: boolean) {},
 };
 
+if (home !== null) {
+  let sent = 0;
+  await home.start({
+    callTool: async () => {
+      await whileHeld('send');
+      if (held('send-refused')) return { success: false, error: 'injected send failure' };
+      return { success: true, data: [{ type: 'text', text: JSON.stringify({ result: 'success', id: ++sent }) }] };
+    },
+  } as never);
+  home.setFramework(framework as never);
+}
+if (webUi) {
+  await webUi.start({} as never);
+  webUi.setApp(app as never);
+  mark('web-port', String(__getSharedServerPortForTests()));
+}
 await runHeadless(app as unknown as AppContext, [
   ...(process.env.FIXTURE_EXIT_WHEN_IDLE === '1' ? ['--exit-when-idle'] : []),
   ...(process.env.FIXTURE_SOCKET_PATH ? ['--socket-path', process.env.FIXTURE_SOCKET_PATH] : []),
