@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { answerToQuiesce } from './switch-answer-child.js';
+import { answerToQuiesce, askedChild } from './switch-answer-child.js';
 
 test('a fleet child with nothing in flight answers the switch\'s quiesce drained, with no work in flight beside it', async () => {
   const answer = await answerToQuiesce('quiet');
@@ -27,6 +27,41 @@ test('a fleet child whose extension reports work names that extension, and since
   expect(answer.data).toMatchObject({
     drained: true, inFlight: [expect.stringMatching(/^work reported by extension "memory" \(since \d{4}-\S+Z\)$/)],
   });
+}, 20_000);
+
+const QUIESCE = { op: 'quiesce', to: '9.9.9', waitMs: 0 };
+const HEARS = 'hears of work reported by extension "memory"';
+const sinceIn = (answer: Record<string, unknown>): string =>
+  /\(since (\S+)\)/.exec(String((answer.data as { inFlight?: string[] }).inFlight?.[0]))![1]!;
+
+test('a fleet child starts "since when" anew, and logs its line again, for an update armed again for the same release, but not for each ask of one arming', async () => {
+  const child = await askedChild('extension');
+  try {
+    const first = { ...QUIESCE, since: '2026-10-26T19:00:00.000Z' };
+    const began = sinceIn(await child.ask(first));
+    await Bun.sleep(20);
+    expect(sinceIn(await child.ask(first))).toBe(began);
+    expect(child.log().split(HEARS)).toHaveLength(2);
+    await child.ask({ op: 'resume' });
+    const again = await child.ask({ ...QUIESCE, since: '2026-10-26T20:00:00.000Z' });
+    expect(sinceIn(again) > began).toBe(true);
+    expect(child.log().split(HEARS)).toHaveLength(3);
+  } finally {
+    child.end();
+  }
+}, 20_000);
+
+test('a fleet child whose parent doesn\'t say when the update was armed, as an older one doesn\'t, still answers, and goes by the release', async () => {
+  const child = await askedChild('extension');
+  try {
+    const began = sinceIn(await child.ask(QUIESCE));
+    await Bun.sleep(20);
+    expect(sinceIn(await child.ask(QUIESCE))).toBe(began);
+    expect(sinceIn(await child.ask({ ...QUIESCE, since: 7 }))).toBe(began);
+    expect(sinceIn(await child.ask({ ...QUIESCE, to: '9.9.10' })) > began).toBe(true);
+  } finally {
+    child.end();
+  }
 }, 20_000);
 
 test('a fleet child whose extension\'s count can\'t be read answers the switch\'s quiesce as one with nothing in flight', async () => {

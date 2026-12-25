@@ -1,10 +1,12 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { runHeadless } from '../src/headless.js';
 import type { AppContext } from '../src/index.js';
 import { trackOperatorWork } from '../src/session-switch.js';
 import { newExtensionWork } from '../src/extensions.js';
 
 const mode = process.env.ANSWER_MODE;
-if (!['quiet', 'credential', 'operator', 'subagents', 'switch-begun', 'refused-text', 'mid-turn', 'extension', 'extension-unreadable'].includes(mode ?? '')) {
+if (!['quiet', 'credential', 'operator', 'subagents', 'switch-begun', 'refused-text', 'mid-turn', 'extension', 'extension-unreadable', 'extension-until-idle'].includes(mode ?? '')) {
   throw new Error('Unknown switch-answer fixture mode');
 }
 
@@ -21,6 +23,10 @@ const subagents = {
 };
 const extensionWork = newExtensionWork();
 if (mode === 'extension') extensionWork.loaded.push({ extensionName: 'memory', reporters: [() => 1] });
+if (mode === 'extension-until-idle') {
+  const idle = join(process.env.DATA_DIR!, 'extension-idle');
+  extensionWork.loaded.push({ extensionName: 'memory', reporters: [() => (existsSync(idle) ? 0 : 1)] });
+}
 if (mode === 'extension-unreadable') extensionWork.loaded.push({ extensionName: 'memory', reporters: [() => NaN] });
 const app = {
   extensionWork,

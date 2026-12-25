@@ -24,8 +24,9 @@ export interface SwitchFleet {
 }
 
 /** A request the install's host makes of a fleet child: quiesce under the
- *  switch's reason for `to`, or end the switch's quiesce. */
-export type SwitchRequest = { op: 'quiesce'; to: string; waitMs: number } | { op: 'resume' };
+ *  switch's reason for `to`, or end the switch's quiesce. `since` is when an
+ *  agent armed the update that asks, and tells one arming from another. */
+export type SwitchRequest = { op: 'quiesce'; to: string; waitMs: number; since?: string } | { op: 'resume' };
 
 export interface SwitchQuiet {
   drained: boolean;
@@ -89,31 +90,31 @@ function childQuiet(name: string, answer: { ok: boolean; data?: unknown; error?:
   };
 }
 
-async function askChildren(fleet: SwitchFleet | null, to: string, waitMs: number): Promise<HostQuiet[]> {
+async function askChildren(fleet: SwitchFleet | null, to: string, waitMs: number, since: string | undefined): Promise<HostQuiet[]> {
   return Promise.all((fleet?.runningChildren() ?? []).map(async ({ name }) =>
-    childQuiet(name, await fleet!.requestSwitch(name, { op: 'quiesce', to, waitMs }, waitMs + ANSWER_MARGIN_MS))));
+    childQuiet(name, await fleet!.requestSwitch(name, { op: 'quiesce', to, waitMs, ...(since !== undefined ? { since } : {}) }, waitMs + ANSWER_MARGIN_MS))));
 }
 
 // agent-framework 0.33.0 waits up to a second for a busy host to drain
 // before it answers a quiesce (QUIESCE_TIMEOUT_MIN_MS).
-export async function lookAtChildren(fleet: SwitchFleet | null, to: string): Promise<HostQuiet[]> {
-  return askChildren(fleet, to, 0);
+export async function lookAtChildren(fleet: SwitchFleet | null, to: string, since?: string): Promise<HostQuiet[]> {
+  return askChildren(fleet, to, 0, since);
 }
 
 export async function quiesceForSwitch(
-  framework: QuiesceFramework, fleet: SwitchFleet | null, opts: { to: string; timeoutMs: number },
+  framework: QuiesceFramework, fleet: SwitchFleet | null, opts: { to: string; timeoutMs: number; since?: string },
 ): Promise<SwitchQuiet> {
   if (!isWait(opts.timeoutMs)) {
     throw new RangeError(`The switch's wait is ${opts.timeoutMs}, where it takes a number of milliseconds from 0 to ${MAX_WAIT_MS}.`);
   }
   const [own, waited] = await Promise.allSettled([
     quiesceAndWait(framework, switchQuiesceReason(opts.to), opts.timeoutMs),
-    askChildren(fleet, opts.to, opts.timeoutMs),
+    askChildren(fleet, opts.to, opts.timeoutMs, opts.since),
   ]);
   if (own.status === 'rejected') throw own.reason;
   if (waited.status === 'rejected') throw waited.reason;
   const before = framework.getHostModeStatus();
-  const children = await askChildren(fleet, opts.to, 0);
+  const children = await askChildren(fleet, opts.to, 0, opts.since);
   const after = framework.getHostModeStatus();
   const hosts = [quiet(THIS_HOST, !after.quiesced || (before.quiesced && before.drained) ? after : before), ...children];
   return { drained: hosts.every((h) => h.answered && h.drained), hosts };

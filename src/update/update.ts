@@ -433,7 +433,7 @@ export class HostUpdate {
       this.restart = { to: armed.to, why: 'update', keepData: false, phase: 'quiescing', hosts: [] };
       const fleet = setup.host.fleet();
       if ((fleet?.runningChildren().length ?? 0) > 0) {
-        const children = await lookAtChildren(fleet, armed.to);
+        const children = await lookAtChildren(fleet, armed.to, armed.since);
         if (setup.host.framework() !== framework) return await this.callOff(SESSION_CHANGED_AT_LOOK, this.hostWays());
         const childHeld = childHold(children);
         if (childHeld !== null) return await this.endAndStayArmed(children, childHeld);
@@ -707,7 +707,7 @@ export class HostUpdate {
     this.quiescedFramework = framework;
     let quiet;
     try {
-      quiet = await quiesceForSwitch(framework, setup.host.fleet(), { to: restart.to, timeoutMs });
+      quiet = await quiesceForSwitch(framework, setup.host.fleet(), { to: restart.to, timeoutMs, since: this.armed?.since });
     } catch (error) {
       return this.callOff(`its quiesce was refused: ${said(error)}`, ways);
     }

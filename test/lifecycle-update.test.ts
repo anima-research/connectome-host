@@ -114,7 +114,7 @@ function fleetChild(state: {
   busy: boolean; resumes?: boolean; held?: Promise<void>; resumeHeld?: Promise<void>; scripts?: number; afterLook?: () => void;
   operator?: { reason?: string; fromLook: number }; inFlight?: unknown;
 }) {
-  const child = { quiesced: false, waits: [] as number[], looks: 0 };
+  const child = { quiesced: false, waits: [] as number[], sinces: [] as Array<string | undefined>, looks: 0 };
   const fleet: SwitchFleet = {
     runningChildren: () => [{ name: 'kid' }],
     requestSwitch: async (_name, request: SwitchRequest) => {
@@ -129,6 +129,7 @@ function fleetChild(state: {
       }
       child.quiesced = true;
       child.waits.push(request.waitMs);
+      child.sinces.push(request.since);
       child.looks += 1;
       await state.held;
       state.afterLook?.();
@@ -548,6 +549,29 @@ test('a host says a switch is under way only while its own restart is: never on 
   expect(host.update.switchUnderWay()).toBe(true);
   await host.update.resume();
   expect(host.update.switchUnderWay()).toBe(false);
+});
+
+test('each ask of a fleet child for an armed update says when that update was armed, and a person\'s Restart says nothing of it', async () => {
+  const { root } = installRunning0141(['0.15.0']);
+  const state = { busy: true };
+  const { fleet, child } = fleetChild(state);
+  const clock = { now: Date.parse('2026-10-26T19:00:00.000Z') };
+  const host = residentHost({ root, fleet, clock });
+  await host.armed();
+  await host.update.runArmed(alwaysQuiet);
+  await host.call({ action: 'cancel' });
+  clock.now += 3_600_000;
+  await host.armed();
+  state.busy = false;
+  await host.update.runArmed(alwaysQuiet);
+  expect(host.stops).toHaveLength(1);
+  expect(child.sinces).toEqual(['2026-10-26T19:00:00.000Z', ...Array(3).fill('2026-10-26T20:00:00.000Z')]);
+
+  const person = fleetChild({ busy: false });
+  const theirs = residentHost({ root: installRunning0141(['0.15.0']).root, fleet: person.fleet });
+  await theirs.armed();
+  expect((await theirs.update.restartToInstalled()).done).toBe(true);
+  expect(person.child.sinces).toEqual([undefined, undefined]);
 });
 
 test('a person\'s restart decides on a fleet child\'s drained alone, whatever work it says is in flight beside it', async () => {

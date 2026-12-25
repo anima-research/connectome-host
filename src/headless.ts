@@ -1025,8 +1025,10 @@ export async function runHeadless(
   const heldByExtensions = (): ExtensionHold[] => exitExtensions.heldBy(exitRequest().request);
   selfRestart.attachHolds(heldByExtensions);
   const extensionWorkForSwitch = (request: unknown): string[] => {
-    const what = `[update] the switch to ${(request as { to: string }).to} that this host's parent asks about`;
-    return switchExtensions.look(what, what, (names) => `${what} hears of work reported by ${names}`)
+    const { to, since } = request as { to: string; since?: unknown };
+    const what = `[update] the switch to ${to} that this host's parent asks about`;
+    const armed = typeof since === 'string' ? `${what} ${since}` : what;
+    return switchExtensions.look(armed, what, (names) => `${what} hears of work reported by ${names}`)
       .map((hold) => `work reported by ${holdNames([hold])}`);
   };
 
