@@ -201,6 +201,19 @@ test('an event that completes, other than an external message, ends every event 
   expect(follow.blocker()).toBeNull();
 });
 
+test('an external message that went ahead of an earlier event ends only itself', () => {
+  const fw = traced();
+  const follow = followProcessing(fw.framework);
+  const queued = { type: 'mcpl:channel-incoming' };
+  const message = { type: 'external-message' };
+  fw.emit(received(queued));
+  fw.emit(received(message));
+  fw.emit(completed(message));
+  expect(follow.blocker()).toBe('processing');
+  fw.emit(completed(queued));
+  expect(follow.blocker()).toBeNull();
+});
+
 test('when the framework\'s replay dropped traces while events were queued, processing is unseen until an event queued after it completes', () => {
   for (const queued of [2, null]) {
     const fw = traced([dropped], queued);

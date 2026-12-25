@@ -216,20 +216,22 @@ connection carries one request line and gets one answer line, then closes:
   next tick isn't known here, or the read failed), and when it holds 8
   entries, its cap, so that more may have been cut. A host with an MCPL
   heartbeat server therefore always answers `busy`.
-- A limit until agent-framework counts it: a `judge` rule's batch whose model
-  call is open is counted nowhere in agent-framework 0.37.2. So a host whose
-  gate has any `judge` rule in force answers `busy`, `gate`, whatever its
-  judge is doing; remove the rule, or stop that host the ordinary way. A
-  call still open from a rule removed just before the request isn't seen:
-  removing a rule doesn't end its judge's call.
+- A limit until agent-framework counts it: as of agent-framework 0.38.0, no
+  count the host reads includes a `judge` rule's batch whose model call is
+  open. Only `gate_status` shows one, as the `judgeState.judging` of a rule
+  still in force, and the host doesn't read that. So a host whose gate has
+  any `judge` rule in force answers `busy`, `gate`, whatever its judge is
+  doing; remove the rule, or stop that host the ordinary way. A call still
+  open from a rule removed just before the request isn't seen: removing a
+  rule doesn't end its judge's call.
 - A limit until agent-framework traces it: a coalesced delivery, a channel
   message or push that carries `coalesce` (the host offers coalescing to every
   MCPL server, and discord-mcpl uses it for new messages), doesn't go through
-  the queue. agent-framework 0.37.2 hands it to the modules directly, emitting
-  its `process:completed` but no `process:received`, and no status field
-  counts it. So a request that comes while the modules are still handling one
-  can answer `closed`, and what they were doing is cut off: a module's
-  `onProcess` that would ask for inference, so no turn runs, or
+  the queue. As of agent-framework 0.38.0 it is handed to the modules
+  directly, with a `process:completed` but no `process:received`, and no
+  status field counts it. So a request that comes while the modules are still
+  handling one can answer `closed`, and what they were doing is cut off: a
+  module's `onProcess` that would ask for inference, so no turn runs, or
   `subscriptionGc` (on by default) between resetting a channel's counter and
   closing its subscription, which stays open. The channel message itself is
   not lost: its wake is queued before the modules run. A recipe that sets
@@ -240,9 +242,9 @@ connection carries one request line and gets one answer line, then closes:
   mentions before the reader's turn starts. No status field shows that
   timer, and the stop clears it, so a request within those 2 s can answer
   `closed`: the reader's turn doesn't run, and the message stays stored but
-  unread. After a restart, agent-framework 0.37.2 arms no cadence timer for
-  a channel registered after boot (agent-framework#900), so the reader may
-  not reach it on its cadence either.
+  unread. After a restart, as of agent-framework 0.38.0, no cadence timer is
+  armed for a channel registered after boot (agent-framework#900), so the
+  reader may not reach it on its cadence either.
 - `refused` names why this path doesn't apply: `stopping` (another stop
   started first), `exit-when-idle`, `fleet`, `web-ui`, `notices-home`,
   `extensions`, `conversations`, `no-resident`, or `unreadable` when a count the host reads
