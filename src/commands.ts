@@ -46,7 +46,7 @@ import {
   HOST_STOPPING, refusedForAnotherSession, refusedWhileSwitchQuiesced, refusedWhileSwitching, sessionChangesRunning,
   trackOperatorWork,
 } from './session-switch.js';
-import { noStoreRefusal } from './session-manager.js';
+import { noStoreRefusal, SessionsIndexUnreadable } from './session-manager.js';
 import { hostUpdate, type UpdateAnswer } from './update/update.js';
 import {
   COMMAND_WAYS, PAGE_WAYS, cliWays, goBackLines, goBackUnread, statusLines, type UpdateWays,
@@ -852,6 +852,16 @@ function handleFast(app: AppContext, mode?: string): CommandResult {
 }
 
 function handleSession(app: AppContext, args: string[]): CommandResult {
+  try {
+    return handleSessionSub(app, args);
+  } catch (err) {
+    // An index an outside edit tore while the host runs: the command's own refusal, on every surface.
+    if (err instanceof SessionsIndexUnreadable) return { lines: [{ text: err.message, style: 'system' }], refused: true };
+    throw err;
+  }
+}
+
+function handleSessionSub(app: AppContext, args: string[]): CommandResult {
   const sub = args[0];
   switch (sub) {
     case undefined:

@@ -209,6 +209,53 @@ describe('batch mode end to end', () => {
     expect(closed).toBeGreaterThan(note);
   }, 60_000);
 
+  test('a sessions index torn while the run goes on is refused by /session, and the run still stops cleanly and exits 0', async () => {
+    const { dir, recipePath } = setup(false);
+    const child = spawn(process.execPath, [INDEX_PATH, recipePath], {
+      cwd: dir,
+      env: { ...process.env, DATA_DIR: join(dir, 'data') },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    child.stdout!.on('data', (c: Buffer) => { stdout += c.toString('utf-8'); });
+    child.stderr!.on('data', () => { });
+    const exited = new Promise<number | null>((r) => child.on('close', (code) => r(code)));
+    const index = join(dir, 'data', 'sessions.json');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let outcome: number | null | 'still running';
+    let sessionId = '';
+    try {
+      await waitFor(() => stdout.includes(batchModeStartNotice()) && statSync(index, { throwIfNoEntry: false }) !== undefined, 30_000, 'the host to start and write its index');
+      // What a stop mid-write left before #740: a prefix of the JSON.
+      const whole = readFileSync(index, 'utf-8');
+      sessionId = (JSON.parse(whole) as { activeSessionId: string }).activeSessionId;
+      writeFileSync(index, whole.slice(0, 20));
+      child.stdin!.end('/session list\n');
+      outcome = await Promise.race([
+        exited,
+        new Promise<'still running'>((r) => { timer = setTimeout(() => r('still running'), EXIT_WELL_INSIDE_TURN_CAP_MS); }),
+      ]).finally(() => clearTimeout(timer));
+    } finally {
+      child.kill('SIGKILL');
+      await exited;
+    }
+    expect(outcome).toBe(0);
+
+    const out = stdout;
+    const refusal = out.indexOf('sessions.json');
+    const done = out.indexOf('Done.');
+    const teardown = out.indexOf(batchTeardownNotice(['fake']));
+    expect(refusal).toBeGreaterThanOrEqual(0);
+    expect(done).toBeGreaterThan(refusal);
+    expect(teardown).toBeGreaterThan(done);
+
+    // The note went to the running session's own log, and the framework was stopped after it.
+    const text = readFileSync(join(dir, 'data', 'sessions', sessionId, 'mcpl-stderr', 'fake.log'), 'utf-8');
+    const note = text.indexOf(BATCH_MCPL_LOG_NOTE);
+    expect(note).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('[host] connection closed')).toBeGreaterThan(note);
+  }, 60_000);
+
   test("a /auth token line is echoed without its credential", async () => {
     const { dir, recipePath } = setup(false);
     const run = startBatch(dir, recipePath, '/auth token sk-ant-oat01-batch-echo-secret\n');
