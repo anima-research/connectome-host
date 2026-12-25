@@ -52,7 +52,7 @@ import {
   COMMAND_WAYS, PAGE_WAYS, cliWays, goBackLines, goBackUnread, statusLines, type UpdateWays,
 } from './web/update-text.js';
 import { HISTORY_PAGE_MAX } from './web/protocol.js';
-import { agentActivity, type AgentBudgetHold, type AgentRetrying } from './web/agent-activity.js';
+import { agentActivity } from './web/agent-activity.js';
 import { CREDENTIAL_STRINGS, keepNamedStrings } from './modules/web-ui-observers.js';
 
 interface AppContext {
@@ -1143,7 +1143,7 @@ function handleUsage(app: AppContext): CommandResult {
   return { lines };
 }
 
-type AgentHealth = { name: string; status?: string; turnAlive?: boolean; retrying?: AgentRetrying | null; budgetHold?: AgentBudgetHold | null };
+type AgentHealth = { name: string } & Parameters<typeof agentActivity>[0];
 
 function handleStatus(framework: AgentFramework): CommandResult {
   const agents = framework.getAllAgents();

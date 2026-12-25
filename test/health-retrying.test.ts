@@ -28,6 +28,15 @@ describe("the health row's word for what an agent is doing", () => {
     expect(agentActivity({}, at(0), inFor)).toEqual({ word: '?' });
   });
 
+  test('a held turn reads as waiting for quota, or for the provider until its stated time; a running turn, or a hold with no request, reads as it is', () => {
+    const reason = 'anthropic subscription quota spent (weekly); resets 2026-01-05T00:00:00.000Z';
+    const held = { status: 'idle', turnAlive: true, retrying: null, providerAdmission: { hostHold: true, cooldownReason: reason, cooldownUntil: 600_000, heldRequests: 1 } };
+    expect(agentActivity(held, at(0))).toEqual({ word: 'waiting for quota', detail: reason });
+    expect(agentActivity({ ...held, providerAdmission: { ...held.providerAdmission, hostHold: false } }, at(0))).toEqual({ word: 'waiting for the provider', detail: 'until 1970-01-01T00:10:00.000Z' });
+    expect(agentActivity({ ...held, status: 'streaming' }, at(0))).toEqual({ word: 'streaming' });
+    expect(agentActivity({ ...held, providerAdmission: { ...held.providerAdmission, heldRequests: 0 } }, at(0))).toEqual({ word: 'idle+turn-alive' });
+  });
+
   test('a retry record wins over any state and over turnAlive', () => {
     const retrying = { nextTry: 2, until: 5_000 };
     for (const status of ['idle', 'ready', 'streaming', 'inferring', 'waiting_for_tools', undefined]) {
