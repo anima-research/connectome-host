@@ -40,7 +40,8 @@ import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
-import { extensionAtWork, extensionsWithoutReport, newExtensionWork, readExtensionReports } from './extensions.js';
+import { ExtensionHolds, extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
+import { TOOL_CANCEL, holdNames, type ExtensionHold } from './web/update-text.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
 import { type IncomingCommand, matchesSubscription } from './modules/fleet-types.js';
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
@@ -89,6 +90,7 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 const LOG_FLUSH_LIMIT_MS = 2_000;
 const EXITING_FLUSH_MS = 50;
 const EXTENSION_WAIT_LOG_MS = 60_000;
+const EXTENSION_WAIT_REPEAT_MS = 3_600_000;
 
 const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
   'subscribe', 'describe', 'request-lessons', 'request-workspace-mounts', 'request-workspace-tree', 'request-workspace-file',
@@ -148,7 +150,7 @@ export async function endHeadlessLog(): Promise<void> {
 }
 
 export async function runHeadless(
-  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number } = {},
+  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number; extensionWaitRepeatMs?: number } = {},
 ): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
@@ -979,36 +981,53 @@ export async function runHeadless(
   const nothingInFlight = (): boolean =>
     quietButScripts() && app.framework.getHostModeStatus().backgroundScripts === 0;
 
-  let extensionWaitLogged = { request: '', names: '', at: 0 };
-  const unreadableLogged = new Set<string>();
-  const extensionsHold = (request: string, what: string, holding: (names: string) => string): boolean => {
-    const { atWork, unreadable } = readExtensionReports(extensionWork);
-    for (const { extensionName, why } of unreadable) {
-      const key = `${request} ${extensionName}`;
-      if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
-      unreadableLogged.add(key);
+  const extensionWaitRepeatMs = testing.extensionWaitRepeatMs ?? EXTENSION_WAIT_REPEAT_MS;
+  const followExtensions = () => {
+    const holds = new ExtensionHolds(extensionWork);
+    let logged = { request: '', names: '', at: 0 };
+    const unreadableLogged = new Set<string>();
+    const look = (request: string, what: string, waits: (names: string) => string): ExtensionHold[] => {
+      const { atWork, unreadable, holds: held } = holds.look(request);
+      for (const { extensionName, why } of unreadable) {
+        const key = `${request} ${extensionName}`;
+        if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
+        unreadableLogged.add(key);
+      }
+      if (atWork.length === 0) return [];
+      const working = held.filter(({ extension }) => atWork.includes(extension));
+      const names = atWork.join('\n');
+      const now = performance.now();
+      if (request !== logged.request || now - logged.at >= (names !== logged.names ? EXTENSION_WAIT_LOG_MS : extensionWaitRepeatMs)) {
+        logged = { request, names, at: now };
+        log(waits(holdNames(working)));
+      }
+      return working;
+    };
+    return { look, heldBy: (request: string) => holds.look(request).holds };
+  };
+  const exitExtensions = followExtensions();
+  const switchExtensions = followExtensions();
+  const exitRequest = (): { request: string; what: string; past: string } => {
+    const past = 'an ordinary stop of the host or a person\'s own Restart doesn\'t wait for it, and cuts it off';
+    const restart = selfRestart.armedRequest();
+    if (restart !== null) {
+      return { request: `restart ${restart.requestedAt}`, what: 'the armed restart', past: `lifecycle--restart with cancel: true disarms it; ${past}` };
     }
-    if (atWork.length === 0) return false;
-    const names = atWork.map((name) => `extension "${name}"`).join(', ');
-    const last = extensionWaitLogged;
-    const now = performance.now();
-    if (request !== last.request || (names !== last.names && now - last.at >= EXTENSION_WAIT_LOG_MS)) {
-      extensionWaitLogged = { request, names, at: now };
-      log(holding(names));
-    }
-    return true;
+    const update = hostUpdate.armedSwitch();
+    return update !== null
+      ? { request: `update ${update.since}`, what: `[update] the armed restart onto ${update.to}`, past: `${TOOL_CANCEL} disarms it; ${past}` }
+      : { request: 'exit-when-idle', what: '--exit-when-idle', past };
   };
   const extensionsHoldExit = (): boolean => {
-    const restart = selfRestart.armedRequest();
-    const update = restart === null ? hostUpdate.armedSwitch() : null;
-    const [request, what] = restart !== null ? [`restart ${restart.requestedAt}`, 'the armed restart']
-      : update !== null ? [`update ${update.since}`, `[update] the armed restart onto ${update.to}`]
-        : ['exit-when-idle', '--exit-when-idle'];
-    return extensionsHold(request, what, (names) => `${what} waits for work reported by ${names}`);
+    const { request, what, past } = exitRequest();
+    return exitExtensions.look(request, what, (names) => `${what} waits for work reported by ${names}, with no time limit: ${past}`).length > 0;
   };
+  const heldByExtensions = (): ExtensionHold[] => exitExtensions.heldBy(exitRequest().request);
+  selfRestart.attachHolds(heldByExtensions);
   const extensionWorkForSwitch = (request: unknown): string[] => {
     const what = `[update] the switch to ${(request as { to: string }).to} that this host's parent asks about`;
-    return extensionsHold(what, what, (names) => `${what} hears of work reported by ${names}`) ? ['work that an extension reports'] : [];
+    return switchExtensions.look(what, what, (names) => `${what} hears of work reported by ${names}`)
+      .map((hold) => `work reported by ${holdNames([hold])}`);
   };
 
   const server: Server = createServer((socket) => {
@@ -1353,6 +1372,7 @@ export async function runHeadless(
       void gracefulShutdown(reason, RESTART_EXIT_CODE);
     },
     stopping: () => app.stopping === true,
+    heldBy: heldByExtensions,
   });
 
   // `lifecycle:idle` fires once quiet follows an inference:started or a text, so the

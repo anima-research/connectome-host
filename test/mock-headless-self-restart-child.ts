@@ -327,4 +327,5 @@ function replaceFramework(agents?: Array<{ name: string; state: { status: string
   app.framework = framework(agents);
   app.onFrameworkReplaced?.();
 }
-await runHeadless(app as unknown as AppContext, ['exit-when-idle', 'cancel-in-wait', 'quiet-exit', 'text-exit'].includes(mode) ? ['--exit-when-idle'] : []);
+await runHeadless(app as unknown as AppContext, ['exit-when-idle', 'cancel-in-wait', 'quiet-exit', 'text-exit'].includes(mode) ? ['--exit-when-idle'] : [],
+  process.env.FIXTURE_WAIT_REPEAT_MS !== undefined ? { extensionWaitRepeatMs: Number(process.env.FIXTURE_WAIT_REPEAT_MS) } : {});

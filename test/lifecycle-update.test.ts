@@ -13,7 +13,7 @@ import { shellWord } from '../src/update/install-command-name.js';
 import type { SwitchFleet, SwitchRequest } from '../src/update/quiesce.js';
 import { NOT_THE_SWITCHS } from '../src/update/quiesce.js';
 import { HostUpdate, type SwitchFramework } from '../src/update/update.js';
-import { COMMAND_WAYS, PAGE_WAYS, cliWays, statusLines, type UpdateStatus } from '../src/web/update-text.js';
+import { COMMAND_WAYS, PAGE_WAYS, cliWays, statusLines, type ExtensionHold, type UpdateStatus } from '../src/web/update-text.js';
 import { answerToQuiesce } from './switch-answer-child.js';
 
 const dirs: string[] = [];
@@ -148,7 +148,7 @@ function residentHost(options: {
   mode?: 'service' | 'terminal'; versions?: string[]; costs?: Costs; installOps?: InstallOps;
   grants?: { selfRestart?: boolean; selfUpdate?: boolean }; state?: SelfRestartState; fleet?: SwitchFleet;
   clock?: { now: number }; monotonic?: () => number; retryMs?: number; stopping?: () => boolean; noStop?: boolean; registryDown?: boolean;
-  log?: (line: string) => void; installCommand?: string; bunFloor?: string;
+  log?: (line: string) => void; installCommand?: string; bunFloor?: string; heldBy?: () => ExtensionHold[];
 }) {
   const stops: string[] = [];
   const holders = [...(options.holders ?? [])];
@@ -177,6 +177,7 @@ function residentHost(options: {
     supervised: (options.mode ?? 'service') === 'service',
     stop: (reason) => { stops.push(reason); },
     ...(options.stopping ? { stopping: options.stopping } : {}),
+    ...(options.heldBy ? { heldBy: options.heldBy } : {}),
   });
   const dataDir = options.dataDir ?? mkdtempSync(join(tmpdir(), 'lifecycle-update-data-'));
   if (options.dataDir === undefined) dirs.push(dataDir);
@@ -524,6 +525,7 @@ test('a fleet child with a credential action in flight keeps the restart armed, 
   const check = text(await host.call({ action: 'check' }));
   expect(check).toContain('a fleet child had work in flight');
   expect(check).toContain('- kid: a credential action');
+  expect(check).toContain('The person\'s connectome update restart doesn\'t wait for a fleet child\'s work in flight, and cuts it off.');
 });
 
 test('a fleet child whose answer names its work in flight unreadably keeps the restart armed, and check says so', async () => {
@@ -1021,6 +1023,49 @@ test('/update and the Web UI say who can disarm an armed restart, and that their
   expect(statusLines(host.update.status(), PAGE_WAYS).join('\n')).toContain(`The agent's own lifecycle--update cancel disarms it, and ` +
     `${PAGE_WAYS.restart}, ${PAGE_WAYS.keep} or ${PAGE_WAYS.restore} here goes ahead in its place.`);
   expect(text(await host.call({ action: 'check' }))).toContain('\nlifecycle--update cancel disarms it.');
+});
+
+const MEMORY: ExtensionHold = { extension: 'memory', since: '2026-10-26T19:00:00.000Z' };
+const WAITS_NOW = 'It waits now for work reported by extension "memory" (since 2026-10-26T19:00:00.000Z), however long that takes. ';
+const CUTS_IT = ', which doesn\'t wait for that work and cuts it off.';
+
+test('while an extension holds an armed update, /update, the Web UI, connectome status and check name it, since when, and both ways past it', async () => {
+  const { root } = installRunning0141(['0.15.0']);
+  let holds = [MEMORY];
+  const host = residentHost({ root, heldBy: () => holds });
+  expect(host.update.status().armed).toBeNull();
+  await host.armed();
+  const cancel = 'To get past it: the agent\'s own lifecycle--update cancel, or ';
+  for (const ways of [COMMAND_WAYS, PAGE_WAYS, cliWays('connectome')]) {
+    expect(statusLines(host.update.status(), ways)).toContain(`${WAITS_NOW}${cancel}${ways.restart}${CUTS_IT}`);
+  }
+  const mine = `${WAITS_NOW}To get past it: lifecycle--update cancel, or the person's connectome update restart${CUTS_IT}`;
+  expect(text(await host.call({ action: 'check' })).split('\n')).toContain(mine);
+  expect(text(await host.call({ action: 'restart' }))).toEndWith(mine);
+  const sent = JSON.parse(JSON.stringify(keepNamedStrings({ update: host.update.status() }, HEALTH_STRINGS))) as { update: UpdateStatus };
+  expect(statusLines(sent.update, PAGE_WAYS).join('\n')).toContain(WAITS_NOW);
+  holds = [];
+  expect(text(await host.call({ action: 'check' }))).not.toContain('It waits now');
+});
+
+test('while an extension holds a restart of either kind, the other kind\'s refusal and check name it, and both ways past it', async () => {
+  const { root } = installRunning0141(['0.15.0']);
+  const state = new SelfRestartState();
+  state.attachHeadless();
+  state.attachHolds(() => [MEMORY]);
+  const host = residentHost({ root, state, grants: { selfRestart: true, selfUpdate: true }, heldBy: () => [MEMORY] });
+  await host.armed();
+  const plain = text(await host.call({ reason: 'pick up an edited recipe' }, 'restart'));
+  expect(plain).toMatch(/It waits now for work reported by extension "memory" \(since [^)]+\)/);
+  expect(plain).toContain(`To get past it: lifecycle--update cancel, or the person's connectome update restart${CUTS_IT}`);
+  await host.call({ action: 'cancel' });
+  await host.call({ reason: 'pick up an edited recipe' }, 'restart');
+  for (const action of ['restart', 'check']) {
+    const said = text(await host.call({ action }));
+    expect(said).toMatch(/It waits now for work reported by extension "memory" \(since [^)]+\)/);
+    expect(said).toContain('To get past it: lifecycle--restart with cancel: true, or a restart that the person who runs your host ' +
+      `does themselves${CUTS_IT}`);
+  }
 });
 
 test('with no Go back offered, /update names only its Restart as going ahead in an armed restart\'s place', async () => {

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { loadRecipe, validateRecipe, type Recipe } from '../src/recipe.js';
 import {
   loadExtensions,
+  ExtensionHolds,
   extensionAtWork,
   extensionsWithoutReport,
   freshStrategies,
@@ -173,6 +174,29 @@ describe('loadExtensions', () => {
     } finally {
       delete (globalThis as { __firstLoadWork?: number }).__firstLoadWork;
     }
+  });
+
+  test('ExtensionHolds keeps when each hold began, through a gap in the looks and a break of under 500 ms, and starts anew after one of 500 ms or for another request', () => {
+    const work = newExtensionWork();
+    const counts: Record<string, number> = { a: 1, b: 0 };
+    for (const extensionName of ['a', 'b']) work.loaded.push({ extensionName, reporters: [() => counts[extensionName]!] });
+    let now = 1_000;
+    const holds = new ExtensionHolds(work, () => now);
+    const names = (request = 'r1') => holds.look(request).holds.map((hold) => hold.extension);
+    const began = holds.look('r1').holds;
+    expect(began).toEqual([{ extension: 'a', since: expect.any(String) }]);
+    now += 3_600_000;
+    Bun.sleepSync(5);
+    expect(holds.look('r1').holds).toEqual(began);
+    Object.assign(counts, { a: 0, b: 1 });
+    now += 499;
+    expect(names()).toEqual(['a', 'b']);
+    now += 1;
+    expect(names()).toEqual(['b']);
+    counts.a = 1;
+    expect(holds.look('r1').holds.find((hold) => hold.extension === 'a')!.since > began[0]!.since).toBe(true);
+    counts.a = 0;
+    expect(names('r2')).toEqual(['b']);
   });
 
   test('readExtensionReports names each extension at work once, and an unreadable count hides no other', () => {

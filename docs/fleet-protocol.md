@@ -357,9 +357,20 @@ its other work in flight, each time it is asked; work that starts there after th
 last ask isn't waited for. A parent's armed self-restart doesn't ask its
 children, and stops them as before.
 
+**Where the wait shows.** While an extension holds an armed update, the update's
+status names the extension and says since when, and how to get past it: in
+`/update`, `connectome status`, the Web UI's Health and the agent's
+`lifecycle--update` with `check`. For an armed self-restart, the agent's tools say the
+same when it asks for a restart again, or checks. "Since when" is when the
+host first saw the work hold that restart or update, or, where only a fleet
+child's extension holds it, when the child was first asked and found the work.
+A break of under 500 ms doesn't end a hold, and neither does work that ended and
+began again while the host wasn't asking, as during a turn.
+
 `headless.log` names the extension that a stop waits for, such as `the armed
-restart waits for work reported by extension "memory"`, once when the wait
-begins, and again at most once a minute if another extension is at work by then.
+restart waits for work reported by extension "memory"`, when the wait begins,
+with since when and the ways past it. It says so again once an hour while the
+wait lasts, and at most once a minute if another extension is at work by then.
 A count that can't be read is logged once for each extension and each restart or
 update armed. A fleet child's own `headless.log` names its extension. The child
 knows an update only by its release, so it may not log these lines again when an
@@ -413,7 +424,8 @@ for granted:
   each unsaved result, and not clear one shared flag when any save succeeds.
 
 The host asks the functions that every extension registered in the
-synchronous step that decides. It may ask them while other work is in flight,
+synchronous step that decides, and when it shows an armed restart's or update's
+state. It may ask them while other work is in flight,
 and it may answer with that work's reason without asking them. Above 0 from any
 of them is `busy`, `extension`. For stop-if-idle, an extension that
 registered none is `refused`, `extensions`, even if it registers no module or
@@ -513,7 +525,7 @@ Types live in `IncomingCommand` (`src/modules/fleet-types.ts`).
 | `request-workspace-file` | `path`, `corrId?` | → `workspace-file-snapshot` (≤5000 lines, with `truncated`, or `error`) |
 | `cancel-subagent` | `name`, `corrId?` | → `cancel-subagent-result`. The only way to stop a subagent that lives inside a child. |
 | `panel-request` | `op`, `params?`, `corrId?` | → `panel-response`, via the same `runPanelOp` the WebUI runs in-process (§3). |
-| `update-request` | `request`, `corrId` | → `update-response`. A switch's request from the install's host (`src/update/quiesce.ts`). `{op: 'quiesce', to, waitMs}` quiesces the child under the switch's reason for `to`. Then it waits up to `waitMs` for the child's turns to end. A `waitMs` under a second still waits up to a second, agent-framework's least. The answer says whether the child drained, which agents hold a turn, and how many scripts run outside a turn. It carries `operatorHold`, with its `reason` if it has one, when the child was already quiesced under another reason. It carries `inFlight` when the child has work in flight beside the framework's drained, and names that work: where the answer reads drained, turn work that the child's own idle check still counts, such as a text the framework refused that it holds for the next; a session switch; an operator's work; a credential action; subagent runs; work that a recipe extension reports (§1.3). For a child whose quiesce was ended meanwhile, the answer says that it can't be counted. `{op: 'resume'}` ends the switch's quiesce, and leaves any other. A host also sends `{op: 'resume'}` at its own start to each child that it adopted, since a stop during a switch's try can leave a child holding the switch's quiesce. A request that the child can't read is answered `ok: false`, with why. |
+| `update-request` | `request`, `corrId` | → `update-response`. A switch's request from the install's host (`src/update/quiesce.ts`). `{op: 'quiesce', to, waitMs}` quiesces the child under the switch's reason for `to`. Then it waits up to `waitMs` for the child's turns to end. A `waitMs` under a second still waits up to a second, agent-framework's least. The answer says whether the child drained, which agents hold a turn, and how many scripts run outside a turn. It carries `operatorHold`, with its `reason` if it has one, when the child was already quiesced under another reason. It carries `inFlight` when the child has work in flight beside the framework's drained, and names that work: where the answer reads drained, turn work that the child's own idle check still counts, such as a text the framework refused that it holds for the next; a session switch; an operator's work; a credential action; subagent runs; work that a recipe extension reports (§1.3), with the extension's name and since when. For a child whose quiesce was ended meanwhile, the answer says that it can't be counted. `{op: 'resume'}` ends the switch's quiesce, and leaves any other. A host also sends `{op: 'resume'}` at its own start to each child that it adopted, since a stop during a switch's try can leave a child holding the switch's quiesce. A request that the child can't read is answered `ok: false`, with why. |
 
 ### 2.2 Child → parent
 

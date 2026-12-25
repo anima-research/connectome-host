@@ -13,7 +13,6 @@ for (const [mode, named] of [
   ['operator', 'an operator\'s work'],
   ['subagents', 'subagent runs'],
   ['switch-begun', 'a session switch'],
-  ['extension', 'work that an extension reports'],
 ] as const) {
   test(`a fleet child with ${named} in flight says so in its answer to the switch's quiesce, beside the framework's drained`, async () => {
     const answer = await answerToQuiesce(mode);
@@ -21,6 +20,14 @@ for (const [mode, named] of [
     expect(answer.data).toMatchObject({ drained: true, inFlight: [named] });
   }, 20_000);
 }
+
+test('a fleet child whose extension reports work names that extension, and since when, in its answer to the switch\'s quiesce', async () => {
+  const answer = await answerToQuiesce('extension');
+  expect(answer.ok).toBe(true);
+  expect(answer.data).toMatchObject({
+    drained: true, inFlight: [expect.stringMatching(/^work reported by extension "memory" \(since \d{4}-\S+Z\)$/)],
+  });
+}, 20_000);
 
 test('a fleet child whose extension\'s count can\'t be read answers the switch\'s quiesce as one with nothing in flight', async () => {
   const answer = await answerToQuiesce('extension-unreadable');

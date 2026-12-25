@@ -87,6 +87,12 @@ export interface ArmedSwitch {
   since: string;
   by: string | null;
   lastTry: { at: string; waited: string; hosts: HostQuiet[] } | null;
+  heldBy?: ExtensionHold[];
+}
+
+export interface ExtensionHold {
+  extension: string;
+  since: string;
 }
 
 export interface UpdateWays {
@@ -101,6 +107,8 @@ export interface UpdateWays {
   restore: string;
   check: string;
 }
+
+export type ReaderWays = UpdateWays & { person?: UpdateWays };
 
 export const COMMAND_WAYS: UpdateWays = {
   reader: 'person',
@@ -201,6 +209,21 @@ function bunFirst(ways: UpdateWays): string {
 export function armedName(armed: Pick<ArmedSwitch, 'to'>, opening = true): string {
   const name = `a restart onto ${armed.to}`;
   return opening ? name.charAt(0).toUpperCase() + name.slice(1) : name;
+}
+
+export function holdNames(holds: ExtensionHold[], when: (iso: string) => string = (iso) => iso): string {
+  return list(holds.map(({ extension, since }) => `${extension === '' ? 'an extension' : `extension "${extension}"`} (since ${when(since)})`));
+}
+
+export function holdLine(holds: ExtensionHold[], past: string, when?: (iso: string) => string): string {
+  return `It waits now for work reported by ${holdNames(holds, when)}, however long that takes. ${past}`;
+}
+
+const personRestart = (ways: ReaderWays): string => ways.person === undefined ? ways.restart : `the person's ${ways.person.restart}`;
+
+export function updateHoldLine(holds: ExtensionHold[], ways: ReaderWays, when?: (iso: string) => string): string {
+  const cancel = ways.reader === 'agent' ? TOOL_CANCEL : `the agent's own ${TOOL_CANCEL}`;
+  return holdLine(holds, `To get past it: ${cancel}, or ${personRestart(ways)}, which doesn't wait for that work and cuts it off.`, when);
 }
 
 export function notesUrl(version: string): string {
@@ -333,7 +356,7 @@ function busyHostLines(hosts: HostQuiet[], scriptsEnd = 'which a stop ends'): st
   return lines;
 }
 
-export function statusLines(status: UpdateStatus, ways: UpdateWays = COMMAND_WAYS): string[] {
+export function statusLines(status: UpdateStatus, ways: ReaderWays = COMMAND_WAYS): string[] {
   const lines = [`connectome-host ${status.running}.`];
   const check = status.check;
   if (check === null) {
@@ -381,6 +404,7 @@ export function statusLines(status: UpdateStatus, ways: UpdateWays = COMMAND_WAY
     lines.push(`${armedName(armed)} is armed since ${armed.since}${armed.by !== null ? `, asked for by ${armed.by}` : ''}: it ` +
       `begins at the host's first quiet moment. ${QUIET_MOMENT} ${UNASKED_CHILD_TURN}` +
       (armed.lastTry === null ? ` ${ARMED_RETRY}` : ''));
+    if (armed.heldBy !== undefined && armed.heldBy.length > 0) lines.push(updateHoldLine(armed.heldBy, ways));
     const last = armed.lastTry;
     if (last !== null) {
       lines.push(told(`Its try at ${last.at} didn't go ahead`, last.waited) + ' It tries again at a quiet moment at ' +
@@ -397,6 +421,10 @@ export function statusLines(status: UpdateStatus, ways: UpdateWays = COMMAND_WAY
         return parts.length > 0 ? [`- ${host.host}: ${parts.join('; ')}`] : [];
       });
       if (holding.length > 0) lines.push('Holding it then:', ...holding);
+      if (last.hosts.some((host) => host.answered && host.inFlight !== undefined)) {
+        const restart = personRestart(ways);
+        lines.push(`${restart.charAt(0).toUpperCase() + restart.slice(1)} doesn't wait for a fleet child's work in flight, and cuts it off.`);
+      }
     }
     const instead = [...status.installed !== null ? [ways.restart] : [], ...status.goBack !== null ? [ways.keep, ways.restore] : []];
     lines.push(ways.reader === 'agent' || instead.length === 0

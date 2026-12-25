@@ -4,8 +4,9 @@ import type { AppContext } from '../src/index.ts';
 import { moveCurrent } from '../src/update/contract.ts';
 import { RELEASE_HOST } from '../src/update/launcher.ts';
 import { hostUpdate } from '../src/update/update.ts';
+import { statusLines } from '../src/web/update-text.ts';
 import { newExtensionWork } from '../src/extensions.ts';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const mode = process.argv[2];
@@ -175,6 +176,10 @@ function startWork(end: () => void): void {
 let operatorAsked = false;
 const letting = setInterval(() => {
   if (mode === 'extension-at-work' && existsSync(join(dataDir, 'release-extension'))) extensionWorking = false;
+  if (existsSync(join(dataDir, 'ask-status')) && !existsSync(join(dataDir, 'status'))) {
+    writeFileSync(join(dataDir, 'status.tmp'), statusLines(hostUpdate.status()).join('\n'));
+    renameSync(join(dataDir, 'status.tmp'), join(dataDir, 'status'));
+  }
   if (!operatorAsked && existsSync(join(dataDir, 'operator-restart'))) {
     operatorAsked = true;
     void hostUpdate.restartToInstalled();

@@ -41,6 +41,7 @@ import { pathToFileURL } from 'node:url';
 import { types } from 'node:util';
 import type { ContextStrategy, Module } from '@animalabs/agent-framework';
 import type { Recipe, RecipeExtension, RecipeStrategy } from './recipe.js';
+import type { ExtensionHold } from './web/update-text.js';
 
 export interface StrategyFactoryContext {
   /** The recipe's `agent.strategy` block as the load gives it, with every
@@ -171,6 +172,29 @@ export function readExtensionReports(work: ExtensionWork): ExtensionReports {
     }
   }
   return { atWork: [...atWork], unreadable };
+}
+
+export const EXTENSION_QUIET_MS = 500;
+
+export class ExtensionHolds {
+  private request: string | null = null;
+  private readonly held = new Map<string, { since: string; seenAt: number }>();
+
+  constructor(private readonly work: ExtensionWork, private readonly monotonic: () => number = () => performance.now()) {}
+
+  look(request: string): ExtensionReports & { holds: ExtensionHold[] } {
+    if (request !== this.request) this.held.clear();
+    this.request = request;
+    const reports = readExtensionReports(this.work);
+    const now = this.monotonic();
+    for (const name of reports.atWork) {
+      this.held.set(name, { since: this.held.get(name)?.since ?? new Date().toISOString(), seenAt: now });
+    }
+    for (const [name, { seenAt }] of this.held) {
+      if (now - seenAt >= EXTENSION_QUIET_MS) this.held.delete(name);
+    }
+    return { ...reports, holds: [...this.held].map(([extension, { since }]) => ({ extension, since })) };
+  }
 }
 
 function readReport(extensionName: string, report: () => unknown): number {

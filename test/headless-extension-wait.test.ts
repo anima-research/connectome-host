@@ -61,6 +61,18 @@ test.concurrent('an armed restart waits for an extension\'s work past any quiet,
   }
 }, 20_000);
 
+test.concurrent('a line for the same extension comes again at an interval while it holds the restart, with when the hold began', async () => {
+  const run = start(RESTART, ['held', 'extension'], { FIXTURE_HOLD_UNTIL_RELEASED: '1', FIXTURE_WAIT_REPEAT_MS: '400' });
+  try {
+    await run.until('the log named the extension three times', () => run.logged(`${RESTART_WAITS} "memory"`) >= 3);
+    const sinces = [...run.read('headless.log').matchAll(/reported by extension "memory" \(since (\S+)\)/g)].map((match) => match[1]);
+    expect([...new Set(sinces)]).toHaveLength(1);
+    expect(run.read('stopped')).toBe('');
+  } finally {
+    await run.finish();
+  }
+}, 20_000);
+
 test.concurrent('two extensions that are at work in turn hold the restart, and don\'t write a line at each change', async () => {
   const run = held('extensions-in-turn');
   try {
@@ -127,6 +139,11 @@ test.concurrent('an armed update waits for an extension\'s work before it quiesc
     await run.until('the update said it waits', () => run.logged(UPDATE_WAITS) > 0);
     await Bun.sleep(1_000);
     expect([run.logged(UPDATE_WAITS), run.read('stopped'), existsSync(join(run.dir, 'quiesced'))]).toEqual([1, '', false]);
+    run.write('ask-status');
+    await run.until('the status was written', () => run.read('status') !== '');
+    const since = /reported by extension "memory" \(since (\S+)\), with no time limit: lifecycle--update cancel disarms it/.exec(run.read('headless.log'))?.[1];
+    expect(run.read('status')).toContain(`It waits now for work reported by extension "memory" (since ${since}), however long that takes. ` +
+      'To get past it: the agent\'s own lifecycle--update cancel, or /update restart, which doesn\'t wait for that work and cuts it off.');
     run.write('release-extension');
     expect(await run.closed).toBe(RESTART_EXIT_CODE);
     expect([run.read('stopped'), run.read('claimed')]).toEqual(['idle', 'true']);
