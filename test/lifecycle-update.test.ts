@@ -1087,8 +1087,8 @@ test('while an extension holds a restart of either kind, the other kind\'s refus
   for (const action of ['restart', 'check']) {
     const said = text(await host.call({ action }));
     expect(said).toMatch(/It waits now for work reported by extension "memory" \(since [^)]+\)/);
-    expect(said).toContain('To get past it: lifecycle--restart with cancel: true, or a restart that the person who runs your host ' +
-      `does themselves${CUTS_IT}`);
+    expect(said).toContain('To get past it: lifecycle--restart with cancel: true, or an ordinary stop or restart of the host ' +
+      `by the person who runs it${CUTS_IT}`);
   }
 });
 

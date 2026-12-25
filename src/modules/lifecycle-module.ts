@@ -372,8 +372,8 @@ export class LifecycleModule implements Module {
   private restartHeld(cancel: string | null): string {
     const holds = this.state.heldBy();
     if (holds.length === 0) return '';
-    return ' ' + holdLine(holds, `To get past it: ${cancel === null ? '' : `${cancel}, or `}a restart that the person who runs ` +
-      'your host does themselves, which doesn\'t wait for that work and cuts it off.', (iso) => this.when(iso));
+    return ' ' + holdLine(holds, `To get past it: ${cancel === null ? '' : `${cancel}, or `}an ordinary stop or restart of ` +
+      'the host by the person who runs it, which doesn\'t wait for that work and cuts it off.', (iso) => this.when(iso));
   }
 
   private asker(request: SelfRestartRequest, caller?: string): string {

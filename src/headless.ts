@@ -1009,15 +1009,16 @@ export async function runHeadless(
   const exitExtensions = followExtensions();
   const switchExtensions = followExtensions();
   const exitRequest = (): { request: string; what: string; past: string } => {
-    const past = 'an ordinary stop of the host or a person\'s own Restart doesn\'t wait for it, and cuts it off';
+    const past = (ways: string) => `${ways} doesn't wait for it, and cuts it off`;
+    const stop = 'an ordinary stop of the host';
     const restart = selfRestart.armedRequest();
     if (restart !== null) {
-      return { request: `restart ${restart.requestedAt}`, what: 'the armed restart', past: `lifecycle--restart with cancel: true disarms it; ${past}` };
+      return { request: `restart ${restart.requestedAt}`, what: 'the armed restart', past: `lifecycle--restart with cancel: true disarms it; ${past(stop)}` };
     }
     const update = hostUpdate.armedSwitch();
     return update !== null
-      ? { request: `update ${update.since}`, what: `[update] the armed restart onto ${update.to}`, past: `${TOOL_CANCEL} disarms it; ${past}` }
-      : { request: 'exit-when-idle', what: '--exit-when-idle', past };
+      ? { request: `update ${update.since}`, what: `[update] the armed restart onto ${update.to}`, past: `${TOOL_CANCEL} disarms it; ${past(`${stop} or a person's own Restart`)}` }
+      : { request: 'exit-when-idle', what: '--exit-when-idle', past: past(stop) };
   };
   const extensionsHoldExit = (): boolean => {
     const { request, what, past } = exitRequest();

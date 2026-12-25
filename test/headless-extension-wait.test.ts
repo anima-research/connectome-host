@@ -51,6 +51,9 @@ test.concurrent('an armed restart waits for an extension\'s work past any quiet,
   try {
     await lookedFor(run, 1_500);
     expect(run.logged(`${RESTART_WAITS} "memory"`)).toBe(1);
+    expect(run.read('headless.log')).toContain('with no time limit: lifecycle--restart with cancel: true disarms it; ' +
+      'an ordinary stop of the host doesn\'t wait for it, and cuts it off');
+    expect(run.logged('own Restart')).toBe(0);
     expect(run.read('stopped')).toBe('');
     run.write('release-hold');
     expect(await run.closed).toBe(SELF_RESTART_EXIT_CODE);
@@ -141,7 +144,7 @@ test.concurrent('an armed update waits for an extension\'s work before it quiesc
     expect([run.logged(UPDATE_WAITS), run.read('stopped'), existsSync(join(run.dir, 'quiesced'))]).toEqual([1, '', false]);
     run.write('ask-status');
     await run.until('the status was written', () => run.read('status') !== '');
-    const since = /reported by extension "memory" \(since (\S+)\), with no time limit: lifecycle--update cancel disarms it/.exec(run.read('headless.log'))?.[1];
+    const since = /reported by extension "memory" \(since (\S+)\), with no time limit: lifecycle--update cancel disarms it; an ordinary stop of the host or a person's own Restart doesn't wait for it, and cuts it off/.exec(run.read('headless.log'))?.[1];
     expect(run.read('status')).toContain(`It waits now for work reported by extension "memory" (since ${since}), however long that takes. ` +
       'To get past it: the agent\'s own lifecycle--update cancel, or /update restart, which doesn\'t wait for that work and cuts it off.');
     run.write('release-extension');

@@ -102,7 +102,7 @@ describe('LifecycleModule', () => {
     const pending = async () => String((await module.handleToolCall(call({ reason: 'second' }))).data);
     const held = await pending();
     expect(held).toMatch(/It waits now for work reported by extension "memory" \(since [^)]*11:30[^)]*\), however long that takes\./);
-    expect(held).toContain('To get past it: `cancel: true`, or a restart that the person who runs your host does themselves, ' +
+    expect(held).toContain('To get past it: `cancel: true`, or an ordinary stop or restart of the host by the person who runs it, ' +
       'which doesn\'t wait for that work and cuts it off.');
     holds = [];
     expect(await pending()).not.toContain('It waits now');

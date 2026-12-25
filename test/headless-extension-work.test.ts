@@ -112,7 +112,7 @@ test('an armed restart on the real host waits for a recipe extension\'s work, sa
     const [hold, ...others] = JSON.parse(run.read('held-by')) as Array<{ extension: string; since: string }>;
     expect([hold!.extension, others]).toEqual(['memory', []]);
     expect(run.read('headless.log')).toContain(`${waits} (since ${hold!.since}), with no time limit: lifecycle--restart with cancel: true ` +
-      'disarms it; an ordinary stop of the host or a person\'s own Restart doesn\'t wait for it, and cuts it off');
+      'disarms it; an ordinary stop of the host doesn\'t wait for it, and cuts it off');
     run.write('release-review-1-1');
     expect(await run.host.exited).toBe(75);
     expect(run.has('review-1-1-saved')).toBe(true);
