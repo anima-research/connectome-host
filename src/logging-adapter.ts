@@ -113,9 +113,9 @@ export function sendsDropControl(model: string): boolean {
 /** Whether `model` returns the notes it writes between tool calls ("found X,
  *  checking Y next") as signed `thinking` blocks instead of `text`, and
  *  accepts `thinking.display: 'updates'` to get their text back: Fable 5,
- *  5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5.5 and Sonnet 5.5 (Anthropic's
- *  migration docs; on Opus 5.5 and Sonnet 5.5, notes longer than a sentence
- *  or two; on Fable 5.2, its prompting guide, and the API took 'updates' on
+ *  5.1 and 5.2, Mythos 5.1 and 5.2, Opus 5.5 and 5.6, and Sonnet 5.5 and 5.6
+ *  (Anthropic's migration docs; on those Opus and Sonnet models, notes longer
+ *  than a sentence or two; on Fable 5.2, its prompting guide, and the API took 'updates' on
  *  2026-11-09; on Mythos 5.2, untried, the same guide, which covers both
  *  models though its sentence on the notes names Fable 5.2). Thinking
  *  can't be turned off on any of them, and under the default display
@@ -126,7 +126,7 @@ export function sendsDropControl(model: string): boolean {
  *  marker ([1m]), but not with a version: a digit (`opus-5-50`) or a hyphen
  *  and one or two digits (`fable-5-3`, `fable-5-10`). */
 export function modelReturnsNotesInThinking(model: string): boolean {
-  return /claude-(fable-5(-[12])?|mythos-5-[12]|opus-5-5|sonnet-5-5)(?!\d|-\d{1,2}(?!\d))/.test(model);
+  return /claude-(fable-5(-[12])?|mythos-5-[12]|opus-5-[56]|sonnet-5-[56])(?!\d|-\d{1,2}(?!\d))/.test(model);
 }
 
 /** What a model does with its signed thinking (anima-research/context-manager#155). */
@@ -141,11 +141,12 @@ export interface ModelThinking {
   /** It thinks, minting signed thinking, when a request carries no thinking
    *  config. */
   thinksWithoutConfig: boolean;
-  /** The provider's own refusal of a longer prompt showed its context window. */
-  windowShownByRefusal?: true;
+  /** Its context window is known: the provider's own refusal of a longer
+   *  prompt showed it or, where the row says so, Anthropic's docs give it. */
+  windowKnown?: true;
 }
 
-const BINDS_WITH_CONTROL: ModelThinking = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowShownByRefusal: true };
+const BINDS_WITH_CONTROL: ModelThinking = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowKnown: true };
 const BINDS_WITHOUT_CONTROL: ModelThinking = { binds: true, dropBlock: false, thinksWithoutConfig: true };
 const THINKS_UNBOUND: ModelThinking = { binds: false, dropBlock: false, thinksWithoutConfig: true };
 const NEITHER: ModelThinking = { binds: false, dropBlock: false, thinksWithoutConfig: false };
@@ -158,7 +159,13 @@ const MODEL_THINKING: ReadonlyArray<readonly [string, ModelThinking]> = [
   // "> 1000000 maximum".
   ['fable-5-2', BINDS_WITH_CONTROL],
   ['fable-5-1', BINDS_WITH_CONTROL],
+  // Opus 5.6 and Sonnet 5.6: from Anthropic's docs, read 2026-12-24, and not
+  // measured. They say each runs the prefix check, with a 400 by default
+  // where one fails, takes the control, and always thinks; the 1M window is
+  // by their docs pages, not by a refusal.
+  ['opus-5-6', BINDS_WITH_CONTROL],
   ['opus-5-5', BINDS_WITH_CONTROL],
+  ['sonnet-5-6', BINDS_WITH_CONTROL],
   ['sonnet-5-5', BINDS_WITH_CONTROL],
   ['haiku-5-5', BINDS_WITH_CONTROL],
   // Membrane's changelog records the Mythos family refusing thinking configs
@@ -196,6 +203,13 @@ export function modelThinking(model: string): ModelThinking {
   // (claude-3-5-sonnet, claude-2-1, Bedrock's claude-v2), or were Instant.
   if (/(^|[/.:])claude-([1-3]|v[12]|instant)(?!\d)/.test(id)) return NEITHER;
   return MODEL_THINKING_PATTERNS.find(([pattern]) => pattern.test(id))?.[1] ?? UNREACHED;
+}
+
+/** `temperature: 0` for a one-shot call to `model`, or nothing where the model
+ *  thinks with no thinking config: those refuse a sampling parameter with a
+ *  400, and membrane leaves one out only for the models it names. */
+export function zeroTemperature(model: string): { temperature?: 0 } {
+  return modelThinking(model).thinksWithoutConfig ? {} : { temperature: 0 };
 }
 
 /** What this process's account does with a signed thinking block whose

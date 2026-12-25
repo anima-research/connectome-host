@@ -162,7 +162,7 @@ the agent's own model, and summaries voiced as the agent itself
 context-manager's default label unless a recipe sets its own
 (`summaryContextLabel`). The sizes come in two sets, and the model picks one
 (`src/memory-defaults.ts`). A model that binds a reply's thinking to its
-request (Fable 5.1 and 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, the Mythos
+request (Fable 5.1 and 5.2, Opus 5.5 and 5.6, Sonnet 5.5 and 5.6, Haiku 5.5, the Mythos
 models, and a Claude model the host doesn't list) loses the thinking behind
 every reply after a fold's first change, on an account that enforces the
 binding. So its set folds seldom, and far each

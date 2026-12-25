@@ -80,8 +80,8 @@ describe('Anthropic per-call pricing', () => {
     expect(cost?.rates.outputPerMillion).toBe(25);
   });
 
-  test('prices Opus 5.5 at $4/$20 with 0.05x reads, not at the Opus 5 rate its prefix also matches', () => {
-    const cost = priceAnthropicCall('claude-opus-5-5', timestamp, usage({
+  test.each(['claude-opus-5-5', 'claude-opus-5-6'])('prices %s at $4/$20 with 0.05x reads, not at the Opus 5 rate its prefix also matches', (model) => {
+    const cost = priceAnthropicCall(model, timestamp, usage({
       inputTokens: 1_000_000,
       outputTokens: 1_000_000,
       cacheReadTokens: 1_000_000,
@@ -125,11 +125,23 @@ describe('Anthropic per-call pricing', () => {
     }
   });
 
+  test('prices Sonnet 5.6 at $2/$10 with 0.05x reads, by priceCall too, not at the 0.1x that Sonnet 5 and 5.5 take', () => {
+    const cost = priceAnthropicCall('claude-sonnet-5-6', timestamp, usage({
+      inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000,
+      cacheWrite5mTokens: 1_000_000, cacheWrite1hTokens: 1_000_000,
+    }));
+    expect(cost?.total).toBeCloseTo(2 + 10 + 0.1 + 2.5 + 4, 9);
+    expect(cost?.cacheRead).toBeCloseTo(0.1, 9);
+    expect(priceCall(call('anthropic', 'claude-sonnet-5-6', { cacheReadTokens: 1_000_000 }))?.total).toBeCloseTo(0.1, 9);
+    expect(anthropicCacheReadMultiplier('claude-sonnet-5')).toBe(0.1);
+  });
+
   test('anthropicCacheReadMultiplier strips Bedrock and gateway prefixes and defaults to 0.1x', () => {
     expect(anthropicCacheReadMultiplier('claude-fable-5-1')).toBe(0.025);
     expect(anthropicCacheReadMultiplier('claude-fable-5-2')).toBe(0.025);
     expect(anthropicCacheReadMultiplier('global.anthropic.claude-mythos-5-2')).toBe(0.025);
     expect(anthropicCacheReadMultiplier('claude-opus-5-5')).toBe(0.05);
+    expect(anthropicCacheReadMultiplier('claude-opus-5-6')).toBe(0.05);
     expect(anthropicCacheReadMultiplier('anthropic/claude-opus-5-5')).toBe(0.05);
     expect(anthropicCacheReadMultiplier('global.anthropic.claude-mythos-5-1')).toBe(0.025);
     expect(anthropicCacheReadMultiplier('claude-opus-4-6')).toBe(0.1);
@@ -163,7 +175,7 @@ describe('Anthropic per-call pricing', () => {
       expect(cost?.rates.cacheWrite1hPerMillion).toBeCloseTo(16, 9);
       expect(cost?.rates.cacheReadPerMillion).toBeCloseTo(0.2, 9);
       expect(cost?.total).toBeCloseTo(8 + 40 + 10 + 16 + 0.2, 9);
-      expect(cost?.pricingVersion).toBe('anthropic-public-2026-10-19-5-2');
+      expect(cost?.pricingVersion).toBe('anthropic-public-2026-12-24-5-6');
     }
   });
 

@@ -18,7 +18,7 @@ import { getDefaultModelLimits } from '../src/model-limits.js';
 import { SubagentModule, describeSubagentLaunch } from '../src/modules/subagent-module.js';
 
 const DROP_BLOCK = { prefix_mismatch_behavior: 'drop_block' };
-const BOUND = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowShownByRefusal: true };
+const BOUND = { binds: true, dropBlock: true, thinksWithoutConfig: true, windowKnown: true };
 const BOUND_NO_CONTROL = { binds: true, dropBlock: false, thinksWithoutConfig: true };
 const UNREACHED = { binds: true, dropBlock: false, thinksWithoutConfig: false };
 const THINKS_UNBOUND = { binds: false, dropBlock: false, thinksWithoutConfig: true };
@@ -33,6 +33,16 @@ describe('modelThinking', () => {
     ['claude-sonnet-4-6', NEITHER], ['claude-sonnet-4-5', NEITHER], ['claude-haiku-4-5', NEITHER],
   ])('records %s as measured', (model, facts) => {
     expect(modelThinking(model)).toEqual(facts);
+  });
+
+  test("records Opus 5.6 and Sonnet 5.6 as the 5.5 models, from Anthropic's docs and not measured, with the window they give", () => {
+    for (const model of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'anthropic.claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect([model, modelThinking(model)]).toEqual([model, BOUND]);
+    }
+    for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect(thinkingBindingSettings(model, 'anthropic'))
+        .toEqual({ thinkingBinding: { binds: true, dropBlock: true }, physicalWindowTokens: 1_000_000 });
+    }
   });
 
   test.each([
@@ -60,8 +70,8 @@ describe('modelThinking', () => {
   });
 
   test.each([
-    'claude-opus-5-6', 'claude-opus-5-50', 'claude-fable-5-3', 'claude-fable-5-10', 'claude-sonnet-5-6', 'claude-haiku-5-6',
-    'claude-mythos-5-3', 'claude-opus-6', 'claude-opus-4-9', 'bedrock:claude-opus-5-6', 'claude-5-opus',
+    'claude-opus-5-7', 'claude-opus-5-50', 'claude-fable-5-3', 'claude-fable-5-10', 'claude-sonnet-5-7', 'claude-haiku-5-6',
+    'claude-mythos-5-3', 'claude-opus-6', 'claude-opus-4-9', 'bedrock:claude-opus-5-7', 'claude-5-opus',
   ])('records %s, which it doesn\'t name, as binding without the control', (model) => {
     expect(modelThinking(model)).toEqual(UNREACHED);
   });
@@ -79,7 +89,7 @@ describe('LoggingAnthropicAdapter.withBinding', () => {
   const request = (model: string, more: Record<string, unknown> = {}) =>
     ({ messages: [], model, maxTokens: 1024, ...more }) as ProviderRequest;
 
-  test.each(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'])(
+  test.each(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'])(
     "sends %s, which thinks with no config, an 'omitted' adaptive config with the control when there's none",
     (model) => {
       const req = request(model);
@@ -125,7 +135,7 @@ describe('LoggingAnthropicAdapter.withBinding', () => {
   });
 
   test.each([
-    'claude-mythos-5-1', 'claude-mythos-5', 'claude-opus-5-6', 'claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'gpt-5.4',
+    'claude-mythos-5-1', 'claude-mythos-5', 'claude-opus-5-7', 'claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'gpt-5.4',
   ])('leaves %s untouched: it binds without the control, or doesn\'t bind', (model) => {
     for (const req of [request(model), request(model, { extra: { thinking: { type: 'adaptive', display: 'summarized' } } })]) {
       expect(bind(req)).toBe(req);
@@ -323,7 +333,7 @@ describe('thinkingBindingSettings and the agent config', () => {
   });
 
   test('a model recorded as binding without the control binds, with no window', () => {
-    for (const model of ['claude-mythos-5-2', 'claude-mythos-5-1', 'claude-opus-5-6']) {
+    for (const model of ['claude-mythos-5-2', 'claude-mythos-5-1', 'claude-opus-5-7']) {
       expect(thinkingBindingSettings(model, 'anthropic')).toEqual({ thinkingBinding: { binds: true, dropBlock: false } });
     }
   });
