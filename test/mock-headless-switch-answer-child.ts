@@ -53,4 +53,5 @@ const app = {
 };
 if (mode === 'operator') void trackOperatorWork(app, null, new Promise<void>(() => {}));
 
-await runHeadless(app as unknown as AppContext);
+await runHeadless(app as unknown as AppContext, [],
+  process.env.FIXTURE_WAIT_LOG_MS !== undefined ? { extensionWaitLogMs: Number(process.env.FIXTURE_WAIT_LOG_MS) } : {});

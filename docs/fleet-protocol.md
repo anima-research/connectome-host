@@ -370,7 +370,8 @@ began again while the host wasn't asking, as during a turn.
 `headless.log` names the extension that a stop waits for, such as `the armed
 restart waits for work reported by extension "memory"`, when the wait begins,
 with since when and the ways past it. It says so again once an hour while the
-wait lasts, and at most once a minute if another extension is at work by then.
+wait lasts. When another extension is at work by then, or a wait has ended and
+the next one begins, it says so at once, but at most once a minute.
 A count that can't be read is logged once for each extension and each restart or
 update armed. A fleet child's own `headless.log` names its extension. The
 request says when the update was armed, so an update that is cancelled and armed

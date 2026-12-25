@@ -51,6 +51,29 @@ test('a fleet child starts "since when" anew, and logs its line again, for an up
   }
 }, 20_000);
 
+for (const [what, env, lines] of [
+  ['is logged when it begins, once the log\'s interval has passed', { FIXTURE_WAIT_LOG_MS: '300' }, 2],
+  ['soon after the first isn\'t logged at once', {}, 1],
+] as const) {
+  test(`a second wait for the same extension and the same request ${what}`, async () => {
+    const child = await askedChild('extension-until-idle', env);
+    try {
+      const began = sinceIn(await child.ask(QUIESCE));
+      child.extensionIdle(true);
+      await Bun.sleep(600);
+      expect((await child.ask(QUIESCE)).data).not.toHaveProperty('inFlight');
+      child.extensionIdle(false);
+      const again = sinceIn(await child.ask(QUIESCE));
+      expect(again > began).toBe(true);
+      await child.ask(QUIESCE);
+      expect(child.log().split(HEARS)).toHaveLength(lines + 1);
+      expect(child.log().includes(`${HEARS} (since ${again})`)).toBe(lines === 2);
+    } finally {
+      child.end();
+    }
+  }, 20_000);
+}
+
 test('a fleet child whose parent doesn\'t say when the update was armed, as an older one doesn\'t, still answers, and goes by the release', async () => {
   const child = await askedChild('extension');
   try {

@@ -150,7 +150,7 @@ export async function endHeadlessLog(): Promise<void> {
 }
 
 export async function runHeadless(
-  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number; extensionWaitRepeatMs?: number } = {},
+  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number; extensionWaitLogMs?: number; extensionWaitRepeatMs?: number } = {},
 ): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
@@ -981,6 +981,7 @@ export async function runHeadless(
   const nothingInFlight = (): boolean =>
     quietButScripts() && app.framework.getHostModeStatus().backgroundScripts === 0;
 
+  const extensionWaitLogMs = testing.extensionWaitLogMs ?? EXTENSION_WAIT_LOG_MS;
   const extensionWaitRepeatMs = testing.extensionWaitRepeatMs ?? EXTENSION_WAIT_REPEAT_MS;
   const followExtensions = () => {
     const holds = new ExtensionHolds(extensionWork);
@@ -995,11 +996,11 @@ export async function runHeadless(
       }
       if (atWork.length === 0) return [];
       const working = held.filter(({ extension }) => atWork.includes(extension));
-      const names = atWork.join('\n');
+      const names = holdNames(working);
       const now = performance.now();
-      if (request !== logged.request || now - logged.at >= (names !== logged.names ? EXTENSION_WAIT_LOG_MS : extensionWaitRepeatMs)) {
+      if (request !== logged.request || now - logged.at >= (names !== logged.names ? extensionWaitLogMs : extensionWaitRepeatMs)) {
         logged = { request, names, at: now };
-        log(waits(holdNames(working)));
+        log(waits(names));
       }
       return working;
     };
