@@ -32,7 +32,7 @@ import { SafetyError } from './backup/files.js';
 import { expireLayout, recordLayout } from './backup/layout.js';
 import { hostMembraneRetry } from './membrane-retry.js';
 import { captureBootConsole } from './headless-boot-console.js';
-import { frameworkErrorPolicy } from './framework-error-policy.js';
+import { TURN_REARM_MS, frameworkErrorPolicy } from './framework-error-policy.js';
 import {
   BedrockAdapter,
   Membrane,
@@ -570,6 +570,7 @@ async function createFramework(
     storePath,
     membrane,
     ...frameworkErrorPolicy(recipe.agent.retry),
+    exhaustedTurnRearmMs: TURN_REARM_MS,
 agents: [agentConfig],
     modules: moduleInstances,
     mcplServers,
