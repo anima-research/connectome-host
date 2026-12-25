@@ -18,12 +18,15 @@ pre, code, kbd, samp { font-family: ui-monospace, SFMono-Regular, Menlo, monospa
 
 .prose-mini { line-height: 1.55; }
 .prose-mini p { margin: 0.4em 0; }
-.prose-mini h1, .prose-mini h2, .prose-mini h3 { font-weight: 600; margin: 0.6em 0 0.3em; }
+.prose-mini h1, .prose-mini h2, .prose-mini h3, .prose-mini h4, .prose-mini h5, .prose-mini h6 { font-weight: 600; margin: 0.6em 0 0.3em; }
 .prose-mini h1 { font-size: 1.25em; }
 .prose-mini h2 { font-size: 1.15em; }
 .prose-mini h3 { font-size: 1.05em; }
-.prose-mini ul, .prose-mini ol { margin: 0.4em 0; padding-left: 1.5em; }
+.prose-mini h5 { font-size: 0.95em; }
+.prose-mini h6 { font-size: 0.9em; color: rgba(255,255,255,0.7); }
+.prose-mini ul, .prose-mini ol { list-style: revert; margin: 0.4em 0; padding-left: 2.25em; }
 .prose-mini li { margin: 0.15em 0; }
+.prose-mini ul > li:has(> input[type="checkbox"], > p > input[type="checkbox"]) { list-style: none; }
 .prose-mini code { background: rgba(255,255,255,0.08); padding: 0.05em 0.3em; border-radius: 3px; font-size: 0.9em; }
 .prose-mini pre { background: rgba(255,255,255,0.04); padding: 0.6em 0.8em; border-radius: 5px; overflow-x: auto; margin: 0.5em 0; }
 .prose-mini pre code { background: transparent; padding: 0; }
