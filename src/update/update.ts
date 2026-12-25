@@ -19,8 +19,8 @@ import {
   ARMED_RETRY, ASKS_NOBODY, COMMAND_WAYS, GO_BACK_UNREAD, LAST_SWITCH, PHASE, QUIET_MOMENT, TOOL_CANCEL, TOOL_WAYS,
   UNASKED_CHILD_TURN, armedName,
   bunUpgrade, busyLines, cliWays, deprecatedLine, heldLines, registryPassOn,
-  notAnInstall, noticeLines, notesUrl, restartName, toolWays, type ArmedSwitch, type Check, type HostQuiet, type ReadCheck,
-  type RestartState,
+  notAnInstall, noticeLines, notesUrl, restartName, toolWays, updateHoldLine, type ArmedSwitch, type Check, type ExtensionHold,
+  type HostQuiet, type ReadCheck, type ReaderWays, type RestartState,
   type SwitchOutcome, type UpdateStatus, type UpdateWays,
 } from '../web/update-text.js';
 
@@ -54,8 +54,9 @@ export interface UpdateHost {
 
 export interface HostStop {
   supervised: boolean;
-  stop(reason: string, farewell: string): void;
+  stop(reason: string, farewell: string, armed: boolean): void;
   stopping?(): boolean;
+  heldBy?(): ExtensionHold[];
 }
 
 export interface UpdateSetup {
@@ -338,7 +339,7 @@ export class HostUpdate {
     return this.beginRestart({ to: offer.to, why: 'go-back', keepData }, ways);
   }
 
-  armRestart(by: string | null, expected?: string, ways: UpdateWays = toolWays(this.need().headless === true)): UpdateAnswer {
+  armRestart(by: string | null, expected?: string, ways: ReaderWays = toolWays(this.need().headless === true)): UpdateAnswer {
     const refusal = this.armRefusal(ways);
     if (refusal !== null) return refused(refusal);
     let to: string | null;
@@ -394,6 +395,10 @@ export class HostUpdate {
     return { ...this.armed, lastTry: last === null ? null : { ...last, hosts: [...last.hosts] } };
   }
 
+  armedHeldBy(): ExtensionHold[] {
+    return this.armed === null ? [] : this.stopper?.heldBy?.() ?? [];
+  }
+
   armedDue(): boolean {
     if (this.armed === null || this.trying) return false;
     if (this.lastTryMono === null) return true;
@@ -428,7 +433,7 @@ export class HostUpdate {
       this.restart = { to: armed.to, why: 'update', keepData: false, phase: 'quiescing', hosts: [] };
       const fleet = setup.host.fleet();
       if ((fleet?.runningChildren().length ?? 0) > 0) {
-        const children = await lookAtChildren(fleet, armed.to);
+        const children = await lookAtChildren(fleet, armed.to, armed.since);
         if (setup.host.framework() !== framework) return await this.callOff(SESSION_CHANGED_AT_LOOK, this.hostWays());
         const childHeld = childHold(children);
         if (childHeld !== null) return await this.endAndStayArmed(children, childHeld);
@@ -459,15 +464,16 @@ export class HostUpdate {
       'went back, and why.');
   }
 
-  private armRefusal(ways: UpdateWays): string | null {
+  private armRefusal(ways: ReaderWays): string | null {
     if (this.need().here === null) return NO_INSTALL_OF_ITS_OWN;
     if (this.stopper === null) return NO_STOP;
     if (this.stopper.stopping?.() === true) return STOPPING_NOW;
     if (!this.stopper.supervised) return IN_A_TERMINAL;
     if (!this.serviceLine) return NO_SERVICE;
     if (this.armed !== null) {
+      const heldBy = this.armedHeldBy();
       return `Nothing was armed: ${armedName(this.armed, false)} is armed already, since ${this.armed.since}, and ` +
-        `${TOOL_CANCEL} disarms it.`;
+        `${TOOL_CANCEL} disarms it.${heldBy.length > 0 ? ` ${updateHoldLine(heldBy, ways)}` : ''}`;
     }
     if (this.installing !== null) {
       return `Nothing was armed: an install of ${this.installing} is under way. Ask again once ${ways.check} shows ` +
@@ -566,6 +572,8 @@ export class HostUpdate {
     const quiesced = read('the host\'s serving state', () => setup.host.framework().getHostModeStatus());
     const installed = here === null ? null : read('which releases are installed', () => this.installedTarget());
     const goBack = here === null ? null : read(GO_BACK_UNREAD, () => goBackOffer(here.root, here.release));
+    const armed = this.armedSwitch();
+    const heldBy = this.armedHeldBy();
     return {
       running: setup.running,
       install: here !== null,
@@ -576,7 +584,7 @@ export class HostUpdate {
       installed,
       goBack,
       restart: this.restart === null ? null : { ...this.restart, hosts: [...this.restart.hosts] },
-      armed: this.armedSwitch(),
+      armed: armed !== null && heldBy.length > 0 ? { ...armed, heldBy } : armed,
       armedDropped: this.armedDropped,
       operatorQuiesced: quiesced?.quiesced && !isSwitchQuiesce(quiesced.reason) ? quiesced.reason ?? 'no reason given' : null,
       switchQuiesceLeft: here !== null && quiesced?.quiesced === true && isSwitchQuiesce(quiesced.reason) && this.restart === null,
@@ -699,7 +707,7 @@ export class HostUpdate {
     this.quiescedFramework = framework;
     let quiet;
     try {
-      quiet = await quiesceForSwitch(framework, setup.host.fleet(), { to: restart.to, timeoutMs });
+      quiet = await quiesceForSwitch(framework, setup.host.fleet(), { to: restart.to, timeoutMs, since: this.armed?.since });
     } catch (error) {
       return this.callOff(`its quiesce was refused: ${said(error)}`, ways);
     }
@@ -740,7 +748,7 @@ export class HostUpdate {
         : `Stopping to ${going}. The host's next start does it, and a service set up for updates starts the host by ` +
           'itself.') +
       (unsynced !== null ? ` ${unsyncedText(unsynced)}` : '');
-    stopper.stop(`update: ${going}`, farewell);
+    stopper.stop(`update: ${going}`, farewell, this.trying);
     return done(farewell);
   }
 

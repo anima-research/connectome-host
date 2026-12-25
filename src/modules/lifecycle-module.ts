@@ -15,7 +15,7 @@ import { hostNoteMetadata } from '../speaker.js';
 import { EXACT_VERSION } from '../update/install.js';
 import { hostUpdate, type HostUpdate, type UpdateAnswer } from '../update/update.js';
 import {
-  TOOL_CANCEL, UNASKED_CHILD_TURN, armedName, statusLines, toolWays,
+  TOOL_CANCEL, UNASKED_CHILD_TURN, armedName, holdLine, statusLines, toolWays, updateHoldLine,
 } from '../web/update-text.js';
 import {
   SELF_RESTART_EXIT_CODE,
@@ -236,18 +236,21 @@ export class LifecycleModule implements Module {
         success: true,
         data:
           `A restart is already pending, asked for by ${this.asker(pending, caller)} at ${this.when(pending.requestedAt)} ` +
-          `(reason: ${pending.reason}). It happens once this turn ends and nothing is in flight. ` +
-          '`cancel: true` disarms it.',
+          `(reason: ${pending.reason}). It happens once this turn ends and nothing is in flight, work that an extension ` +
+          `reports included. \`cancel: true\` disarms it.${this.restartHeld('`cancel: true`')}`,
       };
     }
 
     const update = this.update.armedSwitch();
     if (update !== null) {
+      const updateHeldBy = this.update.armedHeldBy();
       return {
         success: false,
         isError: true,
         error: `Nothing was armed: ${armedName(update, false)} is armed since ${this.when(update.since)}, and it restarts ` +
-          `the host at a quiet moment. If you'd rather restart without it, ${updateCancel(update.by)}.`,
+          `the host at a quiet moment. If you'd rather restart without it, ${updateCancel(update.by)}.` +
+          (updateHeldBy.length > 0
+            ? ` ${updateHoldLine(updateHeldBy, toolWays(this.headless, this.command), (iso) => this.when(iso), false)}` : ''),
       };
     }
 
@@ -286,7 +289,8 @@ export class LifecycleModule implements Module {
     return {
       success: true,
       data:
-        `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight: ` +
+        `Restart armed at ${this.when(armed.requestedAt)}. It happens once this turn ends and nothing is in flight, ` +
+        'work that an extension reports included: ' +
         `the host exits with code ${SELF_RESTART_EXIT_CODE} for whatever supervises it to start it again, and if nothing does, ` +
         'it stays down until someone starts it. With prompt caching on, a restart that picks up changed tools or a ' +
         'changed system prompt writes your prompt cache afresh on your first turn after it. ' +
@@ -319,7 +323,8 @@ export class LifecycleModule implements Module {
       `${this.when(pending.requestedAt)}. It restarts the host once every agent is idle and nothing is in flight, and ` +
       (this.selfRestart ? 'lifecycle--restart with cancel: true disarms it, for an agent given that tool.'
         : 'it isn\'t yours to cancel, since ' +
-        'lifecycle--restart isn\'t granted here.');
+        'lifecycle--restart isn\'t granted here.') +
+      this.restartHeld(this.selfRestart ? 'lifecycle--restart with cancel: true' : null);
     const selfRestartPending = (): UpdateAnswer | null => {
       const pending = this.state.armedRequest();
       return pending === null ? null : { done: false, lines: [`Nothing was armed: ${plainRestart(pending)}`] };
@@ -362,6 +367,13 @@ export class LifecycleModule implements Module {
   private when(iso: string): string {
     const d = new Date(iso);
     return Number.isFinite(d.getTime()) ? formatZonedDateTime(d, this.timeZone) : iso;
+  }
+
+  private restartHeld(cancel: string | null): string {
+    const holds = this.state.heldBy();
+    if (holds.length === 0) return '';
+    return ' ' + holdLine(holds, `To get past it: ${cancel === null ? '' : `${cancel}, or `}an ordinary stop or restart of ` +
+      'the host by the person who runs it, which doesn\'t wait for that work and cuts it off.', (iso) => this.when(iso));
   }
 
   private asker(request: SelfRestartRequest, caller?: string): string {

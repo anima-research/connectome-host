@@ -141,7 +141,8 @@ turn or its retry, a text or command it is still reading or handling, an event
 it is processing, a queued, gated or parked wake, a wake the wake gate holds on
 a timer such as a debounced batch or a `skip_reply` self-wake, a background
 script, a subagent, a session switch, an operator's work, a quarantine release,
-an update or an armed restart, a notice being posted, context maintenance, or
+an update or an armed restart, a notice being posted, a command or read from
+the Web UI, a recipe extension's own work, context maintenance, or
 less than 500 ms of quiet), it answers `busy` with the first
 thing it found and keeps serving: nothing is armed for later. Otherwise it
 starts its ordinary stop in the same step, refuses texts and commands from
@@ -153,10 +154,17 @@ the host answered `closed` and its process has gone, 3 when the host was busy,
 and 1 otherwise. It waits at most 180 s, never retries and never kills.
 Exit 1 after the request was sent can still mean the host is stopping: ask its
 supervisor. The host refuses this path when it runs with `--exit-when-idle`,
-a fleet, the Web UI, a notices home, recipe extensions or `conversations`;
-stop those the ordinary way. A host whose wake rules include a `judge` rule, or that runs an
-MCPL heartbeat server, always answers `busy` (docs/fleet-protocol.md §1.2). A
-host whose framework, while it was created, emitted more traces than it keeps
+a fleet, `conversations` or a recipe extension that doesn't report its work
+(`extensions`; `headless.log` names it), and when its notices home has
+failed (`notices-home-failed`: a notice it accepted may be missing from its
+journal, so look there first);
+stop those the ordinary way. A host whose wake rules include a `judge` rule
+always answers `busy` (docs/fleet-protocol.md §1.2). With heartbeat-mcpl, a
+reminder due while the host is down fires after the next start, but a tick is
+skipped and its interval starts over, so a job that runs more often than the
+interval keeps the heartbeat from ever ticking; `modules.heartbeat` keeps its
+next tick across stops (see "Moving a resident off heartbeat-mcpl" below). A host
+whose framework, while it was created, emitted more traces than it keeps
 for replay and queued events answers `busy` (`processing-unseen`) until the
 framework has completed an event that isn't an `external-message` and was
 queued after `create()` returned, so that the host saw its `process:received`
@@ -613,6 +621,17 @@ again to a fleet child whose socket another client took, and a child's socket
 keeps one client. So a person connected to a fleet child's socket loses that
 connection at each try. That goes on until the restart goes ahead, or until the
 agent's `lifecycle--update cancel` or the person's own Restart ends the wait.
+The agent's restart also waits while a recipe extension, here or on a fleet
+child, reports work under way, and so does its plain `lifecycle--restart`, for
+this host's extensions. There is no time limit. While it waits, `/update`,
+`connectome status`, the Web UI's Health and the agent's own check name the
+extension and say since when; for a plain `lifecycle--restart`, only the agent's
+own tools do. `headless.log` names it too (`waits for work reported by extension
+"…"`), again once an hour. A fleet child's extension is named in the child's own
+`headless.log` instead. If the extension hangs, the agent can cancel, or
+you can stop the host the ordinary way. For an update, the person's own Restart
+also goes ahead: it doesn't wait for this work. An extension whose count can't be
+read is logged and holds neither (docs/fleet-protocol.md §1.3).
 
 **Updating.** Update, Restart (with its three ways on when turns don't end) and
 Go back are each an `/update` command, and in the Web UI a button. Restart's and
