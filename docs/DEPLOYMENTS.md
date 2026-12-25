@@ -627,7 +627,8 @@ this host's extensions. There is no time limit. While it waits, `/update`,
 `connectome status`, the Web UI's Health and the agent's own check name the
 extension and say since when; for a plain `lifecycle--restart`, only the agent's
 own tools do. `headless.log` names it too (`waits for work reported by extension
-"…"`), again once an hour. If the extension hangs, the agent can cancel, or
+"…"`), again once an hour. A fleet child's extension is named in the child's own
+`headless.log` instead. If the extension hangs, the agent can cancel, or
 you can stop the host the ordinary way. For an update, the person's own Restart
 also goes ahead: it doesn't wait for this work. An extension whose count can't be
 read is logged and holds neither (docs/fleet-protocol.md §1.3).
