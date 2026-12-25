@@ -10,6 +10,7 @@ import { REASONING_EFFORTS } from './modules/settings-module.js';
 import { DEFAULT_INSTRUCTIONS_PATH } from './modules/instructions-module.js';
 import { homeNameFault, serviceNameFault } from './modules/identity-module.js';
 import { isLoopbackOrTailnetHost } from './history-semantic.js';
+import { baseUrlFault } from './base-url.js';
 import { isBuiltinStrategyType } from './extensions.js';
 import { TOOL_CLASSES } from './tool-lifecycle-config.js';
 import { SERVER_PRESENTATIONS } from './server-presentation.js';
@@ -1857,6 +1858,13 @@ const identityShape = {
   home: homeName().optional(),
   homes: listOf(homeName(), 'a list of host names').optional(),
   audience: serviceName('a service name, "<name>" or "<name>@<home>"').optional(),
+  services: mapOf(textWhere('an https URL, or an http URL to a loopback or tailnet host, with no user, query, fragment or whitespace',
+    (s) => baseUrlFault(s) === undefined), 'an object of service name to base URL')
+    .check(rule<Record<string, string>>([''], (services) => {
+      const bad = Object.keys(services).find((name) => name === '' || name.includes('@'));
+      return bad === undefined ? undefined : ({ at }) => `Recipe ${at()} names ${JSON.stringify(bad)}: each name must be a service of the default home, ` +
+        "not empty and with no @. Another home's services come from its own directory.";
+    })).optional(),
 };
 const identity: z.ZodType<Exact<typeof identityShape>> = z.looseObject(identityShape, takes('an object'));
 
@@ -2216,7 +2224,8 @@ const modulesShape = {
    * default for `token` calls. `homes` lists further home nodes the agent
    * can enroll at, each with a keypair of its own: an `access` or service
    * name with no "@" is of `home`, and "<name>@<home>" is of the home it
-   * names.
+   * names. `services` gives services of the default home a base URL, over
+   * its directory and the built-in ones; each is sent a token for its name.
    */
   identity: either(identity, 'true, false or an object').optional(),
   /**
