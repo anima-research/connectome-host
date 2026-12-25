@@ -1749,8 +1749,8 @@ export class WebUiModule implements Module {
     }
   }
 
-  /** `/media/<messageId>/<blockPath>`: one inline image of a stored message,
-   *  as bytes. */
+  /** `/media/<messageId>/<blockPath>`: one inline image or audio clip of a
+   *  stored message, as bytes. */
   private async serveMedia(url: URL): Promise<Response> {
     const rest = url.pathname.slice('/media/'.length);
     const slash = rest.indexOf('/');
@@ -1784,7 +1784,7 @@ export class WebUiModule implements Module {
     } catch (err) {
       return panelErrorResponse(err);
     }
-    if (typeof data?.base64 !== 'string' || typeof data?.mediaType !== 'string' || !data.mediaType.startsWith('image/')) {
+    if (typeof data?.base64 !== 'string' || typeof data?.mediaType !== 'string' || !isServedMediaType(data.mediaType)) {
       return Response.json({ error: 'media payload malformed' }, { status: 502 });
     }
     const bytes = Buffer.from(data.base64, 'base64');
@@ -3315,6 +3315,12 @@ function capText(s: string, cap: number): { text: string; truncated?: boolean } 
   return sliced === s ? { text: s } : { text: sliced, truncated: true };
 }
 
+/** The media the web UI serves at `/media/`: images, shown inline, and audio
+ *  clips, played in place. */
+export function isServedMediaType(mediaType: string): boolean {
+  return mediaType.startsWith('image/') || mediaType.startsWith('audio/');
+}
+
 export function toWireEntry(
   msg: MessageLike,
   index: number,
@@ -3324,8 +3330,9 @@ export function toWireEntry(
   const textParts: string[] = [];
   let toolResults = 0;
   let conversational = 0;
+  // Images and audio clips are served at /media/<ref>; other media stays a chip.
   const mediaRef = (blockPath: string, mediaType: string): string | undefined =>
-    opts.storedBlockIndices !== false && typeof msg.id === 'string' && msg.id.length > 0 && mediaType.startsWith('image/')
+    opts.storedBlockIndices !== false && typeof msg.id === 'string' && msg.id.length > 0 && isServedMediaType(mediaType)
       ? `${encodeURIComponent(msg.id)}/${blockPath}`
       : undefined;
 
@@ -3405,7 +3412,7 @@ export function toWireEntry(
           typeof b.source?.mediaType === 'string' ? b.source.mediaType
           : typeof b.mediaType === 'string' ? b.mediaType
           : b.type;
-        const ref = b.type === 'image' ? mediaRef(String(bi), mediaType) : undefined;
+        const ref = b.type === 'image' || b.type === 'audio' ? mediaRef(String(bi), mediaType) : undefined;
         blocks.push({ kind: 'media', mediaType, ...(ref ? { ref } : {}) });
         break;
       }
