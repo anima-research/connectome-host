@@ -6,7 +6,7 @@ import type { Recipe } from '../src/recipe.js';
 
 const recipe = (agent: Record<string, unknown> = {}) => ({ name: 'r', agent: { name: 'clerk', ...agent } }) as unknown as Recipe;
 
-function batch(hint: (errorType: string | undefined) => string | undefined = () => undefined) {
+function batch(hint: (errorType: string | undefined, errorText?: string) => string | undefined = () => undefined) {
   const err: string[] = [];
   const turns = createPipedTurns('clerk', { write: () => {}, log: () => {}, error: (line) => { err.push(line); } }, hint);
   const emit = (type: string, extra: Record<string, unknown> = {}, agentName = 'clerk') => turns.onTrace({ type, agentName, ...extra });
@@ -18,6 +18,15 @@ function batch(hint: (errorType: string | undefined) => string | undefined = () 
 }
 
 describe('a batch run\'s failed turn', () => {
+  test('the turn\'s last error text reaches the hint with its type, so an account refusal is told from a bad key', () => {
+    const seen: Array<[string | undefined, string | undefined]> = [];
+    const { err, emit, attempt } = batch((type, text) => { seen.push([type, text]); return 'the hint'; });
+    attempt('This organization has been disabled.');
+    emit('inference:exhausted', { error: 'This organization has been disabled.', errorType: 'auth' });
+    expect(seen).toEqual([['auth', 'This organization has been disabled.']]);
+    expect(err.join('\n')).toContain('the hint');
+  });
+
   test('prints each failure once, and when the turn gives up, how many attempts it made and what to check', () => {
     const { err, emit, attempt } = batch((type) => (type === 'network' ? 'Check the network.' : undefined));
     attempt('Connection error.');
@@ -170,6 +179,18 @@ describe('the TUI\'s failure line', () => {
 });
 
 describe('what to check names where this host sends its calls', () => {
+  test('an auth failure whose text is the provider refusing the account says so, with the time it names, not the key', () => {
+    const hint = failureHint(recipe(), {}, null);
+    expect(hint('auth')).toBe('Check ANTHROPIC_API_KEY.');
+    expect(hint('auth', 'invalid x-api-key')).toBe('Check ANTHROPIC_API_KEY.');
+    expect(hint('auth', 'You have reached your specified API usage limits. You will regain access on 2026-12-09 at 00:00 UTC.'))
+      .toBe("The provider refuses the account, not ANTHROPIC_API_KEY: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z. Wait for it, or raise the limit in the provider's console.");
+    expect(hint('auth', 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'))
+      .toBe("The provider refuses the account, not ANTHROPIC_API_KEY: its credit balance is too low. Top it up in the provider's console.");
+    expect(hint('auth', 'This organization has been disabled.'))
+      .toBe('The provider refuses the account, not ANTHROPIC_API_KEY: the organization is disabled. Ask the provider.');
+  });
+
   test('a network or timeout failure names the provider\'s base URL setting, not set', () => {
     const hint = failureHint(recipe(), {}, null);
     expect(hint('network')).toBe('Check the network, any proxy, and ANTHROPIC_BASE_URL (not set, so the default).');

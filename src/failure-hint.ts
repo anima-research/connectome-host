@@ -1,4 +1,5 @@
 import { codexGateAuth } from './codex-subscription-adapter.js';
+import { accountRefusal } from './credential-state.js';
 import { resolveProvider, type Recipe } from './recipe.js';
 
 type Env = Record<string, string | undefined>;
@@ -52,15 +53,24 @@ export function failureHint(
   recipe: Recipe,
   env: Env,
   credentials: BuiltCredential | null | undefined,
-): (errorType: string | undefined) => string | undefined {
+): (errorType: string | undefined, errorText?: string) => string | undefined {
   const route = routeOf(recipe, env, credentials);
-  return (errorType) => {
+  return (errorType, errorText) => {
     if (!route) return undefined;
     if (errorType === 'network' || errorType === 'timeout') {
       const { endpoint } = route;
       return `Check the network, any proxy, and ${endpoint.setting} (${endpointState(endpoint.value)}).`;
     }
-    if (errorType === 'auth') return `Check ${route.credential}.`;
+    if (errorType === 'auth') {
+      // Membrane types a refusal of the account `auth` too; the text tells it from a rejected key.
+      const refusal = errorText === undefined ? undefined : accountRefusal(errorText);
+      if (!refusal) return `Check ${route.credential}.`;
+      const head = `The provider refuses the account, not ${route.credential}:`;
+      if (refusal.reason === 'low-balance') return `${head} its credit balance is too low. Top it up in the provider's console.`;
+      if (refusal.reason === 'org-disabled') return `${head} the organization is disabled. Ask the provider.`;
+      const back = refusal.until !== undefined ? `; access returns ${new Date(refusal.until).toISOString()}` : '';
+      return `${head} its API usage limit is reached${back}. Wait for it, or raise the limit in the provider's console.`;
+    }
     return undefined;
   };
 }

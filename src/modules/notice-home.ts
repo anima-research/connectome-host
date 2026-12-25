@@ -22,8 +22,8 @@ const ATTESTATION = {
 // No producer-defined labels enter the journal or attachment; a refusal
 // category enters only the message text, and only when bounded. Unknown kinds
 // still get distinct incident keys and can be cleared by the original kind.
-const ALERT_KINDS = [
-  'hard-down', 'quota-spent', 'auth-expired', 'auth-rejected', 'auth-login-required',
+export const ALERT_KINDS = [
+  'hard-down', 'quota-spent', 'auth-expired', 'auth-rejected', 'account-refused', 'auth-login-required',
   'provider-hold', 'context-refusal', 'mcpl-down', 'quota-unreadable', 'auth-expiring',
   'credential-unsaved', 'refusal-offpath', 'context-maintenance-failed', 'compression-quarantine',
   'instructions-unavailable', 'instructions-truncated', 'refusal', 'context-reinit-failed', 'deferred-import',
