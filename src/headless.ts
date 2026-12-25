@@ -1431,7 +1431,8 @@ export async function runHeadless(
       if (updateArmed) {
         const since = hostUpdate.armedSwitch()?.since ?? '';
         if (hostUpdate.armedDue()) {
-          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight() && !extensionsHoldExit();
+          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight() && !extensionsHoldExit() &&
+            exitSince !== 0 && performance.now() - exitSince >= IDLE_CONFIRM_MS;
           void hostUpdate.runArmed(quietNow).then(
             (answer) => { if (!answer.done) logTry(since, answer.lines.join(' ')); },
             (err) => { logTry(since, `The armed update's try failed: ${String(err)}`); },

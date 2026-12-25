@@ -347,7 +347,9 @@ not a session switch. An extension that registers no report holds none of the
 last three. `lifecycle:idle` doesn't wait for this work either.
 
 **How the waiting stops wait.** As for a background script: the work must have
-been over for 500 ms, and there is no time limit. An extension that hangs, or
+been over for 500 ms, and there is no time limit. An armed update's last check,
+once its quiesce has ended, asks for the same 500 ms, of a background script
+too: work seen during the quiesce makes it try again later. An extension that hangs, or
 always reports work, holds an armed restart or update until the host is stopped
 the ordinary way, the agent cancels it, or, for an update, a person's own Restart
 takes its place. A fleet child tells an armed update of its own extensions' work, as of

@@ -12,7 +12,8 @@ const mode = process.argv[2];
 const modes = [
   'update', 'token-held-after-turn', 'script-starts-in-quiesce', 'switch-starts-in-quiesce',
   'operator-starts-in-quiesce', 'credential-starts-in-quiesce', 'stop-in-quiesce',
-  'extension-starts-in-quiesce', 'extension-at-work', 'extension-unreadable', 'extension-silent',
+  'extension-starts-in-quiesce', 'extension-ends-in-quiesce', 'script-ends-in-quiesce',
+  'extension-at-work', 'extension-unreadable', 'extension-silent',
 ];
 if (!modes.includes(mode)) {
   throw new Error('Unknown self-update fixture mode');
@@ -47,6 +48,7 @@ let extensionWorking = mode === 'extension-at-work';
 let endWork = () => {};
 const extensionWork = newExtensionWork();
 let asked = 0;
+let endedAt = 0;
 if (mode.startsWith('extension-')) {
   extensionWork.loaded.push({
     extensionName: 'memory', reporters: mode === 'extension-silent' ? [] : [() => {
@@ -120,6 +122,14 @@ const framework = {
       startWork(() => { extensionWorking = false; });
       writeFileSync(join(dataDir, 'started'), 'extension');
     }
+    if (mode.endsWith('-ends-in-quiesce') && !scriptStarted) {
+      scriptStarted = true;
+      const working = (on: boolean) => { if (mode.startsWith('extension')) extensionWorking = on; else scriptRunning = on; };
+      working(true);
+      await new Promise((done) => setTimeout(done, 350));
+      working(false);
+      endedAt = performance.now();
+    }
     if (mode === 'stop-in-quiesce' && !scriptStarted) {
       scriptStarted = true;
       process.kill(process.pid, 'SIGTERM');
@@ -133,6 +143,7 @@ const framework = {
   getAllModules: () => [],
   listMcplServers: () => [],
   async stop() {
+    if (endedAt > 0) writeFileSync(join(dataDir, 'quiet-for'), String(performance.now() - endedAt));
     writeFileSync(join(dataDir, 'claimed'), String(extensionWork.stopClaimed));
     writeFileSync(join(dataDir, 'stopped'), `${agent.state.status}${held() ? ' in-flight' : ''}${scripting() ? ' script' : ''}${app.switching ? ' switching' : ''}${operatorWorkRunning(app) ? ' operator' : ''}${app.credentials.actionInFlight() ? ' credential' : ''}${extensionWorking ? ' extension' : ''}`);
   },
@@ -143,7 +154,7 @@ hostUpdate.configure({
   running: '0.14.1',
   host: { framework: () => framework as never, fleet: () => null },
   env: { CONNECTOME_SUPERVISED: '1' },
-  ...(mode.endsWith('-starts-in-quiesce') ? { waits: { restartMs: 120_000, longerMs: 600_000, armedRetryMs: 200 } } : {}),
+  ...(/-(starts|ends)-in-quiesce$/.test(mode) ? { waits: { restartMs: 120_000, longerMs: 600_000, armedRetryMs: 200 } } : {}),
   log: () => {},
 });
 
