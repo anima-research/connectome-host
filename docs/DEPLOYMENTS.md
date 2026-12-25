@@ -628,8 +628,8 @@ this host's extensions. There is no time limit. While it waits, `/update`,
 extension and say since when; for a plain `lifecycle--restart`, only the agent's
 own tools do. `headless.log` names it too (`waits for work reported by extension
 "…"`), again once an hour. If the extension hangs, the agent can cancel, or
-stop the host the ordinary way. For an update, the person's own Restart also
-goes ahead: it doesn't wait for this work. An extension whose count can't be
+you can stop the host the ordinary way. For an update, the person's own Restart
+also goes ahead: it doesn't wait for this work. An extension whose count can't be
 read is logged and holds neither (docs/fleet-protocol.md §1.3).
 
 **Updating.** Update, Restart (with its three ways on when turns don't end) and
