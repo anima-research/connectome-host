@@ -53,6 +53,7 @@ import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-t
 import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
 import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin, resolveCodexHome } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
+import { deleteOldCallLogs } from './call-log-cleanup.js';
 import { SettingsModule } from './modules/settings-module.js';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
 import { resolve, join, basename } from 'node:path';
@@ -1362,6 +1363,9 @@ async function main() {
     route: `${provider} ${process.env.ANTHROPIC_BASE_URL ?? ''}`.trim(),
   });
   const framework = await createFramework(membrane, storePath, recipe, agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate, extensions);
+  // Once the store is open: its lock refuses a second host on this session,
+  // which must not delete the first one's logs.
+  deleteOldCallLogs(config.dataDir);
 
   const app: AppContext = {
     framework,
