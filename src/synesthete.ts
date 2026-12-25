@@ -33,7 +33,7 @@ export function namingSummary(
         .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
         .map(b => b.text)
         .join(' ');
-      return `${m.participant}: ${text.slice(0, 200)}`;
+      return `${m.participant}: ${text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')}`;
     })
     .join('\n');
 }
