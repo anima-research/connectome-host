@@ -1,4 +1,4 @@
-import { For, Show, type JSX } from 'solid-js';
+import { createEffect, For, on, Show, type JSX } from 'solid-js';
 import type { FleetChildWire } from '@conhost/web/protocol';
 import { CUT, type Chat, type ChildChat } from './chat';
 
@@ -34,8 +34,12 @@ export function ViewTabs(props: {
   onClose(child: string): void;
 }) {
   const shows = (child: string | null): boolean => props.view === 'chat' && props.chat === child;
+  let strip!: HTMLDivElement;
+  createEffect(on(() => [props.view, props.chat], () => {
+    strip.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, { defer: true }));
   return (
-    <div class="flex border-b border-neutral-800 bg-neutral-900/40 text-[11px] font-mono overflow-x-auto shrink-0">
+    <div ref={strip} class="flex border-b border-neutral-800 bg-neutral-900/40 text-[11px] font-mono overflow-x-auto shrink-0">
       <button type="button" class={tabClass(shows(null))} aria-current={shows(null)} onClick={() => props.onChat(null)}>
         {props.childChats.length > 0 ? props.parentName : 'Chat'}
         <Show when={props.childChats.length > 0}><News chat={props.parent} /></Show>
