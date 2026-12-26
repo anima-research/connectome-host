@@ -971,7 +971,8 @@ unknown-key warning, like those at the other levels.
 - **Activity** (`modules.activity`) typing indicators and a **TTS relay**
   (`modules.ttsRelay`) for voice clients
 - **Extensions** (top-level `extensions`) — local modules that register
-  custom context strategies or framework modules
+  custom context strategies, framework modules, or read-only Web UI panels
+  ([below](#extension-panels))
 
 **Looking after it**
 
@@ -1294,6 +1295,51 @@ endpoints are covered in [`docs/webui-deployment.md`](docs/webui-deployment.md).
 
 For SPA development: `cd web && bun run dev` proxies the Vite dev server onto a
 locally running host.
+
+### Extension panels
+
+An extension can add a read-only tab to the Web UI's main area, next to
+Chat and Context, with `api.registerPanel`. Selecting the tab shows the panel
+full width in place of the chat. The panel returns data, not code: a list of
+`key-value`, `table` and `card` sections that the Web UI draws with one
+built-in component, every string as plain text. The tab appears only when a
+panel is registered; each panel gets its own tab, labelled with its `label`.
+
+```ts
+import type { ExtensionApi } from '@animalabs/connectome-host/src/extensions.ts';
+
+export function register(api: ExtensionApi) {
+  api.registerPanel({
+    id: 'queue',          // lowercase letters, digits, - and _
+    label: 'Queue',
+    async snapshot({ agentName }) {
+      const jobs = await readJobs(agentName);
+      return {
+        sections: [
+          { kind: 'key-value', title: 'Totals', items: [
+            { key: 'agent', value: agentName },
+            { key: 'pending', value: jobs.length },
+          ] },
+          { kind: 'table', columns: ['id', 'state', 'age'],
+            rows: jobs.map((j) => [j.id, j.state, j.age]) },
+          { kind: 'card', title: 'Oldest', subtitle: jobs[0]?.id, body: jobs[0]?.note },
+        ],
+      };
+    },
+  });
+}
+```
+
+The host serves the listing at `GET /panels` and a snapshot at
+`GET /panels/<id>[?agent=<name>]` (the primary agent unless `agent` is given).
+Both are operator-only: basic auth, the session it mints, or loopback with no
+basic auth. A panel that sets `observerScope` (for example `"health"`) is also
+listed and served to an observer whose grant holds that scope. A snapshot that
+throws, returns a malformed value, or takes longer than 5 s shows as an error
+in its tab (HTTP 502, or 504 for the timeout); the host keeps running. Lists,
+strings and the whole snapshot are capped (`PANEL_LIMITS` in
+`src/extension-panels.ts`); what a cap cuts is marked in the tab. Panels read
+this host process only, whichever fleet child the "inspecting:" selector names.
 
 ## Slash commands
 
