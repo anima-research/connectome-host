@@ -10,6 +10,15 @@ describe('a session switch stops the current framework', () => {
     expect(lines).toEqual([]);
   });
 
+  test("the Web UI's pages are told the host is detached before the framework begins to stop", async () => {
+    const steps: string[] = [];
+    await stopForSessionSwitch({
+      getModule: (name) => (name === 'webui' ? { announceDetached: () => { steps.push('pages told'); } } : undefined),
+      stop: async () => { steps.push('stop'); },
+    }, 'next');
+    expect(steps).toEqual(['pages told', 'stop']);
+  });
+
   test('a stop that rejects after its teardown lets the switch go on, and says why once', async () => {
     const lines: string[] = [];
     const error = new Error("MCP server 'discord': child 4242 couldn't be confirmed exited");

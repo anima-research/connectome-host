@@ -23,11 +23,14 @@ export interface WireClient {
   /** True once the host has welcomed this connection without an observer
    *  grant: a full-authority client, whose operator frames the host takes.
    *  False until then (a page that just loaded, a reconnect, an observer
-   *  sign-in under way), as an observer and while disconnected. */
+   *  sign-in under way), as an observer, while disconnected, and from the
+   *  host's `host-detached` (a session switch) to its next welcome. */
   fullAuthority: Accessor<boolean>;
   lastMessage: Accessor<WebUiServerMessage | null>;
   onMessage(handler: (msg: WebUiServerMessage) => void): () => void;
-  send(msg: WebUiClientMessage): void;
+  /** False when the socket isn't open and the frame was dropped. True says
+   *  only that an open socket took it, not that the host received it. */
+  send(msg: WebUiClientMessage): boolean;
   close(): void;
 }
 
@@ -103,6 +106,8 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
         setObserverState('none');
         setObserver(null);
         setFullAuthority(true);
+      } else if (parsed.type === 'host-detached') {
+        setFullAuthority(false);
       }
       setLastMessage(parsed);
       for (const h of handlers) {
@@ -148,9 +153,10 @@ export function createWireClient(opts: WireOptions = {}): WireClient {
     send(msg) {
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         console.warn('[wire] dropping message; socket not open', msg.type);
-        return;
+        return false;
       }
       socket.send(JSON.stringify(msg));
+      return true;
     },
     close() {
       stopped = true;
