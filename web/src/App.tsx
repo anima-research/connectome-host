@@ -714,6 +714,7 @@ export function App() {
   const FLEET_BACKFILL_LIMIT = 80;
   const childEventBuffers = new Map<string, Array<{ type: string; [k: string]: unknown }>>();
   const recordChildEvent = (childName: string, event: { type: string; [k: string]: unknown }): void => {
+    if (event.type.startsWith('record:')) return;
     let buf = childEventBuffers.get(childName);
     if (!buf) {
       buf = [];

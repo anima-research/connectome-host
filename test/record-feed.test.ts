@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { recordFeed } from '../src/web/record-feed.js';
+import { formatWireEvent } from '../src/tui.js';
+import { formatStreamEvent } from '../src/web/stream-lines.js';
 
 test('a row edited or removed in place is told as a change, changes close together once, and the next row is told as itself', async () => {
   let store: (event: object) => void = () => {};
@@ -23,4 +25,11 @@ test('a row edited or removed in place is told as a change, changes close togeth
     { type: 'record:appended', sessionId: 's1', branchId: 'b1', entry: expect.objectContaining({ id: 'm4', index: 3, text: 'merged' }) },
     { type: 'record:changed', sessionId: 's1', branchId: 'b1' },
   ]);
+});
+
+test("a child's record events write no line in the terminal's fleet peek nor in the page's stream panel", () => {
+  for (const type of ['record:appended', 'record:changed']) {
+    expect(formatWireEvent({ type } as never)).toBeNull();
+    expect(formatStreamEvent({ type })).toBeNull();
+  }
 });

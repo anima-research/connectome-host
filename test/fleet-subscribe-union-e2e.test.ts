@@ -89,9 +89,11 @@ describe('FleetModule subscribe union e2e', () => {
 
     const lastSet = readFileSync(logPath, 'utf-8').split('\n').filter(l => l.includes('subscription set: ')).at(-1)!;
     const applied = lastSet.slice(lastSet.indexOf('subscription set: ') + 'subscription set: '.length).split(', ');
-    // The host's own: its usage, and the window moves at which the Web UI
-    // reads the child's panels again (#485 bot review 5, finding 18).
-    const expected = [...new Set([...narrowSubscription, ...REDUCER_REQUIRED_EVENTS, 'usage:updated', 'window:undone', 'presentation:retracted'])];
+    // The host's own: its usage, the window moves at which the Web UI
+    // reads the child's panels again (#485 bot review 5, finding 18), and the
+    // changes of its record, which its chat tab shows.
+    const expected = [...new Set([...narrowSubscription, ...REDUCER_REQUIRED_EVENTS, 'usage:updated', 'window:undone', 'presentation:retracted',
+      'record:appended', 'record:changed'])];
     expect(applied.sort()).toEqual(expected.sort());
   });
 });

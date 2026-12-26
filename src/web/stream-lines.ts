@@ -37,6 +37,8 @@ export function formatStreamEvent(event: { type: string; [k: string]: unknown })
     case 'inference:content_block':
     case 'inference:usage':
     case 'usage:updated':
+    case 'record:appended':
+    case 'record:changed':
       return null;
     case 'tool_calls': {
       const calls = get<Array<{ name: string }>>('calls') ?? [];

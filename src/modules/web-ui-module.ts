@@ -47,7 +47,7 @@ import { AgentTreeReducer, type AgentTreeSnapshot } from '../state/agent-tree-re
 import { FleetTreeAggregator } from '../state/fleet-tree-aggregator.js';
 import { TurnInterrupts, interruptAgents, interruptSubagents } from '../state/turn-interrupt.js';
 import type { FleetModule } from './fleet-module.js';
-import type { WireEvent } from './fleet-types.js';
+import type { RecordAppendedEvent, WireEvent } from './fleet-types.js';
 import {
   WEB_PROTOCOL_VERSION,
   isChildScope,
@@ -67,11 +67,15 @@ import {
   type HostModeSnapshot,
   type RollbackMessage,
   type SuppressMessage,
+  type RouteToChildMessage,
+  type FleetStopMessage,
+  type FleetRestartMessage,
   type HostQuiesceMessage,
   type HostResumeMessage,
   type RequestOperatorLogMessage,
   type OperatorLogEntryWire,
   type UndoneMarksMessage,
+  type FleetChildWire,
   HISTORY_PAGE_MAX,
 } from '../web/protocol.js';
 import {
@@ -105,6 +109,7 @@ import {
   PanelError,
   type PanelAppRef,
   type McplLiveServer,
+  type ChildHistoryPage,
 } from '../web/panel-data.js';
 import {
   HISTORY_PAGE_DEFAULT,
@@ -225,7 +230,7 @@ function refusalReply(
     case 'fleet-restart':
     case 'cancel-subagent': {
       const text = refusal(`${message.type} ${message.name}`);
-      return text ? { type: 'command-result', lines: [{ text, style: 'tool' }] } : null;
+      return text ? { type: 'command-result', ...echoed(message), lines: [{ text, style: 'tool' }] } : null;
     }
     case 'host-quiesce':
     case 'host-resume': {
@@ -244,6 +249,11 @@ function refusalReply(
     }
   }
 }
+
+const echoed = (message: object): { corrId?: string } => {
+  const { corrId } = message as { corrId?: string };
+  return corrId === undefined ? {} : { corrId };
+};
 
 /** A Release frame's corrId, for an error that refuses the frame before it
  *  is read (a malformed one, an observer's), so the answer row it sent ends
@@ -442,6 +452,8 @@ interface SharedServerState {
   autoStartRecords: Promise<void> | null;
   bindGeneration: number;
   pendingFleetRequests: Map<string, { clientId: number; kind: string; expiresAt: number }>;
+  fleetStatesDetacher: (() => void) | null;
+  sentFleet: string;
 }
 
 let sharedServer: SharedServerState | null = null;
@@ -530,6 +542,8 @@ export class WebUiModule implements Module {
       agentPhases: new AgentPhases(),
       callLedgerDetacher: null,
       pendingFleetRequests: new Map(),
+      fleetStatesDetacher: null,
+      sentFleet: '',
       childRecipeCache: new Map(),
       autoStartRecords: null,
       bindGeneration: 0,
@@ -616,6 +630,9 @@ export class WebUiModule implements Module {
 
     ss.fleetEventDetacher?.();
     ss.fleetEventDetacher = null;
+    ss.fleetStatesDetacher?.();
+    ss.fleetStatesDetacher = null;
+    ss.sentFleet = '';
     ss.messageListenerDetacher?.();
     ss.messageListenerDetacher = null;
     ss.treeAggregator?.dispose();
@@ -674,6 +691,7 @@ export class WebUiModule implements Module {
       ss.fleetEventDetacher = fleetMod.onChildEvent('*', (childName, event) =>
         this.handleFleetEvent(childName, event),
       );
+      ss.fleetStatesDetacher = fleetMod.onChildrenChange?.(() => this.fleetStatesChanged()) ?? null;
     }
 
     for (const client of sharedServer!.clients.values()) {
@@ -706,6 +724,10 @@ export class WebUiModule implements Module {
     }
 
     if (eType === 'panel-response' || eType === 'update-response') return;
+    if (eType === 'record:appended') {
+      this.sendChildRow(childName, event as RecordAppendedEvent);
+      return;
+    }
 
     let usageChanged = false;
     if (eType === 'usage:updated') {
@@ -742,6 +764,27 @@ export class WebUiModule implements Module {
       event: event as unknown as { type: string; [k: string]: unknown },
     }, ended ? { type: 'child-event', childName, event: { ...ended } } : null);
     if (usageMsg) this.broadcast(usageMsg);
+  }
+
+  private sendChildRow(childName: string, event: RecordAppendedEvent): void {
+    for (const client of sharedServer!.clients.values()) {
+      if (!client.welcomed) continue;
+      const entry = client.scopes === null ? event.entry : filterEntryForScopes(event.entry, client.scopes);
+      if (entry) this.send(client, { type: 'child-event', childName, event: { ...event, entry } });
+    }
+  }
+
+  private fleetStates(): FleetChildWire[] | undefined {
+    return this.fleetModule()?.childStates?.();
+  }
+
+  private fleetStatesChanged(): void {
+    const children = this.fleetStates();
+    if (!sharedServer || !children) return;
+    const sent = JSON.stringify(children);
+    if (sent === sharedServer.sentFleet) return;
+    sharedServer.sentFleet = sent;
+    this.broadcast({ type: 'fleet-children', children });
   }
 
   private routeChildSnapshotResponse(
@@ -1873,12 +1916,13 @@ export class WebUiModule implements Module {
       }
 
       case 'request-history': {
-        this.handleRequestHistory(client, parsed);
+        if (isChildScope(parsed.scope)) void this.sendChildHistory(client, parsed.scope, parsed);
+        else this.handleRequestHistory(client, parsed);
         return;
       }
 
       case 'route-to-child': {
-        void this.handleRouteToChild(client, parsed.childName, parsed.content);
+        void this.handleRouteToChild(client, parsed);
         return;
       }
 
@@ -1960,7 +2004,7 @@ export class WebUiModule implements Module {
 
       case 'fleet-stop':
       case 'fleet-restart': {
-        void trackOperatorWork(app, `${parsed.type} ${parsed.name}`, this.handleFleetControl(client, parsed.type, parsed.name));
+        void trackOperatorWork(app, `${parsed.type} ${parsed.name}`, this.handleFleetControl(client, parsed));
         return;
       }
 
@@ -2526,8 +2570,9 @@ export class WebUiModule implements Module {
     this.scheduleShutdown();
   }
 
-  private async handleFleetControl(client: ClientState, op: 'fleet-stop' | 'fleet-restart', name: string): Promise<void> {
+  private async handleFleetControl(client: ClientState, request: FleetStopMessage | FleetRestartMessage): Promise<void> {
     if (!sharedServer?.app) return;
+    const { type: op, name } = request;
     const fleetMod = sharedServer.app.framework
       .getAllModules()
       .find((m) => m.name === 'fleet') as
@@ -2549,11 +2594,13 @@ export class WebUiModule implements Module {
         : `${op} ${name} failed: ${result.error ?? 'unknown'}`;
       this.send(client, {
         type: 'command-result',
+        ...echoed(request),
         lines: [{ text, style: result.success ? 'system' : 'tool' }],
       });
     } catch (err) {
       this.send(client, {
         type: 'error',
+        ...echoed(request),
         message: `${op} ${name} failed: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
@@ -2677,35 +2724,28 @@ export class WebUiModule implements Module {
     }
   }
 
-  private async handleRouteToChild(client: ClientState, childName: string, content: string): Promise<void> {
-    if (!sharedServer?.app) return;
-    const fleetMod = sharedServer.app.framework
-      .getAllModules()
-      .find((m) => m.name === 'fleet') as
-      | { handleToolCall(call: { name: string; input: unknown; id?: string }): Promise<{ success: boolean; data?: unknown; error?: string }> }
-      | undefined;
-    if (!fleetMod) {
-      this.send(client, { type: 'error', message: 'fleet module not loaded' });
+  private async handleRouteToChild(client: ClientState, { childName, content, corrId }: RouteToChildMessage): Promise<void> {
+    const failed = await this.failureOf((fleet) => fleet.textChild(childName, content, corrId));
+    if (corrId !== undefined) {
+      if (failed !== null) this.send(client, { type: 'error', corrId, message: failed });
       return;
     }
+    this.send(client, {
+      type: 'command-result',
+      lines: [failed === null
+        ? { text: `→ @${childName}: ${content}`, style: 'system' }
+        : { text: `route failed: ${failed}`, style: 'tool' }],
+    });
+  }
+
+  private async failureOf(run: (fleet: FleetModule) => Promise<ToolResult>): Promise<string | null> {
+    const fleet = this.fleetModule();
+    if (!fleet) return 'fleet module not loaded';
     try {
-      const result = await fleetMod.handleToolCall({
-        name: 'send',
-        input: { name: childName, content },
-        id: `webui-route-${Date.now()}`,
-      });
-      const text = result.success
-        ? `→ @${childName}: ${content}`
-        : `route failed: ${result.error ?? 'unknown'}`;
-      this.send(client, {
-        type: 'command-result',
-        lines: [{ text, style: result.success ? 'system' : 'tool' }],
-      });
+      const result = await run(fleet);
+      return result.success ? null : result.error ?? 'unknown error';
     } catch (err) {
-      this.send(client, {
-        type: 'error',
-        message: `route to ${childName} failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      return err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -3011,6 +3051,24 @@ export class WebUiModule implements Module {
     return { ...scoped, messages: entries, history: { ...scoped.history, startIndex } };
   }
 
+  private async sendChildHistory(client: ClientState, child: string, req: RequestHistoryMessage): Promise<void> {
+    const { corrId, beforeIndex, limit } = req;
+    const { scopes } = client;
+    const answer = await this.fleetModule()?.requestPanel(child, 'history', { beforeIndex, limit, ...(scopes && { scopes: [...scopes] }) })
+      ?? { ok: false, error: 'fleet module not loaded' };
+    if (!answer.ok) {
+      const old = answer.status === 501 || answer.error === 'unknown panel op: history';
+      const code = old ? 'unsupported' as const : answer.status === 409 ? 'busy' as const : undefined;
+      const why = clientHolds(client, ['ops']) ? `: ${answer.error}` : '';
+      this.send(client, { type: 'error', corrId, ...(code && { code }), message: `${child}'s history couldn't be read${why}` });
+      return;
+    }
+    if (!clientHolds(client, ['messages'])) return;
+    const page = answer.data as ChildHistoryPage;
+    const entries = scopes === null ? page.entries : page.entries.flatMap((e) => filterEntryForScopes(e, scopes) ?? []);
+    this.send(client, { type: 'history-page', corrId, ...page, entries });
+  }
+
   private handleRequestHistory(client: ClientState, req: RequestHistoryMessage): void {
     const app = sharedServer?.app;
     const cm = app?.framework.getAllAgents()[0]?.getContextManager();
@@ -3027,7 +3085,7 @@ export class WebUiModule implements Module {
       return;
     }
     const limit = Math.min(req.limit ?? HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX);
-    const beforeIndex = Math.min(req.beforeIndex, cmw.getMessageCount());
+    const beforeIndex = Math.min(req.beforeIndex!, cmw.getMessageCount());
     this.send(client, { type: 'history-page', corrId: req.corrId, sessionId: app.frameworkSessionId, ...readHistory(cmw, beforeIndex, limit, client.scopes) });
   }
 
@@ -3105,6 +3163,7 @@ export class WebUiModule implements Module {
 
     const branch = cm?.currentBranch();
     const hostMode = this.hostModeSnapshot();
+    const fleet = this.fleetStates();
 
     return {
       type: 'welcome',
@@ -3132,6 +3191,7 @@ export class WebUiModule implements Module {
         callIdIndex: localSnap.callIdIndex,
       },
       childTrees,
+      ...(fleet ? { fleet } : {}),
       features: this.hostFeatures(),
       ...(hostMode ? { hostMode } : {}),
       agentPhases: sharedServer!.agentPhases.snapshot(),
@@ -3406,6 +3466,7 @@ export async function stopWebUiServer(): Promise<void> {
   try { sharedServer.server.stop(true); } catch { }
   sharedServer.observers?.stop();
   sharedServer.fleetEventDetacher?.();
+  sharedServer.fleetStatesDetacher?.();
   sharedServer.treeAggregator?.dispose();
   sharedServer.stopFollowing?.();
   sharedServer = null;

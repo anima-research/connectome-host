@@ -126,6 +126,9 @@ export interface WelcomeMessage {
       agentModel?: string;
     };
   }>;
+  /** The fleet's children, as `fleet-children` sends them. Absent without a
+   *  fleet module, and for an observer without `messages`. */
+  fleet?: FleetChildWire[];
   /**
    * Optional host capabilities the SPA feature-detects before showing an
    * affordance: 'rollback' | 'suppress' | 'quiesce' | 'media' |
@@ -210,10 +213,29 @@ export interface ChildEventMessage {
   event: { type: string; [k: string]: unknown };
 }
 
+/** A fleet child as its chat tab shows it. */
+export interface FleetChildWire {
+  name: string;
+  state: 'starting' | 'running' | 'stopping' | 'unreachable' | 'stopped' | 'crashed';
+  /** Another number for each connection of the host to the child: a reader
+   *  that sees it change may have missed events. */
+  connection: number;
+  /** The child's transcript agent, once its host has said it. */
+  agent?: string;
+  /** Why the child isn't running. Left out for an observer without `ops`. */
+  detail?: string;
+}
+
+/** The fleet's children, all of them, sent when one's state changes. */
+export interface FleetChildrenMessage {
+  type: 'fleet-children';
+  children: FleetChildWire[];
+}
+
 /** Output from a slash command — mirrors CommandResult from commands.ts. */
 export interface CommandResultMessage {
   type: 'command-result';
-  /** Echo of the corrId from the originating client `command` message. */
+  /** Echo of the corrId from the originating client message. */
   corrId?: string;
   lines: Line[];
   quit?: boolean;
@@ -671,6 +693,9 @@ export interface SettingsStateMessage {
 export interface HistoryPageMessage {
   type: 'history-page';
   corrId: string;
+  /** These two come with a fleet child's history alone. */
+  agent?: string;
+  branchId?: string;
   /** The session whose framework answered. */
   sessionId: string;
   /** Entries in store order (oldest first), ending just before the
@@ -701,6 +726,9 @@ export interface ErrorMessage {
   /** corrId echo if the error was triggered by a specific request. */
   corrId?: string;
   message: string;
+  /** With a fleet child's history: its host is too old to answer or can't
+   *  page, or it is switching sessions and can be asked again. */
+  code?: 'unsupported' | 'busy';
 }
 
 /**
@@ -837,6 +865,7 @@ export type WebUiServerMessage =
   | TraceMessage
   | StreamEndedMessage
   | ChildEventMessage
+  | FleetChildrenMessage
   | CommandResultMessage
   | UsageMessage
   | CallLedgerMessage
@@ -901,11 +930,15 @@ export interface CommandMessage {
   page?: true;
 }
 
-/** @childname routing for fleet children; bypasses the conductor agent. */
+/** @childname routing for fleet children; bypasses the conductor agent. The
+ *  child gets it as a console line. With a `corrId`, as a chat tab sends it,
+ *  the child's stored row carries that as `sentAs`, and only a failure is
+ *  answered, as an `error` with it. */
 export interface RouteToChildMessage {
   type: 'route-to-child';
   childName: string;
   content: string;
+  corrId?: string;
 }
 
 /** Cancel any in-flight inference (Esc parity in the TUI). */
@@ -936,6 +969,8 @@ export interface FleetStopMessage {
 export interface FleetRestartMessage {
   type: 'fleet-restart';
   name: string;
+  /** Echoed on the answer, for the chat tab it is asked from. */
+  corrId?: string;
 }
 
 /** Open or close a peek window for a specific subagent or fleet child. */
@@ -1217,8 +1252,11 @@ export interface RequestWorkspaceFileMessage {
 export interface RequestHistoryMessage {
   type: 'request-history';
   corrId: string;
-  /** Fetch messages strictly before this store slot index. */
-  beforeIndex: number;
+  /** A fleet child, whose own host reads the page. */
+  scope?: string;
+  /** Fetch messages strictly before this store slot index. Without it, for
+   *  a fleet child alone, the newest page. */
+  beforeIndex?: number;
   /** Page size; server clamps to its maximum (500). */
   limit?: number;
 }
@@ -1378,15 +1416,17 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
         && (v.corrId === undefined || typeof v.corrId === 'string')
         && (v.page === undefined || v.page === true);
     case 'route-to-child':
-      return isNonEmptyString(v.childName) && typeof v.content === 'string';
+      return isNonEmptyString(v.childName) && typeof v.content === 'string'
+        && isOptionalNonEmptyString(v.corrId);
     case 'cancel-subagent':
       return isNonEmptyString(v.name)
         && (v.childName === undefined
           ? isNonEmptyString(v.sessionId)
           : isNonEmptyString(v.childName) && v.sessionId === undefined);
     case 'fleet-stop':
-    case 'fleet-restart':
       return isNonEmptyString(v.name);
+    case 'fleet-restart':
+      return isNonEmptyString(v.name) && isOptionalNonEmptyString(v.corrId);
     case 'subscribe-peek':
       return typeof v.scope === 'string' && typeof v.active === 'boolean';
     case 'quit-confirm':
@@ -1473,7 +1513,10 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
         && (v.scope === undefined || typeof v.scope === 'string');
     case 'request-history':
       return isNonEmptyString(v.corrId)
-        && Number.isInteger(v.beforeIndex) && (v.beforeIndex as number) >= 0
+        && isOptionalScope(v.scope)
+        && (v.beforeIndex === undefined
+          ? isChildScope(v.scope)
+          : Number.isInteger(v.beforeIndex) && (v.beforeIndex as number) >= 0)
         && (v.limit === undefined
           || (Number.isInteger(v.limit) && (v.limit as number) >= 1 && (v.limit as number) <= HISTORY_PAGE_MAX));
     default:

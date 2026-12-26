@@ -502,17 +502,17 @@ cross-process agent tree tractable; rationale in
 
 ### 4.4 Subscription floor
 
-Every `subscribe` the parent sends passes through `sendToChild`, which (unless
-the list already contains `*`) adds any event the tree reducer needs that no
-existing pattern covers. That set, `REDUCER_REQUIRED_EVENTS`, is derived from
-the reducer's handlers in `src/state/agent-tree-reducer.ts` — adding a handler
+Every `subscribe` the parent sends passes through `sendToChild`, which adds
+any event the tree reducer needs that no existing pattern covers. That set,
+`REDUCER_REQUIRED_EVENTS`, is derived from the reducer's handlers in `src/state/agent-tree-reducer.ts` — adding a handler
 extends it with no recipe edits — plus the events the host forces:
 `usage:updated`; `window:undone` and `presentation:retracted`, at which
 the Web UI reads the child's panels again; and `inference:started`,
 `inference:stream_resumed`, `inference:tokens`, `inference:tool_calls_yielded`,
 `inference:completed`, `inference:failed`, `inference:aborted` and
 `inference:exhausted`, from which this host assembles each round's text for
-`fleet--peek`. A recipe's `subscription`
+`fleet--peek`; and `record:appended` and `record:changed`, which the child's
+chat tab in the Web UI shows and `fleet--peek` leaves out. A recipe's `subscription`
 therefore means "events I want *in addition to* what rendering needs".
 
 **Not forced:** `lifecycle` (needed by `fleet--await`), `inference:speech`

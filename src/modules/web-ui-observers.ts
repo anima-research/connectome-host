@@ -457,7 +457,7 @@ export function sessionTokenFromRequest(req: Request): string | null {
   return m ? m[1]! : null;
 }
 
-import { AGENT_TREE_SCOPES, type CallLedgerSnapshot, type StreamEndedMessage, type WebUiServerMessage, type WelcomeMessage, type WelcomeMessageEntry } from '../web/protocol.js';
+import { AGENT_TREE_SCOPES, type CallLedgerSnapshot, type FleetChildWire, type StreamEndedMessage, type WebUiServerMessage, type WelcomeMessage, type WelcomeMessageEntry } from '../web/protocol.js';
 import { STREAM_END_TRACES } from '../state/turn-trace.js';
 
 export const FULL_CLIENTS_ONLY = 'full-clients-only';
@@ -675,6 +675,8 @@ export function childEventScopes(event: { type?: unknown }): FrameScopes {
   if (type === 'snapshot') return TREES;
   if (type === 'inference:speech') return ['messages', 'thinking', 'tools'];
   if (type === 'stream-ended') return MESSAGES;
+  // A row's blocks go by the client's other scopes (filterEntryForScopes).
+  if (type === 'record:appended' || type === 'record:changed') return MESSAGES;
   return traceScopes({ ...(event as Record<string, unknown>), type });
 }
 
@@ -696,6 +698,7 @@ export function frameScopes(frame: WebUiServerMessage): FrameScopes {
     // Which of the transcript's rows an undo took out of the agent's window,
     // by id, as the welcome's entries mark them.
     case 'undone-marks':
+    case 'fleet-children':
       return ['messages'];
     default:
       return FULL_CLIENTS_ONLY;
@@ -852,6 +855,8 @@ export function frameWithoutFailureText(frame: WebUiServerMessage): WebUiServerM
       const { error: _error, ...event } = frame.event;
       return { ...frame, event };
     }
+    case 'fleet-children':
+      return { ...frame, children: withoutDetail(frame.children) };
     case 'call-ledger':
       return { ...frame, ledger: keepNamedStrings(frame.ledger, LEDGER_STRINGS) as CallLedgerSnapshot };
     case 'credential-state':
@@ -859,6 +864,10 @@ export function frameWithoutFailureText(frame: WebUiServerMessage): WebUiServerM
     default:
       return frame;
   }
+}
+
+function withoutDetail(children: FleetChildWire[]): FleetChildWire[] {
+  return children.map(({ detail: _detail, ...child }) => child);
 }
 
 export function scopeWelcome(welcome: WelcomeMessage, scopes: Set<ObserverScope>): WelcomeMessage {
@@ -874,6 +883,8 @@ export function scopeWelcome(welcome: WelcomeMessage, scopes: Set<ObserverScope>
   } else if (!scopes.has('ops') && welcome.callLedger) {
     scoped.callLedger = keepNamedStrings(welcome.callLedger, LEDGER_STRINGS) as CallLedgerSnapshot;
   }
+  if (!scopes.has('messages')) delete scoped.fleet;
+  else if (!scopes.has('ops') && welcome.fleet) scoped.fleet = withoutDetail(welcome.fleet);
   if (!scopes.has('messages')) {
     return {
       ...scoped,

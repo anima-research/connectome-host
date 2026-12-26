@@ -29,6 +29,7 @@ import { parseCommand } from '../command-name.js';
 import { AGENT_OVERLAY_FILE_ENV, AGENT_OVERLAY_FILE_NAME } from '../mcpl-config.js';
 import { CHILD_AGENT_OVERLAY_FILE_NAME, seedChildAgentOverlay } from '../child-agent-overlay.js';
 import { unknownToolResult } from './unknown-tool.js';
+import type { FleetChildWire } from '../web/protocol.js';
 import { INSTALL_ROOT_ENV, isChildEntry, readRecord, writeJsonAtomic, type ChildrenFile } from '../update/contract.js';
 import { PRIVATE_DIR_MODE } from '../update/data-swap.js';
 import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV } from '../fleet-begin.js';
@@ -37,18 +38,20 @@ import { socketRefusesConnection } from './fleet-socket-probe.js';
 
 /** Events every child sends whatever its subscription asks for, for the
  *  host's own readers: its usage, the window traces at which the Web UI
- *  reads the child's panels again (agent-streams.ts WindowFrames), and the
- *  events from which the host assembles each round's text. */
+ *  reads the child's panels again (agent-streams.ts WindowFrames), the
+ *  events from which the host assembles each round's text, and the changes of
+ *  its record, which its chat tab shows. */
 export const HOST_FORCED_TELEMETRY_EVENTS: readonly string[] = [
   'usage:updated', 'window:undone', 'presentation:retracted',
   'inference:started', 'inference:stream_resumed', 'inference:tokens', 'inference:tool_calls_yielded',
   'inference:completed', 'inference:failed', 'inference:aborted', 'inference:exhausted',
+  'record:appended', 'record:changed',
 ];
+const FANNED_OUT_ONLY: ReadonlySet<string> = new Set(['inference:tokens', 'record:appended', 'record:changed']);
 export const CLOCK_SLACK_MS = 60_000;
 const ADOPTION_UNRESOLVED = 'adoption unresolved;';
 
 export function unionWithReducerRequired(subscription: readonly string[]): string[] {
-  if (subscription.includes('*')) return [...subscription];
   const set = new Set(subscription);
   for (const required of [...REDUCER_REQUIRED_EVENTS, ...HOST_FORCED_TELEMETRY_EVENTS]) {
     if (!matchesSubscription(required, set)) set.add(required);
@@ -170,6 +173,8 @@ interface FleetChild {
   reopenedAt?: number; // on the monotonic clock, as is closingAgainUntil: a wall-clock step moves neither
   reopenFailure?: string;
   closingAgainUntil?: number;
+  connection?: number;
+  agent?: string;
 }
 
 function exitText(code: number | null, signal: NodeJS.Signals | string | null): string {
@@ -253,6 +258,9 @@ export class FleetModule implements Module {
   private readonly restartFlapCap = 3;
   private allowlist: string[];
   private allowlistEnabled: boolean;
+  private readonly childrenWatchers = new Set<() => void>();
+  private childrenNoted = false;
+  private connections = 0;
   private eventSubscribers = new Map<string, Set<FleetEventSubscription>>();
   private exitHandler: (() => void) | null = null;
 
@@ -327,6 +335,7 @@ export class FleetModule implements Module {
   }
 
   private endAutoStartWait(name: string): void {
+    this.noteChildren();
     this.launchingAutoStart.get(name)?.end();
     this.launchingAutoStart.delete(name);
   }
@@ -367,6 +376,7 @@ export class FleetModule implements Module {
   }
 
   private persistState(sync = false, list = false): string | null {
+    this.noteChildren();
     for (const c of this.children.values()) {
       if (c.groupEnded || c.status === 'starting' || c.status === 'ready') continue;
       if (!this.fromThisBoot(c) || !this.groupLeftBy(c.pid)) c.groupEnded = true;
@@ -845,6 +855,49 @@ export class FleetModule implements Module {
 
   getChildren(): ReadonlyMap<string, Readonly<FleetChild>> {
     return this.children;
+  }
+
+  childStates(): FleetChildWire[] {
+    const states = [...this.children.values()].map((c): FleetChildWire => {
+      const state = this.stateOf(c);
+      const detail = state === 'running' || state === 'stopping' ? null : c.launchFailure ?? c.exitReason;
+      return {
+        name: c.name,
+        state,
+        connection: c.connection ?? 0,
+        ...(c.agent !== undefined ? { agent: c.agent } : {}),
+        ...(detail != null ? { detail } : {}),
+      };
+    });
+    for (const name of this.launchingAutoStart.keys()) {
+      if (!this.children.has(name)) states.push({ name, state: 'starting', connection: 0 });
+    }
+    return states;
+  }
+
+  private stateOf(c: FleetChild): FleetChildWire['state'] {
+    if (c.status === 'exited') return 'stopped';
+    if (c.status === 'crashed') return 'crashed';
+    if (c.killRequested || c.saidExiting) return 'stopping';
+    if (c.status === 'ready') return c.socket ? 'running' : 'unreachable';
+    return c.process || c.adopted ? 'starting' : 'unreachable';
+  }
+
+  /** Called after a child's state may have changed, once for the changes of a tick. */
+  onChildrenChange(callback: () => void): () => void {
+    this.childrenWatchers.add(callback);
+    return () => { this.childrenWatchers.delete(callback); };
+  }
+
+  private noteChildren(): void {
+    if (this.childrenNoted || this.childrenWatchers.size === 0) return;
+    this.childrenNoted = true;
+    queueMicrotask(() => {
+      this.childrenNoted = false;
+      for (const watcher of [...this.childrenWatchers]) {
+        try { watcher(); } catch { }
+      }
+    });
   }
 
   onChildEvent(name: string | '*', callback: FleetEventCallback, filter?: string[]): () => void {
@@ -1562,7 +1615,16 @@ export class FleetModule implements Module {
     };
   }
 
-  private async handleSend(input: { name: string; content: string }): Promise<ToolResult> {
+  /** A person's message to a child: it reaches the child's agent as a console
+   *  line, so its prose is the answer. Its stored row carries `corrId`. */
+  textChild(name: string, content: string, corrId?: string): Promise<ToolResult> {
+    return this.handleSend({ name, content }, { from: 'console', ...(corrId === undefined ? {} : { corrId }) });
+  }
+
+  private async handleSend(
+    input: { name: string; content: string },
+    as: { from?: 'console'; corrId?: string } = {},
+  ): Promise<ToolResult> {
     const ok = await this.requireReachable(input.name, 'nothing was sent');
     if (!('child' in ok)) return ok;
     if (typeof input.content !== 'string') {
@@ -1572,7 +1634,7 @@ export class FleetModule implements Module {
           `${got(input.content)}.`,
       };
     }
-    this.sendToChild(ok.child, { type: 'text', content: input.content });
+    this.sendToChild(ok.child, { type: 'text', content: input.content, ...as });
     return { success: true, data: { name: input.name, sent: 'text' } };
   }
 
@@ -1612,6 +1674,7 @@ export class FleetModule implements Module {
     if (!c) return this.unknownChild(input.name, 'nothing was stopped');
     this.cancelAutoRestart(c);
     c.killRequested = true;
+    this.noteChildren();
     if (c.status === 'exited' || c.status === 'crashed') {
       c.killAcks = (c.killAcks ?? 0) + 1;
       if (c.autoRestart) c.autoRestartStopped ??= KILL_ENDED_RESTARTS;
@@ -2163,6 +2226,8 @@ export class FleetModule implements Module {
     child.rounds = new Map();
     child.textsSent = 0;
     child.saidExiting = false;
+    child.connection = ++this.connections;
+    this.noteChildren();
     sock.on('data', (chunk: string) => {
       if (child.socket === sock) this.handleChildData(child, chunk);
     });
@@ -2170,6 +2235,7 @@ export class FleetModule implements Module {
     const release = (): void => {
       if (child.socket !== sock) return;
       child.socket = null;
+      this.noteChildren();
       this.afterClose(child);
     };
     sock.on('end', release);
@@ -2216,7 +2282,7 @@ export class FleetModule implements Module {
     }
     child.lastEventAt = Date.now();
     this.keepRoundText(child, event);
-    if (event.type === 'inference:tokens') {
+    if (FANNED_OUT_ONLY.has(event.type)) {
       this.fanOutEvent(child.name, event);
       return;
     }
@@ -2226,7 +2292,10 @@ export class FleetModule implements Module {
       const { phase, idle, texts } = event as { phase?: string; idle?: unknown; texts?: unknown };
       if (phase === 'idle') child.idleSinceWork = typeof texts !== 'number' || texts >= child.textsSent;
       else if (phase === 'ready') child.idleSinceWork = idle === true && child.textsSent === 0;
-      else if (phase === 'exiting') child.saidExiting = true;
+      else if (phase === 'exiting') {
+        child.saidExiting = true;
+        this.noteChildren();
+      }
     }
     child.events.push(event);
     if (child.events.length > this.config.bufferSize) {
@@ -2234,7 +2303,8 @@ export class FleetModule implements Module {
     }
     let statusChanged = false;
     if (event.type === 'lifecycle') {
-      const phase = (event as { phase?: string }).phase;
+      const { phase, agent } = event as { phase?: string; agent?: unknown };
+      if (phase === 'ready' && typeof agent === 'string') child.agent = agent;
       if (phase === 'ready' && child.status !== 'ready') {
         child.status = 'ready';
         statusChanged = true;
@@ -2301,7 +2371,7 @@ export class FleetModule implements Module {
       if (augmented.length !== requested.length) {
         const requestedSet = new Set(requested);
         const added = augmented.filter(e => !requestedSet.has(e));
-        if (added.length > 0) {
+        if (added.length > 0 && !requested.includes('*')) {
           console.error(
             `[fleet] subscribe for "${child.name}": forced reducer-required events: ${added.join(', ')}`,
           );
@@ -2579,6 +2649,7 @@ export class FleetModule implements Module {
     }
 
     child.killRequested = true;
+    this.noteChildren();
 
     const leaderThere = proc === null && child.socket !== null;
     if (child.socket) {

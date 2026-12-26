@@ -221,6 +221,8 @@ export function formatWireEvent(evt: WireEvent): { text: string; color: string }
     case 'inference:content_block':
     case 'inference:usage':
     case 'usage:updated':
+    case 'record:appended':
+    case 'record:changed':
       return null;
     case 'ops:alert': {
       const kind = typeof get('kind') === 'string' ? get('kind') as string : 'unknown';
