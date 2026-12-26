@@ -19,6 +19,13 @@ import {
 } from '../tool-lifecycle-config.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from '../recipe-fit.js';
 import { hostUpdate } from '../update/update.js';
+import { OBSERVER_SCOPES } from '../modules/web-ui-observers.js';
+import {
+  HISTORY_PAGE_DEFAULT,
+  readHistory,
+  type WindowCapableCm,
+} from './history.js';
+import { HISTORY_PAGE_MAX, type WelcomeMessageEntry } from './protocol.js';
 
 export interface PanelAppRef {
   framework: AgentFramework;
@@ -27,9 +34,12 @@ export interface PanelAppRef {
   quotaMeter?: QuotaMeter | null;
   credentials?: CredentialMonitor | null;
   subscriptionUnmetered?: boolean;
+  frameworkSessionId?: string;
+  switching?: boolean;
 }
 
 export const PANEL_OPS = [
+  'history',
   'mcpl',
   'tool-classes',
   'settings',
@@ -70,6 +80,8 @@ export async function runPanelOp(
 ): Promise<PanelResult> {
   try {
     switch (op as PanelOp) {
+      case 'history':
+        return { ok: true, data: buildHistoryPage(app, params) };
       case 'mcpl':
         return { ok: true, data: buildMcplSnapshot(app) };
       case 'tool-classes':
@@ -220,6 +232,48 @@ export function buildMediaBlock(
   }
   if (!src.mediaType.startsWith('image/')) throw new PanelError(`not an image media type: ${src.mediaType}`, 415);
   return { mediaType: src.mediaType, base64: src.data };
+}
+
+export interface ChildHistoryPage {
+  agent: string;
+  sessionId: string;
+  branchId: string;
+  entries: WelcomeMessageEntry[];
+  startIndex: number;
+  totalCount: number;
+}
+
+export function buildHistoryPage(app: PanelAppRef, params: Record<string, unknown>): ChildHistoryPage {
+  if (app.switching) throw new PanelError('the session is being switched', 409);
+  const agent = app.framework.getAllAgents()[0];
+  const cm = agent?.getContextManager() as unknown as WindowCapableCm | undefined;
+  if (!agent || !cm) throw new PanelError('no context manager', 409);
+  if (typeof cm.getMessageWindow !== 'function' || typeof cm.getMessageCount !== 'function') {
+    throw new PanelError('history paging unavailable (context-manager without windowed reads)', 501);
+  }
+  const { beforeIndex, limit } = params;
+  if (beforeIndex !== undefined && !(Number.isSafeInteger(beforeIndex) && (beforeIndex as number) >= 0)) {
+    throw new PanelError('history: beforeIndex must be a non-negative integer', 400);
+  }
+  if (limit !== undefined && !(Number.isSafeInteger(limit) && (limit as number) > 0)) {
+    throw new PanelError('history: limit must be a positive integer', 400);
+  }
+  const scopes = Array.isArray(params.scopes)
+    ? new Set(OBSERVER_SCOPES.filter((scope) => (params.scopes as unknown[]).includes(scope)))
+    : null;
+  const total = cm.getMessageCount();
+  const page = readHistory(
+    cm,
+    Math.min((beforeIndex as number | undefined) ?? total, total),
+    Math.min((limit as number | undefined) ?? HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX),
+    scopes,
+  );
+  return {
+    agent: agent.name,
+    sessionId: app.frameworkSessionId ?? '',
+    branchId: agent.getContextManager().currentBranch().id,
+    ...page,
+  };
 }
 
 export interface McplLiveServer {

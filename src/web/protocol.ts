@@ -189,6 +189,9 @@ export interface WelcomeMessageEntry {
    *  agent's next turn, a branch move or a restart. The next request omits
    *  the row, and the transcript keeps it. Absent otherwise. */
   undone?: true;
+  /** The `corrId` of the `text` that brought the row to this host, by which
+   *  the page that sent it knows its own. */
+  sentAs?: string;
 }
 
 /** Verbatim framework TraceEvent. Clients typically pipe these into the

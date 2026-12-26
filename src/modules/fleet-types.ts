@@ -4,14 +4,17 @@
  * See docs/fleet-protocol.md for the protocol reference.
  */
 
+import type { WelcomeMessageEntry } from '../web/protocol.js';
+
 export type IncomingCommand =
   /** Set which event types the child emits.  Supports glob: ["tool:*", "lifecycle"]. */
   | { type: 'subscribe'; events: string[] }
   /** Inject a user-like message; equivalent to typing in the child's TUI.
    *  `from: 'console'` sends it as a console line, as batch mode's are, for a
    *  reader at a shell; without it, it comes as the host's IPC line, whose
-   *  note tells the agent a plain-prose reply won't reach the sender. */
-  | { type: 'text'; content: string; from?: 'console' }
+   *  note tells the agent a plain-prose reply won't reach the sender.
+   *  The stored row keeps a corrId, as its entry's `sentAs`. */
+  | { type: 'text'; content: string; from?: 'console'; corrId?: string }
   /** Run a slash command in the child's commands.ts handler. With a corrId,
    *  each output line carries it and a `command-done` ends the answer.
    *  `typed` is how the reader types the install's command in a shell, as
@@ -60,6 +63,24 @@ export type LifecycleEvent =
   | { type: 'lifecycle'; phase: 'turn-work-done'; texts?: number; ts?: number }
   | { type: 'lifecycle'; phase: 'idle'; texts?: number; ts?: number }
   | { type: 'lifecycle'; phase: 'exiting'; reason: string; ts?: number };
+
+/** A row the child's transcript agent stored, as its Web UI entry. */
+export interface RecordAppendedEvent {
+  type: 'record:appended';
+  sessionId: string;
+  branchId: string;
+  entry: WelcomeMessageEntry;
+  ts?: number;
+}
+
+/** The child's record changed otherwise than by a row told of, and is to be
+ *  read again. */
+export interface RecordChangedEvent {
+  type: 'record:changed';
+  sessionId: string;
+  branchId: string;
+  ts?: number;
+}
 
 /** Output line from a slash-command run, surfaced as an event. */
 export interface CommandOutputEvent {
@@ -207,6 +228,8 @@ export interface WorkspaceFileSnapshotEvent {
  */
 export type WireEvent =
   | LifecycleEvent
+  | RecordAppendedEvent
+  | RecordChangedEvent
   | CommandOutputEvent
   | CommandDoneEvent
   | SnapshotEvent
@@ -226,13 +249,14 @@ export type WireEvent =
  * Match an event type against a subscription set.  Supports:
  *   - exact match: "inference:completed"
  *   - prefix wildcard: "tool:*"  (matches "tool:started", "tool:completed", ...)
- *   - global wildcard: "*"
+ *   - global wildcard: "*", for all but the events of the record, which carry
+ *     whole messages: a client that doesn't know them would pass them on
  */
 export function matchesSubscription(eventType: string, subscription: Set<string>): boolean {
-  if (subscription.has('*')) return true;
   if (subscription.has(eventType)) return true;
+  if (subscription.has('*') && !eventType.startsWith('record:')) return true;
   for (const pattern of subscription) {
-    if (pattern.endsWith('*') && eventType.startsWith(pattern.slice(0, -1))) return true;
+    if (pattern !== '*' && pattern.endsWith('*') && eventType.startsWith(pattern.slice(0, -1))) return true;
   }
   return false;
 }
