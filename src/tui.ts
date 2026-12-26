@@ -31,6 +31,7 @@ import { type FleetModule } from './modules/fleet-module.js';
 import type { WireEvent } from './modules/fleet-types.js';
 import { parseFleetRoute } from './modules/fleet-types.js';
 import { handleCommand, resetBranchState } from './commands.js';
+import { wellFormed } from './bug-report.js';
 import { refusedWhileSwitching, trackOperatorWork } from './session-switch.js';
 import { formatQuotaReadout } from './quota-meter.js';
 import { consoleMethods, routeConsoleToLog } from './tui-console-log.js';
@@ -575,7 +576,7 @@ export async function runTui(app: AppContext): Promise<void> {
 
     summaryPending.add(agentName);
     try {
-      const window = transcript.slice(-SUMMARY_WINDOW);
+      const window = wellFormed(transcript.slice(-SUMMARY_WINDOW));
       const request: NormalizedRequest = {
         messages: [{
           participant: 'user',

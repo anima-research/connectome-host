@@ -791,6 +791,17 @@ describe("the TUI's fleet rows, through runTui", () => {
       expect(fleet.frame).toMatch(/web  \[sending \d+s\] 20\.0kctx/);
     }, 40000);
   }
+
+  for (const [scenario, cut] of [
+    ['status-line-window', 'the end of the transcript'],
+    ['status-line-input', "a tool call's input"],
+  ] as const) {
+    test(`${scenario}: an agent's row gets its status line when the cut of ${cut} falls inside an emoji`, async () => {
+      const fleet = (await play(scenario)).get('fleet');
+      if (!fleet) throw new Error('missing fleet frame');
+      expect(fleet.frame).toContain('┈ counting the ledgers');
+    }, 40000);
+  }
 });
 
 describe("the TUI's numbered fork phases, through runTui", () => {
