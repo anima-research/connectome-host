@@ -1930,6 +1930,18 @@ export class WebUiModule implements Module {
         return;
       }
 
+      case 'note-child-messages': {
+        const fleet = this.fleetModule();
+        if (!fleet) return;
+        try {
+          fleet.chooseNotes(parsed.childName, parsed.on);
+        } catch (err) {
+          this.send(client, { type: 'error', message: `The choice for ${parsed.childName} wasn't changed: ${err instanceof Error ? err.message : String(err)}` });
+          this.send(client, { type: 'fleet-children', children: fleet.childStates() });
+        }
+        return;
+      }
+
       case 'interrupt': {
         if (!sharedServer?.app) return;
         const fw = sharedServer.app.framework;
@@ -2728,17 +2740,24 @@ export class WebUiModule implements Module {
     }
   }
 
-  private async handleRouteToChild(client: ClientState, { childName, content, corrId }: RouteToChildMessage): Promise<void> {
+  private async handleRouteToChild(client: ClientState, { childName, content, corrId, note }: RouteToChildMessage): Promise<void> {
+    const notes = note ?? this.fleetModule()?.notesMessagesTo(childName) ?? false;
     const failed = await this.failureOf((fleet) => fleet.textChild(childName, content, corrId));
+    const fleet = this.fleetModule();
+    const agent = notes ? sharedServer?.app?.framework.getAllAgents()[0]?.name : undefined;
+    const noted = failed === null && agent !== undefined && fleet!.noteTextToChild(agent, childName, content);
     if (corrId !== undefined) {
       if (failed !== null) this.send(client, { type: 'error', corrId, message: failed });
       return;
     }
+    // Where a note is asked for, the page shows no row of its own for what it sent: the note's is it, or else this answer.
+    if (noted) return;
     this.send(client, {
       type: 'command-result',
-      lines: [failed === null
-        ? { text: `→ @${childName}: ${content}`, style: 'system' }
-        : { text: `route failed: ${failed}`, style: 'tool' }],
+      lines: [
+        ...(failed === null || notes ? [{ text: `→ @${childName}: ${content}`, style: 'system' as const }] : []),
+        ...(failed === null ? [] : [{ text: `route failed: ${failed}`, style: 'tool' as const }]),
+      ],
     });
   }
 

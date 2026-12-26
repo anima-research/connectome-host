@@ -174,8 +174,9 @@ export function toWireEntry(
   };
   if (participant === 'user') entry.speaker = speakerOf(msg.participant, msg.metadata).label;
   if (msg.id) entry.id = msg.id;
-  const sentAs = (msg.metadata as { sentAs?: unknown } | null | undefined)?.sentAs;
+  const { sentAs, toChild } = (msg.metadata ?? {}) as { sentAs?: unknown; toChild?: unknown };
   if (typeof sentAs === 'string') entry.sentAs = sentAs;
+  if (typeof toChild === 'string' && entry.speaker === 'host · message to child') entry.toChild = toChild;
   const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : msg.timestamp;
   if (ts) entry.timestamp = ts;
   return entry;

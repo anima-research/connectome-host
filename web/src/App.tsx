@@ -6,7 +6,7 @@ import { TreeSidebar } from './TreeSidebar';
 import { createChat, createChildChat, type Chat, type ChildChat } from './chat';
 import { commandRow, entryToMessage, joinNewest, nextMessageId, type Message } from './transcript';
 import { ChatPane, CommandSuggestions } from './ChatPane';
-import { ChildBar, ChildEmpty, ViewTabs, type View } from './AgentTabs';
+import { ChildBar, ChildEmpty, NoteChoice, ViewTabs, type View } from './AgentTabs';
 import { StreamPanel } from './Stream';
 import { formatStreamEvent, withStreamLines, type StreamLine } from '@conhost/web/stream-lines';
 import { UsagePanel } from './Usage';
@@ -397,6 +397,7 @@ export function App() {
     wire.send({ type: 'command', command: `/checkout ${name}` });
   };
 
+  const parentName = (): string => welcome()?.recipe.name ?? 'parent';
   const features = (): Set<string> => new Set(welcome()?.features ?? []);
   const isObserver = (): boolean => wire.observerState() === 'observer';
   const canRollback = (): boolean => features().has('rollback') && !isObserver();
@@ -1103,6 +1104,11 @@ export function App() {
   const submit = (): void => {
     const text = draft().trim();
     if (!text) return;
+    const route = parseRoute(text);
+    // Where the host notes it, the note is its only row, so without a host it stays in the box.
+    const note = isObserver() ? undefined : childChat(route?.childName)?.noted();
+    const noted = note === true;
+    if (noted && !wire.fullAuthority()) return;
     setDraft('');
     if (text.startsWith('/')) {
       if (text === '/clear' || text.startsWith('/clear ')) {
@@ -1113,16 +1119,17 @@ export function App() {
       wire.send({ type: 'command', command: text });
       return;
     }
-    const route = parseRoute(text);
     if (route) {
-      setMessages(produce((arr) => arr.push({
-        id: nextMessageId(),
-        participant: 'user',
-        text: `→ @${route.childName}: ${route.content}`,
-        timestamp: Date.now(),
-      })));
-      queueScroll();
-      wire.send({ type: 'route-to-child', childName: route.childName, content: route.content });
+      if (!noted) {
+        setMessages(produce((arr) => arr.push({
+          id: nextMessageId(),
+          participant: 'user',
+          text: `→ @${route.childName}: ${route.content}`,
+          timestamp: Date.now(),
+        })));
+        queueScroll();
+      }
+      wire.send({ type: 'route-to-child', childName: route.childName, content: route.content, note });
       return;
     }
     setMessages(produce((arr) => arr.push({
@@ -1149,6 +1156,9 @@ export function App() {
     if (child) submitToChild(child);
     else submit();
   };
+
+  /** The child that what's in the message box would go to. */
+  const writesTo = (): ChildChat | undefined => shownChild() ?? childChat(parseRoute(draft())?.childName);
 
   /** Why the shown child can't be written to now. */
   const blocked = (): string | undefined => {
@@ -1279,7 +1289,7 @@ export function App() {
           <ViewTabs
             view={mainView()}
             parent={parent}
-            parentName={welcome()?.recipe.name ?? 'parent'}
+            parentName={parentName()}
             chat={shownChildName()}
             childChats={childChats()}
             dry={dryContext() !== null}
@@ -1374,6 +1384,9 @@ export function App() {
                 </Show>
               </div>
             </div>
+            <Show when={!isObserver() && writesTo()} keyed>
+              {(child) => <NoteChoice child={child} parentName={parentName()} disabled={!wire.fullAuthority()} />}
+            </Show>
           </div>
         </main>
 

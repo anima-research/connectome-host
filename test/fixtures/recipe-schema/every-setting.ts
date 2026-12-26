@@ -133,7 +133,7 @@ export const everySetting = {
     },
     identity: { home: 'id.example', homes: ['id.other.example'], audience: 'a' },
     fleet: {
-      children: [{ name: 'c', recipe: './child.json', dataDir: './data/c', env: { K: 'v' }, subscription: ['lifecycle'], autoStart: false, autoRestart: false }],
+      children: [{ name: 'c', recipe: './child.json', dataDir: './data/c', env: { K: 'v' }, subscription: ['lifecycle'], autoStart: false, autoRestart: false, noteDirectMessages: true }],
       allowedRecipes: ['recipes/*'], defaultSubscription: ['lifecycle'], socketWaitTimeoutMs: 15000, readyTimeoutMs: 10000,
       gracefulShutdownMs: 10000, sigtermEscalationMs: 5000,
     },

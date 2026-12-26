@@ -411,7 +411,8 @@ the agent may launch any recipe. The object form:
     "env": { "K": "v" },              // merged over the parent env; recipe-only
     "subscription": ["lifecycle", "inference:speech", "tool:*"],
     "autoStart": true,                // default true; false = allowlisted but not launched
-    "autoRestart": false              // default false
+    "autoRestart": false,             // default false
+    "noteDirectMessages": false       // default false; true = note for the parent's agent what a person writes to this child (§4.8)
   }],
   "allowedRecipes": ["recipes/*", "https://trusted.example.com/*"],
   "defaultSubscription": ["*"],       // default ['*']
@@ -672,6 +673,27 @@ by a reducer.
   `command` with `scope` and a `corrId`; it goes with `from: "fleet"`, as
   `fleet--command`'s do, since `fleet--peek` shows its answer to the parent's
   agent. The page asks before it sends `/quit`, which ends the child.
+- **What a person tells a child, the parent's agent can be told** — for each
+  child on its own, off by default. The checkbox below the message box switches
+  it, in the child's tab and in the parent's chat once `@child message` is
+  typed; the child's `noteDirectMessages` in the recipe is only where it
+  starts. While it is on, a message that went through from a
+  child's WebUI tab, or by `@child` in the parent's WebUI chat, is noted in the
+  context of the parent's agent (`message-to-child`). The note starts no turn,
+  and the page shows it as one line. A text over 8,000 characters is cut, and
+  the note tells the agent to ask the child for the rest with `fleet--send` and
+  to read the answer with `fleet--peek`.
+  Slash commands and what is sent from the TUI aren't noted, and a parent
+  without an agent notes nothing. Switching it off makes no new notes;
+  those already made stay in the agent's context and in the chat.
+  The choice goes over `note-child-messages`, which only a client with full
+  authority may send, and every page learns it by the child's `noted` in
+  `fleet-children`. A message says in `note` what its page showed, and the host
+  follows that. The fleet module keeps the choice in its module state, beside
+  the children's records (§4.5) and by the child's name: it holds when the child
+  stops, is launched again under that name or leaves the recipe, over a restart
+  of the host, an undo and a move to another branch, but another session has its
+  own.
 
 ---
 

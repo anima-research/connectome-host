@@ -1886,6 +1886,13 @@ const fleetChildShape = {
   autoStart: trueOrFalse().optional(),
   /** Respawn on crash. */
   autoRestart: trueOrFalse().optional(),
+  /**
+   * Tell this host's agent what a person writes to this child directly, in the
+   * child's Web UI tab or with `@child` in the parent's Web UI chat: a note in
+   * the agent's context, which starts no turn. It is where the checkbox by the
+   * message box starts; a person's choice there goes before it. Default: false.
+   */
+  noteDirectMessages: trueOrFalse().optional(),
 };
 const fleetChild: z.ZodType<Exact<typeof fleetChildShape>> = z.looseObject(fleetChildShape, takes('an object'));
 

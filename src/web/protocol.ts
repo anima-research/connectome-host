@@ -195,6 +195,9 @@ export interface WelcomeMessageEntry {
   /** The `corrId` of the `text` that brought the row to this host, by which
    *  the page that sent it knows its own. */
   sentAs?: string;
+  /** The row is the host's note to its agent of what a person wrote to this
+   *  fleet child: its first text block says so, its second is the message. */
+  toChild?: string;
 }
 
 /** Verbatim framework TraceEvent. Clients typically pipe these into the
@@ -224,6 +227,9 @@ export interface FleetChildWire {
   agent?: string;
   /** Why the child isn't running. Left out for an observer without `ops`. */
   detail?: string;
+  /** Whether the host notes for its agent what a person writes to the child.
+   *  Absent on hosts that can't. */
+  noted?: boolean;
 }
 
 /** The fleet's children, all of them, sent when one's state changes. */
@@ -936,12 +942,26 @@ export interface CommandMessage {
 /** @childname routing for fleet children; bypasses the conductor agent. The
  *  child gets it as a console line. With a `corrId`, as a chat tab sends it,
  *  the child's stored row carries that as `sentAs`, and only a failure is
- *  answered, as an `error` with it. */
+ *  answered, as an `error` with it. `note` is whether the page showed that
+ *  the message would be noted for the host's agent, and the host follows it
+ *  over what is chosen by the time the message comes; without it, as from an
+ *  older page, the choice holds. Without a `corrId`, the note's row stands
+ *  for the message in the parent's chat. */
 export interface RouteToChildMessage {
   type: 'route-to-child';
   childName: string;
   content: string;
   corrId?: string;
+  note?: boolean;
+}
+
+/** Choose whether what people write to a fleet child is noted for the host's
+ *  agent. Every page learns it by `fleet-children`; when it couldn't be kept,
+ *  the page that asked gets an `error` and the children as they stand. */
+export interface NoteChildMessagesMessage {
+  type: 'note-child-messages';
+  childName: string;
+  on: boolean;
 }
 
 /** Cancel any in-flight inference (Esc parity in the TUI). */
@@ -1345,6 +1365,7 @@ export type WebUiClientMessage =
   | RequestHistoryMessage
   | CommandMessage
   | RouteToChildMessage
+  | NoteChildMessagesMessage
   | InterruptMessage
   | CancelSubagentMessage
   | FleetStopMessage
@@ -1421,7 +1442,9 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
         && (v.page === undefined || v.page === true);
     case 'route-to-child':
       return isNonEmptyString(v.childName) && typeof v.content === 'string'
-        && isOptionalNonEmptyString(v.corrId);
+        && isOptionalNonEmptyString(v.corrId) && isOptionalBool(v.note);
+    case 'note-child-messages':
+      return isNonEmptyString(v.childName) && typeof v.on === 'boolean';
     case 'cancel-subagent':
       return isNonEmptyString(v.name)
         && (v.childName === undefined

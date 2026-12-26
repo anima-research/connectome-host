@@ -36,6 +36,12 @@ describe('validateRecipe — fleet schema', () => {
     }))).not.toThrow();
   });
 
+  test('noteDirectMessages is true or false', () => {
+    expect(() => validateRecipe(baseRecipe({ modules: { fleet: { children: [{ name: 'a', recipe: 'a.json', noteDirectMessages: true }] } } }))).not.toThrow();
+    expect(() => validateRecipe(baseRecipe({ modules: { fleet: { children: [{ name: 'a', recipe: 'a.json', noteDirectMessages: 'yes' }] } } })))
+      .toThrow(/noteDirectMessages must be true or false/);
+  });
+
   test('rejects mid-string * in allowedRecipes', () => {
     expect(() => validateRecipe(baseRecipe({
       modules: { fleet: { allowedRecipes: ['recipes/*.json'] } },
