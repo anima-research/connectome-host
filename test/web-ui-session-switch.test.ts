@@ -137,6 +137,45 @@ describe("the web UI's own entry during a session switch", () => {
     }
   }, TEST_MS);
 
+  test('a stopping module tells a full page it is detached before a send is refused, also a page whose next welcome is still to come, and the new app welcomes it on the same connection', async () => {
+    webUiModule.setApp(hostApp({}, false) as never);
+    const client = await connect();
+    try {
+      await client.next('the welcome', (r) => r.type === 'welcome');
+      // Welcomes the page again, but the stop comes first.
+      webUiModule.setApp(hostApp({}, false) as never);
+      await webUiModule.stop();
+      client.send({ type: 'user-message', content: 'hello' });
+      const first = await client.next('the detach or the refusal', (r) => r.type === 'host-detached' || r.type === 'error');
+      expect(first).toEqual({ type: 'host-detached' });
+      await client.next('the refusal', (r) => r.type === 'error');
+      webUiModule.setApp(hostApp({}, false, [], { open: 's2' }) as never);
+      expect((await client.next("the new session's welcome", (r) => r.type === 'welcome' && (r.session as { id: string }).id === 's2')).type).toBe('welcome');
+    } finally {
+      client.close();
+    }
+  }, TEST_MS);
+
+  test('once an app is set, a page is welcomed, however the one before it was let go: a switch whose old module never stopped, one that failed after the stop, or a module stopped and started with no switch', async () => {
+    const ways: Array<[string, () => Promise<void>]> = [
+      ['announced only', async () => { webUiModule.announceDetached(); }],
+      ['announced, stopped', async () => { webUiModule.announceDetached(); await webUiModule.stop(); }],
+      ['stopped, started', async () => { await webUiModule.stop(); await webUiModule.start({} as ModuleContext); }],
+    ];
+    for (const [i, [way, letGo]] of ways.entries()) {
+      webUiModule.setApp(hostApp({}, false) as never);
+      await letGo();
+      webUiModule.setApp(hostApp({}, false, [], { open: `after-${i}` }) as never);
+      const client = await connect();
+      try {
+        const welcome = await client.next(`the welcome (${way})`, (r) => r.type === 'welcome');
+        expect((welcome.session as { id: string }).id).toBe(`after-${i}`);
+      } finally {
+        client.close();
+      }
+    }
+  }, TEST_MS);
+
   test('a refused host-quiesce is answered with its error, then the host mode, which releases the toggle', async () => {
     webUiModule.setApp(hostApp({}, true) as never);
     const client = await connect();

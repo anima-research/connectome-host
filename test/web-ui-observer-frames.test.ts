@@ -1105,3 +1105,18 @@ describe('what each client is sent', () => {
     expect(c.framesOf('trace').map((f) => (f.event as { messageId: string }).messageId)).toEqual(['after']);
   });
 });
+
+test('a stopping host tells full clients that it is detached, and no observer', async () => {
+  const host = await startObservedHost({ grants: { all: ['messages', 'thinking', 'tools', 'health', 'ops', 'debug'] } });
+  try {
+    const [operator, observer] = [await host.operator(), await host.observer('all')];
+    await host.module.stop();
+    await operator.until('host-detached');
+    host.rebind();
+    await host.fence([operator, observer]);
+    expect(operator.framesOf('host-detached')).toHaveLength(1);
+    expect(observer.framesOf('host-detached')).toEqual([]);
+  } finally {
+    await host.stop();
+  }
+});

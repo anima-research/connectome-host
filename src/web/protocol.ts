@@ -430,6 +430,17 @@ export interface SessionChangedMessage {
   session: { id: string; name: string };
 }
 
+/** The host has let go of its session, for a switch to another one or because
+ *  it is stopping, and takes no operator frame until this client's next
+ *  `welcome`. Sent to full-authority clients only, as an observer's operator
+ *  frames are refused anyway, and possibly more than once before that
+ *  welcome. Added within v4: a page that doesn't know it ignores it, and a
+ *  host that doesn't send it only leaves the page to learn of the switch from
+ *  the welcome after it. */
+export interface HostDetachedMessage {
+  type: 'host-detached';
+}
+
 /** Live peek stream for one subagent. Multiplexed by `scope`. */
 export interface PeekMessage {
   type: 'peek';
@@ -841,6 +852,7 @@ export type WebUiServerMessage =
   | UndoneMarksMessage
   | BranchesListMessage
   | SessionChangedMessage
+  | HostDetachedMessage
   | PeekMessage
   | InboundTriggerMessage
   | QuitConfirmRequiredMessage
