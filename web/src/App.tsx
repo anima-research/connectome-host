@@ -25,7 +25,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, planHealthAlerts, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated } from './health-alerts';
+import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, applyHealthRead, markAlert, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated, writeAlert } from './health-alerts';
 import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -164,40 +164,22 @@ export function App() {
   const [quitConfirm, setQuitConfirm] = createSignal<string[] | null>(null);
 
   /** agent-framework sends no `hard-down-clear`, so a `hard-down` row leaves
-   *  only by a dismissal. */
+   *  the strip only by a dismissal. A dismissed row stays here, out of the
+   *  strip, until its problem ends or changes (staysDismissed). A reload
+   *  forgets it: the page can't tell whether a problem ended while it was
+   *  away, and one shown again costs less than a new one hidden. */
   const [opsAlerts, setOpsAlerts] = createSignal<Map<string, OpsAlert>>(new Map());
   const alertList = createMemo(() =>
     [...opsAlerts().values()].sort((a, b) => b.at - a.at));
+  const shownAlerts = createMemo(() => alertList().filter((a) => a.dismissed === undefined));
+  const dismissedAlerts = createMemo(() => alertList().filter((a) => a.dismissed !== undefined));
 
-  /** `planned`: a health read wrote the row's words (a provider-wait row
-   *  of its own); any other upsert (agent-framework's alert) marks the row
-   *  as not the planner's, and a read then keeps its words. `more.model`:
-   *  the model agent-framework's provider-wait trace names (a read keeps
-   *  it); `more.keepAt`: only the buttons changed, so the row keeps its
-   *  place in the strip. */
+  /** `bump`: the host raised the alert (writeAlert's `fired`). */
   const upsertOpsAlert = (
-    kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false,
-    more: { model?: string; keepAt?: boolean } = {},
+    kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[],
+    more: { model?: string; since?: number } = {},
   ): void => {
-    const key = `${agent}:${kind}`;
-    setOpsAlerts((prev) => {
-      const next = new Map(prev);
-      const existing = next.get(key);
-      const model = planned ? undefined : more.model ?? (bump ? undefined : existing?.model);
-      next.set(key, {
-        key,
-        kind,
-        agent,
-        message,
-        at: more.keepAt && existing ? existing.at : Date.now(),
-        count: existing ? existing.count + (bump ? 1 : 0) : 1,
-        scope: 'local',
-        ...(actions ? { actions } : existing?.actions ? { actions: existing.actions } : {}),
-        ...(planned ? { planned: true } : {}),
-        ...(model !== undefined ? { model } : {}),
-      });
-      return next;
-    });
+    setOpsAlerts((prev) => writeAlert(prev, { kind, agent, message, actions, ...more }, bump));
   };
   const removeOpsAlert = (key: string): void => {
     setOpsAlerts((prev) => {
@@ -206,6 +188,10 @@ export function App() {
       next.delete(key);
       return next;
     });
+  };
+
+  const markOpsAlert = (key: string, dismiss: boolean): void => {
+    setOpsAlerts((prev) => markAlert(prev, key, dismiss));
   };
 
   const applyOpsAlertTrace = (e: { [k: string]: unknown }): void => {
@@ -220,10 +206,13 @@ export function App() {
     // Release buttons may not name: they go until the next health read.
     // Its model is kept: a read offers that model's waits, and those that
     // alert on their own, on this row.
-    const data = e.data as { actions?: unknown; model?: unknown } | undefined;
+    const data = e.data as { actions?: unknown; model?: unknown; since?: unknown } | undefined;
     const actions = readActions(data?.actions);
-    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined), false,
-      kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {});
+    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined),
+      {
+        ...(kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {}),
+        ...(typeof data?.since === 'number' ? { since: data.since } : {}),
+      });
   };
 
   const readActions = (raw: unknown): CredentialAction[] | undefined => {
@@ -256,8 +245,9 @@ export function App() {
     for (const k of CREDENTIAL_ALERT_KINDS) {
       const key = `${agent}:${k}`;
       if (k === kind) {
-        if (opsAlerts().get(key)?.message !== c.message) {
-          upsertOpsAlert(kind, agent, c.message ?? kind, false, c.actions);
+        const row = opsAlerts().get(key);
+        if (row?.message !== c.message || (c.since !== undefined && row?.since !== c.since)) {
+          upsertOpsAlert(kind, agent, c.message ?? kind, false, c.actions, { since: c.since });
         }
       } else {
         removeOpsAlert(key);
@@ -332,11 +322,14 @@ export function App() {
   /** Another session is shown: the provider-wait rows and Release answers
    *  were the last session's (their Release buttons name it, and an agent
    *  this session lacks would keep its row), so they go, and no earlier
-   *  click's answer writes a row; the next health read plans this one's. */
-  const dropProviderWaitRows = (): void => {
+   *  click's answer writes a row; the next health read plans this one's. A
+   *  dismissal was of the last session's problem too, but for the
+   *  credential's, which is the host's. */
+  const dropSessionRows = (): void => {
     latestReleases.forget();
     setOpsAlerts((prev) => {
-      const next = new Map([...prev].filter(([, a]) => a.kind !== PROVIDER_WAIT && a.kind !== PROVIDER_WAIT_RELEASED));
+      const next = new Map([...prev].filter(([, a]) => a.kind !== PROVIDER_WAIT && a.kind !== PROVIDER_WAIT_RELEASED &&
+        (a.dismissed === undefined || (CREDENTIAL_ALERT_KINDS as readonly string[]).includes(a.kind))));
       return next.size === prev.size ? prev : next;
     });
   };
@@ -352,13 +345,10 @@ export function App() {
 
   const reconcileHealthAlerts = (h: HealthSnapshot, welcomesWhenAsked: number): void => {
     applyCredentialState(h.credential, 'local');
-    const plan = planHealthAlerts(h, opsAlerts(), {
+    const opts = {
       canRelease: wire.fullAuthority(), shownSession: shownSession(), welcomedSinceAsked: welcomes !== welcomesWhenAsked,
-    });
-    for (const key of plan.remove) removeOpsAlert(key);
-    for (const u of plan.upsert) {
-      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions, u.planned === true, { keepAt: u.keepAt });
-    }
+    };
+    setOpsAlerts((prev) => applyHealthRead(prev, h, opts));
   };
 
   const loadHealth = async (force = false): Promise<void> => {
@@ -909,7 +899,7 @@ export function App() {
       clearMcpl();
       if (sidebarTab() === 'mcp') refreshMcpl();
       closePanel();
-      dropProviderWaitRows();
+      dropSessionRows();
     }
     if (msg.session.id !== shownSession()) dropWhatWasPrepared();
     setShownSession(msg.session.id);
@@ -1443,8 +1433,8 @@ export function App() {
       </Show>
       <ReconnectBanner status={wire.status()} />
       <OpsAlertStrip
-        alerts={withReleaseGated(alertList(), wire.fullAuthority())}
-        onDismiss={removeOpsAlert}
+        alerts={withReleaseGated(shownAlerts(), wire.fullAuthority())}
+        onDismiss={(key) => markOpsAlert(key, true)}
         onAction={(alert, id) => {
           const release = providerWaitRelease(alert, id);
           if (release) releaseProviderWait(release, releasesUnreadableRecordsHold(id));
@@ -1791,6 +1781,8 @@ export function App() {
               <HealthPanel
                 health={health()}
                 error={healthErr()}
+                dismissedAlerts={panelScope() === 'local' ? dismissedAlerts() : []}
+                onShowAlert={(key) => markOpsAlert(key, false)}
                 ledger={callLedger()?.rows}
                 onRefresh={() => void loadHealth(true)}
                 credential={credentialForScope()}

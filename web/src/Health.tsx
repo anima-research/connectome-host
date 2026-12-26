@@ -25,6 +25,10 @@ export interface OpsAlert {
   planned?: boolean;
   /** agent-framework's provider-wait row: the model its trace named. */
   model?: string;
+  /** When the host entered the state, where the alert says. */
+  since?: number;
+  /** Dismissed: the problem it was dismissed for (alertProblem). */
+  dismissed?: string;
 }
 
 export interface CredentialAction {
@@ -210,7 +214,7 @@ export function OpsAlertStrip(props: {
           <button
             type="button"
             class={`shrink-0 opacity-60 hover:opacity-100 ${where}`}
-            title="Dismiss (reappears if the alert re-fires)"
+            title="Dismiss (stays in the Health panel; back here if the problem changes, or ends and comes back)"
             onClick={() => props.onDismiss(key)}
           >
             ✕
@@ -458,6 +462,8 @@ export function HealthPanel(props: {
   onCredentialAction?(actionId: string): void;
   update?: UpdateStatus | null;
   onUpdateWay?(way: UpdateWay): void;
+  dismissedAlerts: OpsAlert[];
+  onShowAlert(key: string): void;
 }) {
   const agents = () => props.health?.agents ?? [];
   const quarantine = (name: string) => healthEntry(props.health?.compressionQuarantine, name);
@@ -509,6 +515,27 @@ export function HealthPanel(props: {
             ? "healthz denied — your observer grant lacks the 'health' scope."
             : `healthz: ${props.error}`}
         </div>
+      </Show>
+
+      <Show when={props.dismissedAlerts.length > 0}>
+        <section class="border border-neutral-800 rounded px-2.5 py-2 space-y-1.5">
+          <div class="text-neutral-500">dismissed alerts</div>
+          <For each={props.dismissedAlerts}>{(a) => (
+            <div class="flex items-start gap-2">
+              <span class="min-w-0 flex-1 break-words">
+                {a.agent} <span class="text-amber-300">{a.kind}</span> <span class="text-neutral-400">{a.message}</span>
+              </span>
+              <button
+                type="button"
+                class="shrink-0 px-1.5 py-0.5 text-neutral-400 hover:text-neutral-100 border border-neutral-700 rounded"
+                title="Show this alert above the chat again"
+                onClick={() => props.onShowAlert(a.key)}
+              >
+                show
+              </button>
+            </div>
+          )}</For>
+        </section>
       </Show>
 
       <Show when={props.health}>
