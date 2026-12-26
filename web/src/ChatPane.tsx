@@ -1,13 +1,132 @@
-import { createMemo, createSignal, For, onMount, Show, type JSX } from 'solid-js';
+import { createMemo, createSignal, For, Show, type JSX } from 'solid-js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { HISTORY_PAGE_MAX } from '@conhost/web/protocol';
 import { toolCallState } from '@conhost/web/agent-streams';
+import type { Chat } from './chat';
 import type { Message, UiBlock } from './transcript';
 import { MediaView } from './Surgery';
 
 type ToolResultInfo = { text: string; isError?: boolean; truncated?: boolean };
 
-export function MessageRow(props: {
+export interface RowActions {
+  canRollback: boolean;
+  canSuppress: boolean;
+  selecting: boolean;
+  selected: Set<string>;
+  onRollback(storeId: string): void;
+  onSelect(storeId: string): void;
+}
+
+/** One agent's conversation. The pane stays mounted while another view is
+ *  shown, so the browser keeps where it is scrolled to. */
+export function ChatPane(props: {
+  chat: Chat;
+  scope?: string;
+  actions?: RowActions;
+  /** What stands in place of the rows while there are none. */
+  empty: JSX.Element;
+  children?: JSX.Element;
+}) {
+  const toolResults = createMemo(() => {
+    const map = new Map<string, ToolResultInfo>();
+    for (const m of props.chat.rows) {
+      for (const b of m.blocks ?? []) {
+        if (b.kind === 'tool_result') map.set(b.toolUseId, b);
+      }
+    }
+    return map;
+  });
+
+  const toolUseIds = createMemo(() => {
+    const set = new Set<string>();
+    for (const m of props.chat.rows) {
+      for (const b of m.blocks ?? []) {
+        if (b.kind === 'tool_use') set.add(b.id);
+      }
+    }
+    return set;
+  });
+
+  return (
+    <div
+      ref={(el) => props.chat.attachPane(el)}
+      class={`absolute inset-0 overflow-y-auto px-4 py-3 space-y-3 ${props.chat.active() ? '' : 'invisible'}`}
+      onScroll={() => props.chat.onScroll()}
+    >
+      <OlderBar chat={props.chat} />
+      <Show when={props.chat.rows.length === 0}>{props.empty}</Show>
+      <For each={props.chat.rows}>{(m) => (
+        <MessageRow
+          storeId={m.storeId}
+          undone={!!m.undone}
+          canRollback={!!props.actions?.canRollback && !!m.storeId}
+          canSuppress={!!props.actions?.canSuppress && !!m.storeId}
+          selecting={!!props.actions?.selecting}
+          selected={!!m.storeId && !!props.actions?.selected.has(m.storeId)}
+          onRollback={() => m.storeId && props.actions?.onRollback(m.storeId)}
+          onSelect={() => m.storeId && props.actions?.onSelect(m.storeId)}
+        >
+          <MessageView msg={m} results={toolResults()} toolUseIds={toolUseIds()} scope={props.scope} />
+        </MessageRow>
+      )}</For>
+      {props.children}
+    </div>
+  );
+}
+
+function OlderBar(props: { chat: Chat }) {
+  const older = (): number => props.chat.history()?.startIndex ?? 0;
+  return (
+    <Show when={older() > 0}>
+      <div class="flex items-center gap-1 text-xs font-mono text-neutral-500 py-1 px-2 border border-dashed border-neutral-800 rounded">
+        <button
+          type="button"
+          class="flex-1 text-left hover:text-neutral-300 disabled:text-neutral-600"
+          onClick={() => props.chat.requestOlder(200)}
+          disabled={props.chat.loading()}
+          title="scroll to the top or click to load 200 older messages"
+        >
+          {props.chat.bulkRemaining() > 0
+            ? `loading older… ${props.chat.bulkLoaded().toLocaleString()} / ${(props.chat.bulkLoaded() + props.chat.bulkRemaining()).toLocaleString()}`
+            : props.chat.loading()
+              ? 'loading…'
+              : `▲ ${older().toLocaleString()} older message${older() === 1 ? '' : 's'} — scroll or click to load`}
+        </button>
+        <Show when={props.chat.bulkRemaining() > 0} fallback={
+          <>
+            <span class="text-neutral-700">load</span>
+            <For each={[200, 1000, 5000].filter((n) => n <= older() || n === 200)}>{(n) => (
+              <button
+                type="button"
+                class="px-1.5 py-0.5 rounded border border-neutral-800 hover:border-neutral-600 hover:text-neutral-200 disabled:text-neutral-700"
+                disabled={props.chat.loading()}
+                title={`load the ${Math.min(n, older()).toLocaleString()} older messages just above (${HISTORY_PAGE_MAX} per request)`}
+                onClick={() => props.chat.loadOlder(n)}
+              >{n >= 1000 ? `${n / 1000}k` : n}</button>
+            )}</For>
+            <button
+              type="button"
+              class="px-1.5 py-0.5 rounded border border-neutral-800 hover:border-amber-800 hover:text-amber-200 disabled:text-neutral-700"
+              disabled={props.chat.loading()}
+              title={`load ALL ${older().toLocaleString()} older messages — heavy for large stores`}
+              onClick={() => props.chat.loadOlder(older())}
+            >all</button>
+          </>
+        }>
+          <button
+            type="button"
+            class="px-1.5 py-0.5 rounded border border-rose-900/60 text-rose-300 hover:bg-rose-950/40"
+            onClick={() => props.chat.stopLoadOlder()}
+            title="stop after the current page"
+          >stop</button>
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+function MessageRow(props: {
   storeId?: string;
   /** The row is out of the conversation agent's window as an undone turn's: dimmed and labelled. */
   undone?: boolean;
@@ -53,10 +172,12 @@ export function MessageRow(props: {
   );
 }
 
-export function MessageView(props: {
+function MessageView(props: {
   msg: Message;
   results: Map<string, ToolResultInfo>;
   toolUseIds: Set<string>;
+  /** The fleet child whose rows these are; none for this process's own. */
+  scope?: string;
 }) {
   // Access fields via props.msg.X directly (not a destructured local) so Solid
   // tracks reactive reads against the store. Otherwise the message would
@@ -67,7 +188,8 @@ export function MessageView(props: {
       <div class="msg-enter">
         <div class="text-xs text-neutral-500 mb-1">{props.msg.speaker ?? 'you'}<TimeChip ts={props.msg.timestamp} /></div>
         <div class="font-mono text-sm whitespace-pre-wrap text-neutral-200">{props.msg.text}</div>
-        <MediaChips blocks={props.msg.blocks} />
+        <MediaChips blocks={props.msg.blocks} scope={props.scope} />
+        <RowNote note={props.msg.note} />
       </div>
     );
   }
@@ -87,9 +209,10 @@ export function MessageView(props: {
           fallback={<div class="prose-mini text-neutral-100" innerHTML={renderMarkdown(props.msg.text)} />}
         >
           <For each={props.msg.blocks}>{(block, idx) => (
-            <BlockView block={block} msgId={props.msg.id} idx={idx()} results={props.results} />
+            <BlockView block={block} msgId={props.msg.id} idx={idx()} results={props.results} scope={props.scope} />
           )}</For>
         </Show>
+        <RowNote note={props.msg.note} />
       </div>
     );
   }
@@ -107,7 +230,7 @@ export function MessageView(props: {
         <div class="msg-enter">
           <div class="text-xs text-neutral-500 mb-1">tool<TimeChip ts={props.msg.timestamp} /></div>
           <For each={props.msg.blocks ?? []}>{(block, idx) => (
-            <BlockView block={block} msgId={props.msg.id} idx={idx()} results={props.results} />
+            <BlockView block={block} msgId={props.msg.id} idx={idx()} results={props.results} scope={props.scope} />
           )}</For>
         </div>
       </Show>
@@ -153,6 +276,16 @@ export function MessageView(props: {
     </div>
   );
 }
+
+function RowNote(props: { note?: string }) {
+  return (
+    <Show when={props.note}>
+      <div class="text-[11px] font-mono text-amber-300/80 mt-0.5">{props.note}</div>
+    </Show>
+  );
+}
+
+const mediaScope = (scope?: string): string | undefined => scope === undefined ? undefined : `?scope=${encodeURIComponent(scope)}`;
 
 function TimeChip(props: { ts?: number }) {
   const label = (): string => {
@@ -267,8 +400,9 @@ function BlockView(props: {
   msgId: string;
   idx: number;
   results: Map<string, ToolResultInfo>;
+  scope?: string;
 }) {
-  const key = (): string => `${props.msgId}:${props.idx}`;
+  const key = (): string => `${props.scope === undefined ? '' : `${props.scope}/`}${props.msgId}:${props.idx}`;
   const b = props.block;
 
   if (b.kind === 'text') {
@@ -308,7 +442,7 @@ function BlockView(props: {
       </div>
     );
   }
-  return <MediaView mediaType={b.mediaType} mediaRef={b.ref} />;
+  return <MediaView mediaType={b.mediaType} mediaRef={b.ref} scopeQuery={mediaScope(props.scope)} />;
 }
 
 function TextBlockView(props: { block: Extract<UiBlock, { kind: 'text' }> }) {
@@ -430,10 +564,10 @@ function ToolBlockView(props: {
   );
 }
 
-function MediaChips(props: { blocks?: UiBlock[] }) {
+function MediaChips(props: { blocks?: UiBlock[]; scope?: string }) {
   return (
     <For each={(props.blocks ?? []).filter((b): b is Extract<UiBlock, { kind: 'media' }> => b.kind === 'media')}>{(b) => (
-      <MediaView mediaType={b.mediaType} mediaRef={b.ref} />
+      <MediaView mediaType={b.mediaType} mediaRef={b.ref} scopeQuery={mediaScope(props.scope)} />
     )}</For>
   );
 }

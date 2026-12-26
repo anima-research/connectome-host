@@ -314,7 +314,8 @@ without the traces it comes from.
   quota, and the worst active ops alert.
 - **WebUI** — a Solid SPA (`web/`, built to `dist/web`) served by the host on
   port 7340, over one WebSocket (`/ws`) plus HTTP endpoints. Panels: chat
-  with full interiority, agent/fleet tree, lessons, MCPL, workspace files,
+  with full interiority and a tab for each fleet child, agent/fleet tree,
+  lessons, MCPL, workspace files,
   context makeup and document view, Settings with dry runs, Pins, Health
   (alerts, call ledger, compression debt), usage/quota, branch lineage, and
   live surgery (roll back to a message, suppress messages, quiesce) with an

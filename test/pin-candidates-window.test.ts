@@ -192,7 +192,7 @@ describe("a pins snapshot's candidates", () => {
     expect(offered.filter((c) => c.text.toLowerCase().includes('buses replace')).map((c) => c.id)).toEqual(['m1']);
     expect(offered[1]).toBe(listed[1]);
     const page = readFileSync(new URL('../web/src/App.tsx', import.meta.url), 'utf8');
-    expect(page).toMatch(/panelScope\(\) === 'local' \? withLoadedText\(listed, messages\) : listed/);
+    expect(page).toMatch(/panelScope\(\) === 'local' \? withLoadedText\(listed, parent\.rows\) : listed/);
   });
 
   test("the picker says the record's rows couldn't be read, and why, rather than that none is pinnable", () => {

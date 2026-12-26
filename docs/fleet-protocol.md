@@ -661,6 +661,14 @@ by a reducer.
   a child it can't reach or whose connection closed before it answered, 504
   after the 30 s default timeout; otherwise the child's own status). WebSocket panel messages carry `scope` the same way, and the
   sidebar's "inspecting:" selector drives it.
+- **WebUI chat tabs** — each child has a tab beside the parent's chat. It reads
+  the child's record with the `history` op (`request-history` with `scope`),
+  follows it by the child's events, and reads the newest rows again, as many as
+  it shows (up to 500), in their place, when the child connects again, says
+  `record:changed`, or ends a reply that it didn't store. A child whose host is older than the op shows what happens from then
+  on, and says why it shows nothing earlier. What a person writes there, or as
+  `@child message` in the parent's chat, reaches the child as `text` with
+  `from: "console"`, so its prose is the answer.
 
 ---
 
