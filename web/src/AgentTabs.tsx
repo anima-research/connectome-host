@@ -4,7 +4,7 @@ import { CUT, type Chat, type ChildChat } from './chat';
 
 export type View = 'chat' | 'context' | 'dry';
 
-const TAB = 'px-3 py-1.5 whitespace-nowrap flex items-center gap-1.5';
+const TAB = 'px-3 py-1.5 max-md:py-2.5 whitespace-nowrap flex items-center gap-1.5';
 const tabClass = (selected: boolean): string =>
   `${TAB} ${selected ? 'text-neutral-100 bg-neutral-900 border-b border-cyan-700' : 'text-neutral-500 hover:text-neutral-300'}`;
 
@@ -54,13 +54,13 @@ export function ViewTabs(props: {
             onClick={() => props.onChat(child.name)}
           >
             <span class={`w-1.5 h-1.5 rounded-full ${stateDot(child.state())}`} />
-            <span class={child.state() ? '' : 'line-through'}>{child.name}</span>
+            <span class={`max-md:max-w-36 max-md:truncate ${child.state() ? '' : 'line-through'}`}>{child.name}</span>
             <News chat={child} />
           </button>
           <Show when={child.state() === null}>
             <button
               type="button"
-              class="pr-2 text-neutral-600 hover:text-neutral-200"
+              class="pr-2 max-md:px-3 text-neutral-600 hover:text-neutral-200"
               title={`close ${child.name}'s tab`}
               onClick={() => props.onClose(child.name)}
             >×</button>
@@ -74,7 +74,7 @@ export function ViewTabs(props: {
         onClick={() => props.onView('context')}
       >Context</button>
       <Show when={props.dry}>
-        <button type="button" class={`px-3 py-1.5 ${props.view === 'dry' ? 'text-amber-200 bg-neutral-900 border-b border-amber-600' : 'text-amber-500/70 hover:text-amber-300'}`} aria-current={props.view === 'dry'} onClick={() => props.onView('dry')}>Dry run</button>
+        <button type="button" class={`px-3 py-1.5 max-md:py-2.5 whitespace-nowrap ${props.view === 'dry' ? 'text-amber-200 bg-neutral-900 border-b border-amber-600' : 'text-amber-500/70 hover:text-amber-300'}`} aria-current={props.view === 'dry'} onClick={() => props.onView('dry')}>Dry run</button>
       </Show>
     </div>
   );
@@ -154,7 +154,7 @@ function BarButton(props: { onClick(): void; title: string; children: JSX.Elemen
   return (
     <button
       type="button"
-      class="px-1.5 py-0.5 rounded border border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-100"
+      class="px-1.5 py-0.5 max-md:px-3 max-md:py-1.5 rounded border border-neutral-700 text-neutral-400 hover:border-neutral-500 hover:text-neutral-100"
       title={props.title}
       onClick={() => props.onClick()}
     >{props.children}</button>
