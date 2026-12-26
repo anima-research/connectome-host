@@ -534,6 +534,58 @@ describe("a fleet child's chat on the page", () => {
     expect([chat.rows.length, sent.length - before]).toEqual([0, 0]);
   });
 
+  describe('a slash command', () => {
+    const run = (text: string): string => {
+      chat.say(text);
+      return sent.at(-1)!.corrId;
+    };
+    const line = (corrId: string, text: string): void => chat.takeEvent({ type: 'command-output', corrId, text, style: null });
+    const done = (corrId: string, more: object = {}): void => chat.takeEvent({ type: 'command-done', corrId, ...more });
+
+    test("runs in the child, and its lines come under it, not another page's nor the agent's own", () => {
+      openWith(row(0, 'user', 'q'));
+      const id = run('/status');
+      expect(sent.at(-1)).toEqual({ type: 'command', scope: 'kid', command: '/status', corrId: id });
+      const second = run('/help');
+      line('kid/of-another-page', 'theirs');
+      chat.takeEvent({ type: 'command-output', text: "the agent's", style: null });
+      line(id, 'idle');
+      line(second, 'commands');
+      line(id, 'branch main');
+      done(second, { error: 'it broke' });
+      expect(chat.rows.slice(1).map((m) => m.lines!.map((l) => l.text))).toEqual([
+        ['/status', 'idle', 'branch main'], ['/help', 'commands', 'Error: it broke'],
+      ]);
+    });
+
+    test('that moved the record stays under the rows of the new place, with the rest of its answer', () => {
+      openWith(row(0, 'user', 'q'), row(1, 'assistant', 'a'));
+      const id = run('/session new');
+      line(id, 'Session switched.');
+      change({ sessionId: 's2', branchId: '1' });
+      done(id);
+      answer([row(0, 'user', 'new')], { sessionId: 's2' });
+      expect(said()).toEqual(['user: new', 'command: /session new']);
+      expect(chat.rows[1]!.lines).toHaveLength(2);
+      store(row(1, 'assistant', 'hello'), { sessionId: 's2', branchId: '1' });
+      expect(said().at(-1)).toBe('assistant: hello');
+    });
+
+    test("whose sending failed, or whose answer a lost connection may have taken, says so until one comes", () => {
+      openWith();
+      const [failed, answered, lost] = [run('/a'), run('/b'), run('/c')];
+      chat.takeError({ type: 'error', corrId: failed, message: 'it has exited' });
+      done(answered);
+      chat.setState(running(2));
+      answer([]);
+      expect(lost).toBeDefined();
+      expect(chat.rows.map((m) => m.note)).toEqual(['not sent: it has exited', undefined, 'may not have arrived']);
+      line(lost!, 'here after all');
+      const row = chat.rows.at(-1)!;
+      expect([row.note, row.lines!.map((l) => l.text)]).toEqual([undefined, ['/c', 'here after all']]);
+    });
+  });
+
   test("an observer's page ends a stream it isn't told the end of", () => {
     openWith();
     token('so far');

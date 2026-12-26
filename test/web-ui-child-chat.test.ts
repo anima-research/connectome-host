@@ -38,6 +38,7 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       return panel(child, params);
     },
     textChild: (...text: unknown[]) => { calls.push(['textChild', ...text]); return sent(); },
+    commandChild: (...command: unknown[]) => { calls.push(['commandChild', ...command]); return sent(); },
     handleToolCall: async (call: { name: string; input: unknown }) => { calls.push([call.name, call.input]); return sent(); },
   };
 
@@ -79,6 +80,7 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       { type: 'route-to-child', childName: 'kid', content: 'x' },
       { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 'a' },
       { type: 'fleet-restart', name: 'kid', corrId: 'a' },
+      { type: 'command', scope: 'kid', command: '/status', corrId: 'a' },
     ]) expect(isClientMessage(ok), JSON.stringify(ok)).toBe(true);
     for (const bad of [
       { type: 'request-history', corrId: 'a' },
@@ -86,6 +88,9 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       { type: 'request-history', corrId: 'a', scope: 7, beforeIndex: 4 },
       { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 7 },
       { type: 'fleet-restart', name: 'kid', corrId: '' },
+      { type: 'command', scope: 'kid', command: '/status' },
+      { type: 'command', scope: 'local', command: '/status', corrId: 'a' },
+      { type: 'command', scope: 7, command: '/status', corrId: 'a' },
     ]) expect(isClientMessage(bad), JSON.stringify(bad)).toBe(false);
   });
 
@@ -121,6 +126,7 @@ describe("a fleet child's chat over the Web UI's socket", () => {
     for (const message of [
       { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 'a' },
       { type: 'fleet-stop', name: 'kid' },
+      { type: 'command', scope: 'kid', command: '/status', corrId: 'a' },
     ]) {
       reader.ws.send(JSON.stringify(message));
       await reader.until('error', (f) => String(f.message).includes(message.type));
@@ -204,6 +210,16 @@ describe("a fleet child's chat over the Web UI's socket", () => {
     expect(await c.until('command-result', (f) => f.lines[0].style === 'tool'))
       .toMatchObject({ lines: [{ text: "route failed: child 'kid' has exited" }] });
     expect(c.framesOf('command-result')).toHaveLength(2);
+  });
+
+  test("a command for a child runs there, not here, and only one that wasn't sent is answered", async () => {
+    const c = await operator();
+    c.ws.send(JSON.stringify({ type: 'command', scope: 'kid', command: '/help', corrId: 'c1' }));
+    sent = async () => ({ success: false, error: "child 'kid' has exited" });
+    expect(await ask(c, { type: 'command', scope: 'kid', command: '/help', corrId: 'c2' }, 'error'))
+      .toEqual({ type: 'error', corrId: 'c2', message: "child 'kid' has exited" });
+    expect(calls).toEqual([['commandChild', 'kid', '/help', 'c1'], ['commandChild', 'kid', '/help', 'c2']]);
+    expect(c.framesOf('command-result')).toEqual([]);
   });
 
   test("a restart asked from a child's tab is answered there", async () => {

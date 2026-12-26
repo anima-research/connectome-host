@@ -243,6 +243,7 @@ function MessageView(props: {
         <For each={props.msg.lines ?? [{ text: props.msg.text }]}>{(line) => (
           <div class={lineStyleClass(line.style)}>{line.text || ' '}</div>
         )}</For>
+        <RowNote note={props.msg.note} />
       </div>
     );
   }

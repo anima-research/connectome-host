@@ -668,7 +668,10 @@ by a reducer.
   `record:changed`, or ends a reply that it didn't store. A child whose host is older than the op shows what happens from then
   on, and says why it shows nothing earlier. What a person writes there, or as
   `@child message` in the parent's chat, reaches the child as `text` with
-  `from: "console"`, so its prose is the answer.
+  `from: "console"`, so its prose is the answer. A slash command there is a
+  `command` with `scope` and a `corrId`; it goes with `from: "fleet"`, as
+  `fleet--command`'s do, since `fleet--peek` shows its answer to the parent's
+  agent. The page asks before it sends `/quit`, which ends the child.
 
 ---
 

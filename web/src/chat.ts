@@ -225,6 +225,7 @@ export function createChat(
 
 export type Chat = ReturnType<typeof createChat>;
 
+type LineStyle = NonNullable<Message['lines']>[number]['style'];
 type RecordRow = { sessionId: string; branchId: string; entry: WelcomeMessageEntry };
 
 const placeOf = ({ sessionId, branchId }: { sessionId?: string; branchId?: string }): string => JSON.stringify([sessionId, branchId]);
@@ -313,6 +314,20 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
     chat.store(row.entry);
   };
 
+  /** A line of a command's answer or its end, for the row that asked, if it
+   *  was asked here. */
+  const takeAnswer = ({ corrId, type, text, style, error }: { [k: string]: unknown }): void => chat.change((list) => {
+    const row = list.find((m) => m.participant === 'command' && m.sentAs === corrId);
+    if (!row) return;
+    delete row.note;
+    if (type === 'command-output') row.lines!.push({ text: String(text), style: (style ?? undefined) as LineStyle });
+    else {
+      if (error !== undefined) row.lines!.push({ text: `Error: ${String(error)}`, style: 'tool' });
+      delete row.sentAs;
+    }
+    chat.scroll();
+  });
+
   const talksAs = (): string | undefined => agent ?? state()?.agent;
   const nothing = (): void => {};
   const hooks: TraceViewHooks = {
@@ -323,6 +338,7 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
     if (event.replay === true) return;
     if (event.type === 'record:appended') return takeRow(event as unknown as RecordRow);
     if (event.type === 'record:changed') return readAgain();
+    if (event.type === 'command-output' || event.type === 'command-done') return takeAnswer(event);
     if (event.type === 'stream-ended') applyStreamEnded(event.agentName, hooks, talksAs());
     else applyTrace(event, hooks, talksAs());
     const own = talksAs() === undefined || event.agentName === talksAs();
@@ -378,8 +394,9 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
         const had = shown.get(row.storeId ?? '');
         return had && sameContent(had, row) ? had : row;
       });
-      const kept = chat.rows.filter((m) => !(untold && earlier.has(m.id))
-        && (sameRecord || isPending(m)));
+      const kept = chat.rows.filter((m, i) => !(untold && earlier.has(m.id))
+        // Of another record, what was sent, and a command that moved here, to tell what it did.
+        && (sameRecord || isPending(m) || (m.participant === 'command' && i === chat.rows.length - 1)));
       untold = false;
       batch(() => {
         // Older rows asked for above the ones shown until now needn't reach the ones shown next.
@@ -421,11 +438,12 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
 
     say: (text: string) => {
       if (/^\/clear(\s|$)/.test(text)) return chat.clear();
+      const corrId = newId(name);
       if (text.startsWith('/')) {
-        chat.append({ participant: 'system', text: `Commands run in the parent's chat alone, so this wasn't sent: ${text}` });
+        send({ type: 'command', scope: name, command: text, corrId });
+        chat.append({ ...commandRow([{ text, style: 'user' }]), sentAs: corrId });
         return;
       }
-      const corrId = newId(name);
       send({ type: 'route-to-child', childName: name, content: text, corrId });
       chat.append({ participant: 'user', text, timestamp: Date.now(), sentAs: corrId });
     },

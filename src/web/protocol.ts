@@ -921,10 +921,13 @@ export interface UserMessageMessage {
 }
 
 /** Slash command. The server replies with a `command-result`
- *  carrying the same `corrId`. */
+ *  carrying the same `corrId`. With a fleet child's name as `scope` it runs
+ *  in that child, whose `child-event`s `command-output` and `command-done`
+ *  answer it with the `corrId`, or an `error` when it wasn't sent. */
 export interface CommandMessage {
   type: 'command';
   command: string;
+  scope?: string;
   corrId?: string;
   /** Sent by the page's own Update controls, so /update answers in the page's words. */
   page?: true;
@@ -1413,6 +1416,7 @@ export function isClientMessage(value: unknown): value is WebUiClientMessage {
     }
     case 'command':
       return typeof v.command === 'string'
+        && (v.scope === undefined || (isNonEmptyString(v.scope) && isChildScope(v.scope) && isNonEmptyString(v.corrId)))
         && (v.corrId === undefined || typeof v.corrId === 'string')
         && (v.page === undefined || v.page === true);
     case 'route-to-child':

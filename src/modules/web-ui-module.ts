@@ -1899,6 +1899,10 @@ export class WebUiModule implements Module {
         return;
 
       case 'command': {
+        if (parsed.scope !== undefined) {
+          void this.handleChildCommand(client, parsed.scope, parsed.command, parsed.corrId);
+          return;
+        }
         void this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true);
         return;
       }
@@ -2736,6 +2740,11 @@ export class WebUiModule implements Module {
         ? { text: `→ @${childName}: ${content}`, style: 'system' }
         : { text: `route failed: ${failed}`, style: 'tool' }],
     });
+  }
+
+  private async handleChildCommand(client: ClientState, child: string, command: string, corrId?: string): Promise<void> {
+    const failed = await this.failureOf((fleet) => fleet.commandChild(child, command, corrId));
+    if (failed !== null) this.send(client, { type: 'error', corrId, message: failed });
   }
 
   private async failureOf(run: (fleet: FleetModule) => Promise<ToolResult>): Promise<string | null> {

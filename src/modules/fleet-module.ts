@@ -1647,17 +1647,25 @@ export class FleetModule implements Module {
           'words, never a session\'s, so calling it again won\'t change that. Ask the user to run /bug themselves.',
       };
     }
-    const ok = await this.requireReachable(input.name, 'nothing was sent');
+    return this.commandChild(input.name, input.command);
+  }
+
+  /** Run a slash command in a child. With a `corrId`, as a person's has it, the
+   *  child's answer carries it. It goes as the fleet's either way, since this
+   *  host's agent can read the answer (`fleet--peek`), and so `/auth` leaves
+   *  the provider's words out of it. */
+  async commandChild(name: string, command: string, corrId?: string): Promise<ToolResult> {
+    const ok = await this.requireReachable(name, 'nothing was sent');
     if (!('child' in ok)) return ok;
-    if (typeof input.command !== 'string') {
+    if (typeof command !== 'string') {
       return {
         success: false, isError: true,
         error: `Nothing was sent: fleet--command needs "command", a slash command such as "/status", as a ` +
-          `string; ${got(input.command)}.`,
+          `string; ${got(command)}.`,
       };
     }
-    this.sendToChild(ok.child, { type: 'command', command: input.command, from: 'fleet' });
-    return { success: true, data: { name: input.name, sent: 'command', command: input.command } };
+    this.sendToChild(ok.child, { type: 'command', command, from: 'fleet', ...(corrId === undefined ? {} : { corrId }) });
+    return { success: true, data: { name, sent: 'command', command } };
   }
 
   private handlePeek(input: { name: string; lines?: number }): ToolResult {

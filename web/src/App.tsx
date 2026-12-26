@@ -1138,6 +1138,8 @@ export function App() {
   const submitToChild = (child: ChildChat): void => {
     const text = child.draft().trim();
     if (!text || blocked() !== undefined) return;
+    if (/^\/\s*(q|quit)(\s|$)/.test(text)
+      && !window.confirm(`/quit ends ${child.name}: a reply under way is cut. Its chat is kept, and its tab can start it again. End it?`)) return;
     child.setDraft('');
     child.say(text);
   };
@@ -1339,14 +1341,14 @@ export function App() {
 
           <div class="border-t border-neutral-800 px-4 py-3 bg-neutral-950 relative">
             <CommandSuggestions
-              draft={shownChild() ? '' : draft()}
-              onPick={(cmd) => setDraft(cmd + ' ')}
+              draft={shownBox().draft()}
+              onPick={(cmd) => shownBox().setDraft(cmd + ' ')}
             />
             <div class="flex gap-2">
               <textarea
                 class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-sm"
                 rows="2"
-                placeholder={blocked() ?? (shownChild() ? `Message ${shownChildName()}` : 'Type a message, /help, or @childname')}
+                placeholder={blocked() ?? (shownChild() ? `Message ${shownChildName()}, or /help` : 'Type a message, /help, or @childname')}
                 value={shownBox().draft()}
                 onInput={(e) => shownBox().setDraft(e.currentTarget.value)}
                 onKeyDown={onKey}

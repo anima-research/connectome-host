@@ -87,6 +87,19 @@ describe('what the fleet module gives a chat tab', () => {
     expect(await fleet.textChild('nobody', 'hello')).toMatchObject({ success: false });
   }, 30_000);
 
+  test("a person's command goes with the id its answer will carry, /bug too, which the agent can't send", async () => {
+    await launch();
+    const lines = written();
+    for (const command of ['/status', '/bug it broke']) expect((await fleet.commandChild('kid', command, 'c1')).success).toBe(true);
+    await call('command', { name: 'kid', command: '/status' });
+    expect(call('command', { name: 'kid', command: '/bug it broke' })).rejects.toThrow('/bug is for a person');
+    expect(lines).toEqual([
+      { type: 'command', command: '/status', from: 'fleet', corrId: 'c1' },
+      { type: 'command', command: '/bug it broke', from: 'fleet', corrId: 'c1' },
+      { type: 'command', command: '/status', from: 'fleet' },
+    ]);
+  }, 30_000);
+
   test("the record's events reach the host's readers under any subscription, and stay out of what fleet--peek shows", async () => {
     const forced = ['record:appended', 'record:changed'];
     expect(HOST_FORCED_TELEMETRY_EVENTS).toEqual(expect.arrayContaining(forced));
