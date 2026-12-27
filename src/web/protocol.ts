@@ -1535,3 +1535,55 @@ function isOptionalBool(v: unknown): v is boolean | undefined {
 function isOptionalPositiveInt(v: unknown): v is number | undefined {
   return v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v > 0);
 }
+
+// Extension panels (src/extension-panels.ts): GET /panels and GET /panels/<id>.
+
+/** A cell or a value: drawn as text. */
+export type PanelValue = string | number | boolean | null;
+
+export interface PanelKeyValueSection {
+  kind: 'key-value';
+  title?: string;
+  items: Array<{ key: string; value: PanelValue }>;
+}
+
+export interface PanelTableSection {
+  kind: 'table';
+  title?: string;
+  columns: string[];
+  rows: PanelValue[][];
+}
+
+export interface PanelCardSection {
+  kind: 'card';
+  title: string;
+  subtitle?: string;
+  /** Plain text; newlines are kept, nothing is parsed as markup. */
+  body?: string;
+  fields?: Array<{ key: string; value: PanelValue }>;
+}
+
+export type PanelSection = PanelKeyValueSection | PanelTableSection | PanelCardSection;
+
+export interface PanelData {
+  sections: PanelSection[];
+}
+
+/** The discovery listing's row for one panel. */
+export interface PanelListing {
+  id: string;
+  label: string;
+}
+
+/** `GET /panels/<id>`'s body. Exactly one of `data` and `error` is set. */
+export interface PanelSnapshotResult {
+  id: string;
+  label: string;
+  agentName: string;
+  data?: PanelData;
+  error?: string;
+  /** Set when a cap cut something out of `data`. */
+  truncated?: boolean;
+  /** Set when `error` is the timeout's. */
+  timedOut?: boolean;
+}

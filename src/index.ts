@@ -506,6 +506,9 @@ async function createFramework(
       ...(quotaMeter ? { quotaMeter } : {}),
       ...(credentials ? { credentials } : {}),
       ...(subscriptionUnmetered ? { subscriptionUnmetered } : {}),
+      // Always the registry's own map, empty or not: a panel an extension
+      // registers later (from a module factory, say) is served all the same.
+      extensionPanels: extensionRegistry.panels,
     });
     moduleInstances.push(webUiModule);
     moduleInstances.push(new ObserversModule({ path: observersPath }));
