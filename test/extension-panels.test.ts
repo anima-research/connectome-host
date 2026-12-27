@@ -186,6 +186,14 @@ describe('readPanelSnapshot', () => {
     await new Promise((r) => setTimeout(r, 60));
   });
 
+  test("a thrown value String() can't convert still gives an error result", async () => {
+    const r = await readPanelSnapshot(panel({ snapshot: () => { throw Object.create(null); } }), ctx);
+    expect(r.error).toBe('snapshot failed');
+    const getterThrows = new Error('x');
+    Object.defineProperty(getterThrows, 'message', { get() { throw new Error('no'); } });
+    expect((await readPanelSnapshot(panel({ snapshot: () => { throw getterThrows; } }), ctx)).error).toBe('snapshot failed');
+  });
+
   test('a malformed value gives an error result', async () => {
     const r = await readPanelSnapshot(panel({ snapshot: () => ({ sections: 'x' }) as never }), ctx);
     expect(r.error).toBe('sections must be an array');

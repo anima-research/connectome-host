@@ -94,6 +94,18 @@ export function checkPanelRegistration(
 }
 
 class PanelDataError extends Error {}
+
+/** A thrown value's text, for `error`. Whatever was thrown, this returns a
+ *  string: a value `String` can't convert, such as a null-prototype object,
+ *  or one whose `message` getter throws, gives `snapshot failed`. */
+function errorText(err: unknown): string {
+  try {
+    const text = err instanceof Error ? err.message : String(err);
+    return typeof text === 'string' ? text : 'snapshot failed';
+  } catch {
+    return 'snapshot failed';
+  }
+}
 class PanelTimeoutError extends PanelDataError {}
 
 /**
@@ -203,9 +215,13 @@ export async function readPanelSnapshot(
     return { ...base, data, ...(truncated ? { truncated } : {}) };
   } catch (err) {
     if (!(err instanceof PanelDataError)) {
-      console.error(`[webui] extension panel "${panel.id}" (extension "${panel.extensionName}"): snapshot failed:`, err);
+      try {
+        console.error(`[webui] extension panel "${panel.id}" (extension "${panel.extensionName}"): snapshot failed:`, err);
+      } catch {
+        console.error(`[webui] extension panel "${panel.id}" (extension "${panel.extensionName}"): snapshot failed`);
+      }
     }
-    const message = err instanceof Error ? err.message : String(err);
+    const message = errorText(err);
     return {
       ...base,
       error: message.slice(0, PANEL_LIMITS.textChars) || 'snapshot failed',
