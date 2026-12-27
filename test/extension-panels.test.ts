@@ -446,6 +446,22 @@ describe('the /panels routes', () => {
     expect((await get('/panels/%E0%A4%A', asOperator)).status).toBe(404);
   });
 
+  test('a panel registered after the module was built is served (late registration)', async () => {
+    const late = new Map<string, RegisteredPanel>();
+    const next = new WebUiModule({ extensionPanels: late });
+    await next.start({} as ModuleContext);
+    const app = { framework: { getAllAgents: () => [{ name: 'main', getContextManager: () => undefined }], getAgent: (n: string) => (n === 'main' ? { name: n } : undefined), getAllModules: () => [], onTrace: () => () => {}, pushEvent: () => {} }, frameworkSessionId: 's', sessionManager: { findSession: () => null }, recipe: { name: 'r', agent: {} } };
+    next.setApp(app as never);
+    try {
+      expect(await (await get('/panels', asOperator)).json()).toEqual({ panels: [] });
+      late.set('late', panel({ id: 'late', label: 'Late' }));
+      expect(await (await get('/panels', asOperator)).json()).toEqual({ panels: [{ id: 'late', label: 'Late' }] });
+      expect((await get('/panels/late', asOperator)).status).toBe(200);
+    } finally {
+      host.rebind();
+    }
+  });
+
   test("a rebind takes the new module's panels (a session switch loads the extensions again)", async () => {
     const next = new WebUiModule({ extensionPanels: new Map([['other', panel({ id: 'other', label: 'Other' })]]) });
     await next.start({} as ModuleContext);
