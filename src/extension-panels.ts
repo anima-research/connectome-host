@@ -32,6 +32,10 @@ export interface PanelSnapshotContext {
   /** The agent the panel is read for: the request's `?agent=`, else the
    *  host's primary agent. */
   agentName: string;
+  /** Aborts at the snapshot's timeout, with the timeout's error as its
+   *  reason. Work that can be cancelled (a fetch, a query) should take it:
+   *  the host drops a late result, but doesn't stop the work itself. */
+  signal: AbortSignal;
 }
 
 /** A panel is read by the operator only: basic auth, the full session it
@@ -65,6 +69,10 @@ export const PANEL_LIMITS = {
 } as const;
 
 export const PANEL_SNAPSHOT_TIMEOUT_MS = 5_000;
+
+/** A snapshot call whose synchronous part, up to the promise it returns,
+ *  runs longer than this is logged: the host's event loop was held up. */
+export const PANEL_SYNC_WARN_MS = 100;
 
 /** Throws, naming the extension, on a registration the host can't serve. */
 export function checkPanelRegistration(
@@ -191,43 +199,103 @@ export function normalizePanelData(raw: unknown): { data: PanelData; truncated: 
   return { data, truncated };
 }
 
+/** Each panel's snapshot calls still running, by agent name. A panel is
+ *  keyed by its registration, so a session switch, which loads the
+ *  extensions again, starts afresh. */
+const inFlight = new WeakMap<RegisteredPanel, Map<string, Promise<PanelSnapshotResult>>>();
+
 /**
  * Runs `panel.snapshot` under `timeoutMs` and checks its value. Never throws
  * and never rejects: a throw, a rejection, a timeout or a malformed value
- * comes back as `error`. A snapshot still running at the timeout is left to
- * finish; its result, or its rejection, is dropped.
+ * comes back as `error`.
+ *
+ * One call per panel and agent runs at a time. A read that comes while one
+ * is running shares its result: before the timeout, it waits for the same
+ * call; after it, while the call is still running, it gets the timeout's
+ * result at once. The snapshot's `signal` aborts at the timeout; a call
+ * that goes on regardless is left to finish, and its result, or its
+ * rejection, is dropped.
+ *
+ * The timeout covers awaited work only. The snapshot runs on the host's
+ * event loop, so synchronous work in it holds up the whole host, timer
+ * included; a call whose synchronous part passes PANEL_SYNC_WARN_MS is
+ * logged.
  */
-export async function readPanelSnapshot(
+export function readPanelSnapshot(
   panel: RegisteredPanel,
-  ctx: PanelSnapshotContext,
+  ctx: { agentName: string },
   timeoutMs: number = PANEL_SNAPSHOT_TIMEOUT_MS,
 ): Promise<PanelSnapshotResult> {
-  const base = { id: panel.id, label: panel.label, agentName: ctx.agentName };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const running = Promise.resolve().then(() => panel.snapshot({ agentName: ctx.agentName }));
-    running.catch(() => {});
-    const timedOut = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new PanelTimeoutError(`snapshot timed out after ${timeoutMs} ms`)), timeoutMs);
-    });
-    const raw = await Promise.race([running, timedOut]);
-    const { data, truncated } = normalizePanelData(raw);
-    return { ...base, data, ...(truncated ? { truncated } : {}) };
-  } catch (err) {
-    if (!(err instanceof PanelDataError)) {
-      try {
-        console.error(`[webui] extension panel "${panel.id}" (extension "${panel.extensionName}"): snapshot failed:`, err);
-      } catch {
-        console.error(`[webui] extension panel "${panel.id}" (extension "${panel.extensionName}"): snapshot failed`);
+  const { agentName } = ctx;
+  let byAgent = inFlight.get(panel);
+  const pending = byAgent?.get(agentName);
+  if (pending) return pending;
+  if (!byAgent) {
+    byAgent = new Map();
+    inFlight.set(panel, byAgent);
+  }
+  const calls = byAgent;
+  const { result, settled } = runSnapshot(panel, agentName, timeoutMs);
+  calls.set(agentName, result);
+  void settled.then(() => {
+    if (calls.get(agentName) === result) calls.delete(agentName);
+  });
+  return result;
+}
+
+/** One snapshot call: `result` is what readPanelSnapshot answers, `settled`
+ *  resolves once the call itself has finished, which may be after the
+ *  timeout. */
+function runSnapshot(
+  panel: RegisteredPanel,
+  agentName: string,
+  timeoutMs: number,
+): { result: Promise<PanelSnapshotResult>; settled: Promise<void> } {
+  const base = { id: panel.id, label: panel.label, agentName };
+  const where = `[webui] extension panel "${panel.id}" (extension "${panel.extensionName}")`;
+  const controller = new AbortController();
+  const running = Promise.resolve().then(() => {
+    const started = performance.now();
+    try {
+      return panel.snapshot({ agentName, signal: controller.signal });
+    } finally {
+      const ms = performance.now() - started;
+      if (ms > PANEL_SYNC_WARN_MS) {
+        console.warn(`${where}: snapshot ran ${Math.round(ms)} ms before its first await, holding up the host; the timeout can't stop synchronous work`);
       }
     }
-    const message = errorText(err);
-    return {
-      ...base,
-      error: message.slice(0, PANEL_LIMITS.textChars) || 'snapshot failed',
-      ...(err instanceof PanelTimeoutError ? { timedOut: true } : {}),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  });
+  const settled = running.then(() => {}, () => {});
+  const result = (async (): Promise<PanelSnapshotResult> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timedOut = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new PanelTimeoutError(`snapshot timed out after ${timeoutMs} ms`);
+          controller.abort(err);
+          reject(err);
+        }, timeoutMs);
+      });
+      const raw = await Promise.race([running, timedOut]);
+      const { data, truncated } = normalizePanelData(raw);
+      return { ...base, data, ...(truncated ? { truncated } : {}) };
+    } catch (err) {
+      if (!(err instanceof PanelDataError)) {
+        try {
+          console.error(`${where}: snapshot failed:`, err);
+        } catch {
+          console.error(`${where}: snapshot failed`);
+        }
+      }
+      const message = errorText(err);
+      return {
+        ...base,
+        error: message.slice(0, PANEL_LIMITS.textChars) || 'snapshot failed',
+        ...(err instanceof PanelTimeoutError ? { timedOut: true } : {}),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  return { result, settled };
 }

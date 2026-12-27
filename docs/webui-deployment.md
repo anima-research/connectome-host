@@ -268,7 +268,7 @@ travel over the WebSocket.
 | `/debug/context` and `/debug/context/{makeup,coverage,curve,preview,maintenance}` | context debugging — see [`debug-context-api.md`](./debug-context-api.md) |
 | `/debug/retrieval[/view]` | retrieval traces — see [`retrieval-traces.md`](./retrieval-traces.md) |
 | `/debug/tool-classes[?agent=]` | each tool's effective MCPL class (RFC-008) and its source: `override`, `host`, `server` or `none` (unclassed) |
-| `/panels`, `/panels/<id>[?agent=]` | the extension panels this client may read, and one panel's snapshot (`502` when it fails, `504` past its 5 s timeout). Operator-only: an observer lists none and reads none, whatever its grant — see "Extension panels" in the README |
+| `/panels`, `/panels/<id>[?agent=]` | the extension panels this client may read, and one panel's snapshot (`502` when it fails, `504` past its 5 s timeout, one call at a time per panel and agent). The timeout covers the snapshot's awaited work only: it runs on the host's event loop, and synchronous work in it stalls the whole host. Operator-only: an observer lists none and reads none, whatever its grant — see "Extension panels" in the README |
 
 `/healthz`, `/quota`, `/media/…`, `/debug/tool-classes` and the `/debug/context*` routes accept
 `?scope=<child>` to answer for a fleet child instead (proxied over the fleet

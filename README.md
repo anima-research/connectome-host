@@ -1336,7 +1336,16 @@ Both are operator-only: basic auth, the session it mints, or loopback with no
 basic auth. An observer lists no panel and reads none, whatever its grant, so
 the text of a snapshot's failure never reaches one. A snapshot that
 throws, returns a malformed value, or takes longer than 5 s shows as an error
-in its tab (HTTP 502, or 504 for the timeout); the host keeps running. Lists,
+in its tab (HTTP 502, or 504 for the timeout). One call per panel and agent
+runs at a time: a read that comes while one is running shares its answer.
+`snapshot` gets a `signal` that aborts at the timeout; pass it to work that
+can be cancelled, since the host only drops a late result. The timeout
+covers awaited work only: `snapshot` runs on the host's event loop, so
+synchronous work in it (sorting or serializing a large log, a synchronous
+file read) stalls the whole host, its WebSocket, the agents' streams and
+every other route, for as long as it runs, and the timeout can't fire
+until it ends. Keep it to awaited reads; a call whose synchronous part
+passes 100 ms is logged. Lists,
 strings and the whole snapshot are capped (`PANEL_LIMITS` in
 `src/extension-panels.ts`); what a cap cuts is marked in the tab. Panels read
 this host process only, whichever fleet child the "inspecting:" selector names.

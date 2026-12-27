@@ -157,7 +157,9 @@ describe('readPanelSnapshot', () => {
   test('passes the agent name and returns the checked data', async () => {
     let seen: unknown;
     const r = await readPanelSnapshot(panel({ snapshot: (c) => { seen = c; return SAMPLE as never; } }), ctx);
-    expect(seen).toEqual({ agentName: 'main' });
+    expect(Object.keys(seen as object).sort()).toEqual(['agentName', 'signal']);
+    expect((seen as { agentName: string }).agentName).toBe('main');
+    expect((seen as { signal: AbortSignal }).signal.aborted).toBe(false);
     expect(r).toEqual({ id: 'p', label: 'P', agentName: 'main', data: SAMPLE as never });
   });
 
@@ -184,6 +186,65 @@ describe('readPanelSnapshot', () => {
     }), ctx, 10);
     expect(r.timedOut).toBe(true);
     await new Promise((r) => setTimeout(r, 60));
+  });
+
+  test("the snapshot's signal aborts at the timeout", async () => {
+    let signal: AbortSignal | undefined;
+    const r = await readPanelSnapshot(panel({ snapshot: (c) => { signal = c.signal; return new Promise(() => {}); } }), ctx, 20);
+    expect(r.timedOut).toBe(true);
+    expect(signal!.aborted).toBe(true);
+    expect(String((signal!.reason as Error).message)).toContain('timed out after 20 ms');
+  });
+
+  test('reads that overlap share one call, per agent, until it settles', async () => {
+    const finishers: Array<() => void> = [];
+    const p = panel({ snapshot: () => new Promise((resolve) => { finishers.push(() => resolve(SAMPLE as never)); }) });
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    const a = readPanelSnapshot(p, ctx);
+    const b = readPanelSnapshot(p, ctx);
+    expect(b).toBe(a);
+    await tick();
+    expect(finishers.length).toBe(1);
+    const other = readPanelSnapshot(p, { agentName: 'helper' });
+    await tick();
+    expect(finishers.length).toBe(2);
+    for (const finish of finishers) finish();
+    expect((await a).data).toEqual(SAMPLE as never);
+    expect((await other).agentName).toBe('helper');
+    await tick();
+    const later = readPanelSnapshot(p, ctx);
+    expect(later).not.toBe(a);
+    await tick();
+    expect(finishers.length).toBe(3);
+    finishers[2]!();
+    await later;
+  });
+
+  test('a read after the timeout, while the call still runs, gets the timeout at once and starts none', async () => {
+    let calls = 0;
+    const p = panel({ snapshot: () => { calls++; return new Promise(() => {}); } });
+    expect((await readPanelSnapshot(p, ctx, 20)).timedOut).toBe(true);
+    const started = performance.now();
+    const again = await readPanelSnapshot(p, ctx, 20);
+    expect(again.timedOut).toBe(true);
+    expect(performance.now() - started).toBeLessThan(15);
+    expect(calls).toBe(1);
+  });
+
+  test('a snapshot whose synchronous part holds the event loop is logged', async () => {
+    const warned: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')); };
+    try {
+      const busy = panel({ snapshot: () => { const end = performance.now() + 130; while (performance.now() < end) { /* busy */ } return SAMPLE as never; } });
+      expect((await readPanelSnapshot(busy, ctx)).data).toBeDefined();
+      expect(warned.some((w) => /extension panel "p".*before its first await/.test(w))).toBe(true);
+      warned.length = 0;
+      await readPanelSnapshot(panel(), ctx);
+      expect(warned).toEqual([]);
+    } finally {
+      console.warn = original;
+    }
   });
 
   test("a thrown value String() can't convert still gives an error result", async () => {
@@ -300,6 +361,19 @@ describe('the /panels routes', () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ id: 'broken', label: 'Broken', agentName: 'main', error: 'store unreadable' });
     expect((await get('/panels/ops-only', asOperator)).status).toBe(200);
+  });
+
+  test('concurrent reads of a snapshot that never settles run it once', async () => {
+    let calls = 0;
+    panels.set('stuck', panel({ id: 'stuck', label: 'Stuck', snapshot: () => { calls++; return new Promise(() => {}); } }));
+    try {
+      const answers = await Promise.all(Array.from({ length: 8 }, () => get('/panels/stuck', asOperator)));
+      expect(answers.map((r) => r.status)).toEqual(Array(8).fill(504));
+      for (let i = 0; i < 3; i++) expect((await get('/panels/stuck', asOperator)).status).toBe(504);
+      expect(calls).toBe(1);
+    } finally {
+      panels.delete('stuck');
+    }
   });
 
   test('a snapshot past the timeout answers 504', async () => {

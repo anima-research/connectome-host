@@ -43,8 +43,9 @@ export function ExtensionPanel(props: { id: string; label: string; scope: string
         </Show>
         <button
           type="button"
-          class="ml-auto px-2 py-0.5 text-[10px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded font-mono"
-          onClick={() => void load()}
+          class="ml-auto px-2 py-0.5 text-[10px] bg-neutral-800 hover:bg-neutral-700 disabled:opacity-50 disabled:hover:bg-neutral-800 text-neutral-300 rounded font-mono"
+          disabled={loading()}
+          onClick={() => { if (!loading()) void load(); }}
           title="Read the panel again"
         >
           {loading() ? '…' : 'refresh'}
