@@ -42,7 +42,8 @@ export function readPanelListing(body: unknown): PanelListing[] {
 export function panelValueText(value: PanelValue | undefined): string {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
-  if (typeof value === 'number') return Number.isInteger(value) ? value.toLocaleString('en-US') : String(value);
+  // A number as JavaScript writes it, ungrouped: ports, ids, years and
+  // epoch-ms times read as they are.
   return String(value);
 }
 

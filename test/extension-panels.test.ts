@@ -478,7 +478,10 @@ describe('the page reads the routes', () => {
   test('values are drawn as text', () => {
     expect(panelValueText(null)).toBe('—');
     expect(panelValueText(true)).toBe('yes');
-    expect(panelValueText(12345)).toBe('12,345');
+    expect(panelValueText(12345)).toBe('12345');
+    expect(panelValueText(7340)).toBe('7340');
+    expect(panelValueText(1766800000000)).toBe('1766800000000');
+    expect(panelValueText(-2026)).toBe('-2026');
     expect(panelValueText(0.5)).toBe('0.5');
     expect(panelValueText('<b>x</b>')).toBe('<b>x</b>');
   });
