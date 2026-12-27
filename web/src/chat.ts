@@ -57,11 +57,13 @@ export function createChat(
   let pendingPage: string | null = null;
   let pageTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Read from where the reader is whether they are at the end. */
+  /** Read from where the reader is whether they are at the end. A few px, for
+   *  what a zoomed browser rounds: with more room than that, each token would
+   *  take back a reader who moves up in small steps. */
   const look = (): void => {
     if (!pane?.clientHeight) return;
     top = pane.scrollTop;
-    atBottom = pane.scrollHeight - top - pane.clientHeight < 80;
+    atBottom = pane.scrollHeight - top - pane.clientHeight < 4;
   };
   /** A reader at the end leaves it by moving up: a lower or narrower pane moves
    *  nothing, a higher one moves the view up to the end itself, and the browser

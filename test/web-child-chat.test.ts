@@ -740,6 +740,19 @@ describe('where a chat is scrolled to', () => {
     expect(pane.top()).toBe(200);
   });
 
+  test('a small step up leaves the end, however long the reader then rests', async () => {
+    const { chat, pane } = await chatOf(10);
+    const token = async (): Promise<void> => { chat.live.appendStreamToken('word'); await Promise.resolve(); };
+    await token();
+    pane.scrollTo(pane.top() - 30);
+    await new Promise((r) => setTimeout(r, 250));
+    await token();
+    expect(pane.fromEnd()).toBe(30);
+    pane.scrollTo(5000);
+    await token();
+    expect(pane.fromEnd()).toBe(0);
+  });
+
   test('a token between a click on a <details> and the next frame does not take the reader to the end', async () => {
     const frames: Array<() => void> = [];
     const real = globalThis.requestAnimationFrame;
