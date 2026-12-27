@@ -6,7 +6,7 @@
  * reading of the routes' JSON (web/src/extension-panel-view.ts).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ModuleContext } from '@animalabs/agent-framework';
@@ -534,8 +534,6 @@ describe('the page reads the routes', () => {
     expect(readPanelView(401, null)).toEqual({ state: 'error', message: 'HTTP 401' });
   });
 
-  test('the component sets no markup: every string is a text node', () => {
-    const source = readFileSync(new URL('../web/src/ExtensionPanel.tsx', import.meta.url), 'utf8');
-    expect(source).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|marked|DOMPurify/);
-  });
+  // That the component draws every string as text, with no element or
+  // attribute from panel data, is test/extension-panel-render.test.ts's.
 });

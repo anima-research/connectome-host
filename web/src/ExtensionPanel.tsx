@@ -54,32 +54,41 @@ export function ExtensionPanel(props: { id: string; label: string; scope: string
       <Show when={props.scope !== 'local'}>
         <div class="text-neutral-600 italic mb-2">Extension panels read this host process, not the fleet child selected above.</div>
       </Show>
-      <Switch>
-        <Match when={view() === null}>
-          <div class="text-neutral-600 italic">Loading…</div>
-        </Match>
-        <Match when={view()?.state === 'error' ? (view() as { message: string }) : null}>
-          {(err) => (
-            <div class="rounded border border-red-900/60 bg-red-950/30 px-2 py-1.5 text-red-300 whitespace-pre-wrap break-words">
-              {err().message}
-            </div>
-          )}
-        </Match>
-        <Match when={view()?.state === 'data' ? (view() as Extract<PanelView, { state: 'data' }>) : null}>
-          {(data) => (
-            <div class="space-y-3">
-              <Show when={data().sections.length === 0}>
-                <div class="text-neutral-600 italic">Nothing to show.</div>
-              </Show>
-              <For each={data().sections}>{(section) => <PanelSectionView section={section} />}</For>
-              <Show when={data().truncated}>
-                <div class="text-amber-500/80 text-[10px]">Some of this panel was cut to the host's size limits.</div>
-              </Show>
-            </div>
-          )}
-        </Match>
-      </Switch>
+      <ExtensionPanelBody view={view()} />
     </div>
+  );
+}
+
+/** What a panel's answer draws as: loading, its error, or its sections.
+ *  Every string here is a text child. */
+export function ExtensionPanelBody(props: { view: PanelView | null }) {
+  const view = () => props.view;
+  return (
+    <Switch>
+      <Match when={view() === null}>
+        <div class="text-neutral-600 italic">Loading…</div>
+      </Match>
+      <Match when={view()?.state === 'error' ? (view() as { message: string }) : null}>
+        {(err) => (
+          <div class="rounded border border-red-900/60 bg-red-950/30 px-2 py-1.5 text-red-300 whitespace-pre-wrap break-words">
+            {err().message}
+          </div>
+        )}
+      </Match>
+      <Match when={view()?.state === 'data' ? (view() as Extract<PanelView, { state: 'data' }>) : null}>
+        {(data) => (
+          <div class="space-y-3">
+            <Show when={data().sections.length === 0}>
+              <div class="text-neutral-600 italic">Nothing to show.</div>
+            </Show>
+            <For each={data().sections}>{(section) => <PanelSectionView section={section} />}</For>
+            <Show when={data().truncated}>
+              <div class="text-amber-500/80 text-[10px]">Some of this panel was cut to the host's size limits.</div>
+            </Show>
+          </div>
+        )}
+      </Match>
+    </Switch>
   );
 }
 
