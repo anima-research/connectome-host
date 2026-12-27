@@ -257,6 +257,11 @@ export function createChat(
       atBottom = false;
       requestAnimationFrame(look);
     },
+    /** Take the reader to the newest row, and keep them there. */
+    follow: () => {
+      atBottom = true;
+      scroll();
+    },
     onScroll: () => {
       if (!pane?.clientHeight) return;
       moved();

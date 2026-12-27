@@ -763,6 +763,22 @@ describe('where a chat is scrolled to', () => {
     }
   });
 
+  test('who sends is taken to the end, also from further back or from under an opened block', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.open(600);
+    chat.follow();
+    await say('mine');
+    expect(pane.fromEnd()).toBe(0);
+    pane.scrollTo(200);
+    chat.follow();
+    await say('mine too');
+    expect(pane.fromEnd()).toBe(0);
+    pane.scrolled(200);
+    chat.follow();
+    await say('sent before the scroll was told');
+    expect(pane.fromEnd()).toBe(0);
+  });
+
   test('rows that came while the pane was hidden are followed if the end was in view', async () => {
     const { chat, pane, say } = await chatOf(10);
     pane.size(0);
