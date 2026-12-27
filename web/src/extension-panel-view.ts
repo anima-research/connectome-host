@@ -61,17 +61,45 @@ export function readPanelSnapshot(status: number, body: unknown): PanelView {
   if (!Array.isArray(sections)) return { state: 'error', message: 'The panel returned no sections.' };
   return {
     state: 'data',
-    sections: sections.filter(isDrawable),
+    sections: sections.flatMap((s) => {
+      const drawable = drawableSection(s);
+      return drawable ? [drawable] : [];
+    }),
     truncated: b.truncated === true,
     ...(typeof b.agentName === 'string' ? { agentName: b.agentName } : {}),
   };
 }
 
-function isDrawable(s: unknown): s is PanelSection {
-  const r = s as Record<string, unknown> | null;
-  if (!r || typeof r !== 'object') return false;
-  if (r.kind === 'key-value') return Array.isArray(r.items);
-  if (r.kind === 'table') return Array.isArray(r.columns) && Array.isArray(r.rows);
-  if (r.kind === 'card') return typeof r.title === 'string';
-  return false;
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Items the component can draw: objects only, whatever else a list holds
+ *  (a `null`, from an array's hole, among them). */
+function drawableItems(list: unknown[]): Array<{ key: string; value: PanelValue }> {
+  return list.filter(isObject) as Array<{ key: string; value: PanelValue }>;
+}
+
+/** A section as the component draws it, or null for one it can't: an
+ *  unknown kind, or a list where a list belongs that isn't one. Items that
+ *  aren't objects and rows that aren't arrays are left out. */
+function drawableSection(s: unknown): PanelSection | null {
+  if (!isObject(s)) return null;
+  if (s.kind === 'key-value') {
+    if (!Array.isArray(s.items)) return null;
+    return { ...(s as unknown as PanelSection), items: drawableItems(s.items) } as PanelSection;
+  }
+  if (s.kind === 'table') {
+    if (!Array.isArray(s.columns) || !Array.isArray(s.rows)) return null;
+    return { ...(s as unknown as PanelSection), rows: s.rows.filter((r): r is PanelValue[] => Array.isArray(r)) } as PanelSection;
+  }
+  if (s.kind === 'card') {
+    if (typeof s.title !== 'string') return null;
+    const card = { ...(s as unknown as PanelSection) } as PanelSection & { fields?: unknown };
+    if (card.fields !== undefined) {
+      if (Array.isArray(card.fields)) card.fields = drawableItems(card.fields);
+      else delete card.fields;
+    }
+    return card as PanelSection;
+  }
+  return null;
 }

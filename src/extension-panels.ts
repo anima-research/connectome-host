@@ -64,7 +64,9 @@ export const PANEL_LIMITS = {
   rows: 500,
   textChars: 2_000,
   bodyChars: 20_000,
-  /** Bytes of the serialized `data`, checked after the other caps. */
+  /** Bytes of the serialized `data`. Kept as a running count while the
+   *  snapshot is checked: the section, item, row or card that would pass
+   *  it is left out, with everything after it, and `truncated` is set. */
   totalBytes: 512 * 1024,
 } as const;
 
@@ -116,17 +118,46 @@ function errorText(err: unknown): string {
 }
 class PanelTimeoutError extends PanelDataError {}
 
+/** Upper bounds on the bytes JSON adds around a value, for the running
+ *  count: an object's braces, keys and commas. */
+const JSON_BYTES = {
+  root: 16, // {"sections":[]}
+  section: 64, // {"kind":"key-value","title":,"items":[]},
+  item: 24, // {"key":,"value":},
+  cardField: 16, // ,"subtitle": / ,"body": / ,"fields":[]
+  row: 4, // [],
+  cell: 1, // ,
+} as const;
+
 /**
  * Checks a snapshot's value against `PanelData` and caps it. Throws
- * `PanelDataError` on a shape it doesn't know; cuts, and reports, what's past
- * a cap.
+ * `PanelDataError`, naming the path, on a shape it doesn't know; cuts, and
+ * reports, what's past a cap.
+ *
+ * Lists are read by index, so an array's hole is checked like any other
+ * entry, and refused. The serialized size is counted as the value is read:
+ * once the next section, item, row or card would pass
+ * `PANEL_LIMITS.totalBytes`, it and everything after it are left out, and
+ * left unchecked, so a value that repeats one large object is never
+ * expanded past the cap.
  */
 export function normalizePanelData(raw: unknown): { data: PanelData; truncated: boolean } {
   let truncated = false;
-  const cap = <T>(list: T[], max: number): T[] => {
-    if (list.length <= max) return list;
+  let used: number = JSON_BYTES.root;
+  let full = false;
+  /** Takes `bytes` from the budget; false, taking nothing, once it's spent. */
+  const fits = (bytes: number): boolean => {
+    if (!full && used + bytes <= PANEL_LIMITS.totalBytes) {
+      used += bytes;
+      return true;
+    }
+    full = true;
     truncated = true;
-    return list.slice(0, max);
+    return false;
+  };
+  const bytesOf = (v: PanelValue | undefined): number => {
+    if (v === undefined) return 0;
+    return typeof v === 'string' ? Buffer.byteLength(JSON.stringify(v), 'utf8') : String(v).length;
   };
   const text = (value: unknown, where: string, max: number = PANEL_LIMITS.textChars): string => {
     if (typeof value !== 'string') throw new PanelDataError(`${where} must be a string`);
@@ -150,38 +181,62 @@ export function normalizePanelData(raw: unknown): { data: PanelData; truncated: 
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new PanelDataError(`${where} must be an object`);
     return v as Record<string, unknown>;
   };
+  /** Reads `list` by index, holes included, up to `max` entries and while
+   *  the budget lasts; `one` returns undefined for an entry that didn't fit. */
+  const each = <T>(list: unknown[], max: number, where: string, one: (v: unknown, where: string) => T | undefined): T[] => {
+    const out: T[] = [];
+    if (list.length > max) truncated = true;
+    const n = Math.min(list.length, max);
+    for (let i = 0; i < n && !full; i++) {
+      const got = one(list[i], `${where}[${i}]`);
+      if (got === undefined) break;
+      out.push(got);
+    }
+    return out;
+  };
   const items = (v: unknown, where: string): Array<{ key: string; value: PanelValue }> =>
-    cap(array(v, where), PANEL_LIMITS.items).map((it, i) => {
-      const r = record(it, `${where}[${i}]`);
-      return { key: text(r.key, `${where}[${i}].key`), value: value(r.value, `${where}[${i}].value`) };
+    each(array(v, where), PANEL_LIMITS.items, where, (it, at) => {
+      const r = record(it, at);
+      const item = { key: text(r.key, `${at}.key`), value: value(r.value, `${at}.value`) };
+      return fits(JSON_BYTES.item + bytesOf(item.key) + bytesOf(item.value)) ? item : undefined;
     });
   const withTitle = <T extends object>(section: T, title: string | undefined): T & { title?: string } =>
     title === undefined ? section : { ...section, title };
 
   const root = record(raw, 'snapshot');
-  const sections = cap(array(root.sections, 'sections'), PANEL_LIMITS.sections).map((s, i): PanelSection => {
-    const where = `sections[${i}]`;
+  const sections = each(array(root.sections, 'sections'), PANEL_LIMITS.sections, 'sections', (s, where): PanelSection | undefined => {
     const r = record(s, where);
     switch (r.kind) {
-      case 'key-value':
-        return withTitle(
-          { kind: 'key-value' as const, items: items(r.items, `${where}.items`) },
-          optionalText(r.title, `${where}.title`),
-        );
+      case 'key-value': {
+        const title = optionalText(r.title, `${where}.title`);
+        if (!fits(JSON_BYTES.section + bytesOf(title))) return undefined;
+        return withTitle({ kind: 'key-value' as const, items: items(r.items, `${where}.items`) }, title);
+      }
       case 'table': {
-        const columns = cap(array(r.columns, `${where}.columns`), PANEL_LIMITS.columns)
-          .map((c, j) => text(c, `${where}.columns[${j}]`));
-        const rows = cap(array(r.rows, `${where}.rows`), PANEL_LIMITS.rows).map((row, j) => {
-          const cells = array(row, `${where}.rows[${j}]`);
+        const title = optionalText(r.title, `${where}.title`);
+        const columns = each(array(r.columns, `${where}.columns`), PANEL_LIMITS.columns, `${where}.columns`, (c, at) => text(c, at));
+        const header = columns.reduce((sum, c) => sum + bytesOf(c) + JSON_BYTES.cell, JSON_BYTES.section + bytesOf(title));
+        if (!fits(header)) return undefined;
+        const rows = each(array(r.rows, `${where}.rows`), PANEL_LIMITS.rows, `${where}.rows`, (row, at) => {
+          const cells = array(row, at);
           if (cells.length > columns.length) truncated = true;
-          return cells.slice(0, columns.length).map((c, k) => value(c, `${where}.rows[${j}][${k}]`));
+          const kept: PanelValue[] = [];
+          let bytes: number = JSON_BYTES.row;
+          for (let k = 0; k < Math.min(cells.length, columns.length); k++) {
+            const cell = value(cells[k], `${at}[${k}]`);
+            bytes += bytesOf(cell) + JSON_BYTES.cell;
+            kept.push(cell);
+          }
+          return fits(bytes) ? kept : undefined;
         });
-        return withTitle({ kind: 'table' as const, columns, rows }, optionalText(r.title, `${where}.title`));
+        return withTitle({ kind: 'table' as const, columns, rows }, title);
       }
       case 'card': {
         const card: PanelCardSection = { kind: 'card', title: text(r.title, `${where}.title`) };
         const subtitle = optionalText(r.subtitle, `${where}.subtitle`);
         const body = optionalText(r.body, `${where}.body`, PANEL_LIMITS.bodyChars);
+        const bytes = JSON_BYTES.section + 2 * JSON_BYTES.cardField + bytesOf(card.title) + bytesOf(subtitle) + bytesOf(body);
+        if (!fits(bytes)) return undefined;
         if (subtitle !== undefined) card.subtitle = subtitle;
         if (body !== undefined) card.body = body;
         if (r.fields !== undefined) card.fields = items(r.fields, `${where}.fields`);
@@ -191,12 +246,7 @@ export function normalizePanelData(raw: unknown): { data: PanelData; truncated: 
         throw new PanelDataError(`${where}.kind must be "key-value", "table" or "card"; got ${JSON.stringify(r.kind)}`);
     }
   });
-  const data: PanelData = { sections };
-  const bytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
-  if (bytes > PANEL_LIMITS.totalBytes) {
-    throw new PanelDataError(`snapshot is ${bytes} bytes, over the ${PANEL_LIMITS.totalBytes}-byte cap`);
-  }
-  return { data, truncated };
+  return { data: { sections }, truncated };
 }
 
 /** Each panel's snapshot calls still running, by agent name. A panel is

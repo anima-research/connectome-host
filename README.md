@@ -1347,7 +1347,9 @@ every other route, for as long as it runs, and the timeout can't fire
 until it ends. Keep it to awaited reads; a call whose synchronous part
 passes 100 ms is logged. Lists,
 strings and the whole snapshot are capped (`PANEL_LIMITS` in
-`src/extension-panels.ts`); what a cap cuts is marked in the tab. Panels read
+`src/extension-panels.ts`; the whole snapshot at 512 KiB serialized, past
+which the section, item, row or card that would cross it is left out with
+everything after it); what a cap cuts is marked in the tab. Panels read
 this host process only, whichever fleet child the "inspecting:" selector names.
 
 ## Slash commands

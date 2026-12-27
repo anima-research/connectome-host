@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, createRoot, createSignal, ErrorBoundary, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { createStore, produce } from 'solid-js/store';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -1550,7 +1550,16 @@ export function App() {
             <Show when={shownExtensionPanel() ? `${shownExtensionPanel()!.id}|${shownSession() ?? ''}` : null} keyed>
               {(_shown) => {
                 const panel = shownExtensionPanel()!;
-                return <ExtensionPanel id={panel.id} label={panel.label} scope={panelScope()} />;
+                // A panel that fails to draw shows its error in its tab, not a blank page.
+                return (
+                  <ErrorBoundary fallback={(err) => (
+                    <div class="text-xs rounded border border-red-900/60 bg-red-950/30 px-2 py-1.5 text-red-300 whitespace-pre-wrap break-words">
+                      {`The panel couldn't be drawn: ${err instanceof Error ? err.message : 'unknown error'}`}
+                    </div>
+                  )}>
+                    <ExtensionPanel id={panel.id} label={panel.label} scope={panelScope()} />
+                  </ErrorBoundary>
+                );
               }}
             </Show>
             <Show when={mainView() === 'dry'}>

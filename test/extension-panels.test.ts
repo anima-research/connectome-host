@@ -139,10 +139,46 @@ describe('normalizePanelData', () => {
     expect((data.sections[1] as { title: string }).title.length).toBe(PANEL_LIMITS.textChars + 1);
   });
 
-  test('refuses a snapshot over the byte cap after the other caps', () => {
-    const bodyCard = { kind: 'card', title: 't', body: 'z'.repeat(PANEL_LIMITS.bodyChars) };
-    const sections = Array.from({ length: PANEL_LIMITS.sections }, () => bodyCard);
-    expect(() => normalizePanelData({ sections })).toThrow(/over the .*-byte cap/);
+  const bytesOf = (data: unknown) => Buffer.byteLength(JSON.stringify(data), 'utf8');
+
+  test('cuts a snapshot at the byte cap, keeping what fits, and says so', () => {
+    // 30 cards each within their caps, over the whole-snapshot cap together.
+    const cards = Array.from({ length: 30 }, (_, i) => ({ kind: 'card', title: `c${i}`, body: 'z'.repeat(PANEL_LIMITS.bodyChars) }));
+    const { data, truncated } = normalizePanelData({ sections: cards });
+    expect(truncated).toBe(true);
+    expect(data.sections.length).toBeGreaterThan(20);
+    expect(data.sections.length).toBeLessThan(30);
+    expect(data.sections.map((c) => (c as { title: string }).title)).toEqual(cards.slice(0, data.sections.length).map((c) => c.title));
+    expect(bytesOf(data)).toBeLessThanOrEqual(PANEL_LIMITS.totalBytes);
+  });
+
+  test("a value that repeats one large row isn't expanded past the cap", () => {
+    const row = Array.from({ length: PANEL_LIMITS.columns }, () => 'q'.repeat(PANEL_LIMITS.textChars));
+    const table = { kind: 'table', columns: row.map((_, i) => `c${i}`), rows: Array(PANEL_LIMITS.rows).fill(row) };
+    const { data, truncated } = normalizePanelData({ sections: Array(PANEL_LIMITS.sections).fill(table) });
+    expect(truncated).toBe(true);
+    expect(bytesOf(data)).toBeLessThanOrEqual(PANEL_LIMITS.totalBytes);
+    expect(data.sections.length).toBe(1);
+    expect((data.sections[0] as { rows: unknown[] }).rows.length).toBeGreaterThan(0);
+  });
+
+  test('items and multi-byte text count toward the cap as serialized', () => {
+    const items = Array.from({ length: PANEL_LIMITS.items }, (_, i) => ({ key: `k${i}`, value: 'é"\n'.repeat(500) }));
+    const sections = Array.from({ length: 10 }, () => ({ kind: 'key-value', items }));
+    const { data, truncated } = normalizePanelData({ sections });
+    expect(truncated).toBe(true);
+    expect(bytesOf(data)).toBeLessThanOrEqual(PANEL_LIMITS.totalBytes);
+    expect(bytesOf(data)).toBeGreaterThan(PANEL_LIMITS.totalBytes * 0.9);
+  });
+
+  test.each([
+    ['a hole in sections', () => { const a: unknown[] = []; a[1] = { kind: 'card', title: 't' }; return { sections: a }; }, /sections\[0\] must be an object/],
+    ['a hole in items', () => { const a: unknown[] = []; a[1] = { key: 'k', value: 1 }; return { sections: [{ kind: 'key-value', items: a }] }; }, /sections\[0\]\.items\[0\] must be an object/],
+    ['a hole in rows', () => { const a: unknown[] = []; a[2] = ['x']; return { sections: [{ kind: 'table', columns: ['c'], rows: a }] }; }, /sections\[0\]\.rows\[0\] must be an array/],
+    ['a hole in a row', () => { const r: unknown[] = []; r[1] = 'x'; return { sections: [{ kind: 'table', columns: ['a', 'b'], rows: [r] }] }; }, /rows\[0\]\[0\] must be a string, number, boolean or null/],
+    ['a hole in columns', () => { const c: unknown[] = []; c[1] = 'b'; return { sections: [{ kind: 'table', columns: c, rows: [] }] }; }, /columns\[0\] must be a string/],
+  ])('refuses %s, naming its path', (_what, build, message) => {
+    expect(() => normalizePanelData(build())).toThrow(message);
   });
 
   test('a non-finite number becomes its text', () => {
@@ -376,6 +412,20 @@ describe('the /panels routes', () => {
     }
   });
 
+  test('a snapshot over the byte cap answers 200, cut and marked', async () => {
+    const cards = Array.from({ length: 30 }, (_, i) => ({ kind: 'card', title: `c${i}`, body: 'z'.repeat(PANEL_LIMITS.bodyChars) }));
+    panels.set('big', panel({ id: 'big', label: 'Big', snapshot: () => ({ sections: cards }) as never }));
+    try {
+      const res = await get('/panels/big', asOperator);
+      expect(res.status).toBe(200);
+      const body = await res.json() as { truncated?: boolean; data: { sections: unknown[] } };
+      expect(body.truncated).toBe(true);
+      expect(body.data.sections.length).toBeGreaterThan(0);
+    } finally {
+      panels.delete('big');
+    }
+  });
+
   test('a snapshot past the timeout answers 504', async () => {
     const res = await get('/panels/slow', asOperator);
     expect(res.status).toBe(504);
@@ -441,6 +491,21 @@ describe('the page reads the routes', () => {
   test('an unknown section kind is left out', () => {
     const view = readPanelView(200, { data: { sections: [{ kind: 'html', html: '<b>' }, { kind: 'card', title: 't' }] } });
     expect(view).toEqual({ state: 'data', sections: [{ kind: 'card', title: 't' }] as never, truncated: false });
+  });
+
+  test('items that are not objects and rows that are not arrays are left out', () => {
+    const view = readPanelView(200, { data: { sections: [
+      { kind: 'key-value', items: [null, { key: 'k', value: 1 }, 'x'] },
+      { kind: 'table', columns: ['c'], rows: [null, null, ['x'], 'y'] },
+      { kind: 'card', title: 't', fields: [null, { key: 'f', value: 'v' }] },
+      { kind: 'card', title: 'u', fields: 'not a list' },
+    ] } });
+    expect(view).toEqual({ state: 'data', truncated: false, sections: [
+      { kind: 'key-value', items: [{ key: 'k', value: 1 }] },
+      { kind: 'table', columns: ['c'], rows: [['x']] },
+      { kind: 'card', title: 't', fields: [{ key: 'f', value: 'v' }] },
+      { kind: 'card', title: 'u' },
+    ] as never });
   });
 
   test('an error, a timeout and a bare HTTP failure each give the error state', () => {
