@@ -1333,8 +1333,8 @@ export function register(api: ExtensionApi) {
 The host serves the listing at `GET /panels` and a snapshot at
 `GET /panels/<id>[?agent=<name>]` (the primary agent unless `agent` is given).
 Both are operator-only: basic auth, the session it mints, or loopback with no
-basic auth. A panel that sets `observerScope` (for example `"health"`) is also
-listed and served to an observer whose grant holds that scope. A snapshot that
+basic auth. An observer lists no panel and reads none, whatever its grant, so
+the text of a snapshot's failure never reaches one. A snapshot that
 throws, returns a malformed value, or takes longer than 5 s shows as an error
 in its tab (HTTP 502, or 504 for the timeout); the host keeps running. Lists,
 strings and the whole snapshot are capped (`PANEL_LIMITS` in

@@ -1207,13 +1207,12 @@ export class WebUiModule implements Module {
       return Response.json(keptStrings ? keepNamedStrings(credential, keptStrings) : credential);
     }
 
-    // Extension panels: the listing, and one panel's snapshot. The operator
-    // reads every panel; an observer only one whose observerScope its grant
-    // holds.
+    // Extension panels: the listing, and one panel's snapshot. Operator-only:
+    // basic auth, the full session it mints, or loopback with no basic auth.
+    // An observer, whatever its scopes, lists none and reads none, so a
+    // snapshot never runs for it and a failure's text never reaches it.
     if (isPanelRoute(url.pathname)) {
-      const mayRead = (panel: RegisteredPanel): boolean =>
-        basicOk || (panel.observerScope !== undefined && (sessionScopes?.has(panel.observerScope) ?? false));
-      return this.handleExtensionPanel(url, mayRead);
+      return this.handleExtensionPanel(url, basicOk);
     }
 
     // readFileFromDisk keeps the route inside the mount: it refuses a link the
@@ -1234,15 +1233,17 @@ export class WebUiModule implements Module {
   }
 
   /**
-   *   GET /panels: `{ panels: [{ id, label }] }`, the panels this client may read.
+   *   GET /panels: `{ panels: [{ id, label }] }`, every panel for the
+   *   operator, none for anyone else.
    *   GET /panels/<id>[?agent=<name>]: a PanelSnapshotResult. A snapshot
-   *   that fails or times out answers 502 or 504 with `error` set.
+   *   that fails or times out answers 502 or 504 with `error` set; only the
+   *   operator gets that far.
    */
-  private async handleExtensionPanel(url: URL, mayRead: (panel: RegisteredPanel) => boolean): Promise<Response> {
+  private async handleExtensionPanel(url: URL, operator: boolean): Promise<Response> {
     const panels = sharedServer!.extensionPanels;
     const noStore = { 'cache-control': 'no-store' };
     if (url.pathname === '/panels') {
-      const listed: PanelListing[] = [...panels.values()].filter(mayRead).map((p) => ({ id: p.id, label: p.label }));
+      const listed: PanelListing[] = operator ? [...panels.values()].map((p) => ({ id: p.id, label: p.label })) : [];
       return Response.json({ panels: listed }, { headers: noStore });
     }
     let id: string;
@@ -1252,8 +1253,8 @@ export class WebUiModule implements Module {
       id = '';
     }
     const panel = panels.get(id);
-    // A panel this client may not read answers as one that doesn't exist.
-    if (!panel || !mayRead(panel)) {
+    // To anyone but the operator a panel answers as one that doesn't exist.
+    if (!panel || !operator) {
       return Response.json({ error: `Unknown panel: ${id.slice(0, 64)}` }, { status: 404, headers: noStore });
     }
     const app = this.panelApp();

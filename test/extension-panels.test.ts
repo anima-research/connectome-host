@@ -1,8 +1,8 @@
 /**
  * Extension panels (src/extension-panels.ts): registration through
  * `api.registerPanel`, the snapshot check and its caps, the runner's error
- * and timeout results, the routes' authentication (operator by default, an
- * observer only by a panel's observerScope) and discovery, and the page's
+ * and timeout results, the routes' authentication (operator-only: no
+ * observer reads a panel) and discovery, and the page's
  * reading of the routes' JSON (web/src/extension-panel-view.ts).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -66,7 +66,7 @@ describe('registerPanel', () => {
     const p = registry.panels.get('stats')!;
     expect(p.extensionName).toBe('stats');
     expect(p.label).toBe('Stats');
-    expect(p.observerScope).toBeUndefined();
+    expect(Object.keys(p).sort()).toEqual(['extensionName', 'id', 'label', 'snapshot']);
   });
 
   test('a recipe with no extensions has no panels', async () => {
@@ -83,14 +83,13 @@ describe('registerPanel', () => {
     ['an uppercase id', { id: 'Stats', label: 'L', snapshot: () => ({}) }, /requires an id/],
     ['an empty label', { id: 'a', label: ' ', snapshot: () => ({}) }, /non-empty label/],
     ['no snapshot', { id: 'a', label: 'L' }, /snapshot function/],
-    ['an unknown observer scope', { id: 'a', label: 'L', snapshot: () => ({}), observerScope: 'all' }, /not an observer scope/],
   ])('rejects %s', (_what, reg, message) => {
     expect(() => checkPanelRegistration('ext', reg, new Map())).toThrow(message);
   });
 
-  test('accepts an observer scope', () => {
+  test('a key outside the registration, such as a scope, is not kept', () => {
     const p = checkPanelRegistration('ext', { id: 'a', label: 'L', snapshot: () => ({ sections: [] }), observerScope: 'health' }, new Map());
-    expect(p.observerScope).toBe('health');
+    expect('observerScope' in p).toBe(false);
   });
 });
 
@@ -202,7 +201,8 @@ describe('the /panels routes', () => {
 
   const panels = new Map<string, RegisteredPanel>([
     ['ops-only', panel({ id: 'ops-only', label: 'Ops only', snapshot: (c) => { seenAgents.push(c.agentName); return SAMPLE as never; } })],
-    ['shared', panel({ id: 'shared', label: 'Shared', observerScope: 'health' })],
+    // A scope key the registration no longer has opens nothing.
+    ['shared', panel({ id: 'shared', label: 'Shared', observerScope: 'health' } as Partial<RegisteredPanel>)],
     ['broken', panel({ id: 'broken', label: 'Broken', snapshot: () => { throw new Error('store unreadable'); } })],
     ['slow', panel({ id: 'slow', label: 'Slow', snapshot: () => new Promise(() => {}) })],
   ]);
@@ -256,17 +256,35 @@ describe('the /panels routes', () => {
     expect((await get('/panels/shared')).status).toBe(401);
   });
 
-  test("an observer lists and reads only a panel its grant's scope opens", async () => {
-    const listed = await get('/panels', { cookie: observerCookie });
-    expect(await listed.json()).toEqual({ panels: [{ id: 'shared', label: 'Shared' }] });
-    expect((await get('/panels/shared', { cookie: observerCookie })).status).toBe(200);
-    expect((await get('/panels/ops-only', { cookie: observerCookie })).status).toBe(404);
+  test('an observer lists no panel and reads none, whatever its grant', async () => {
+    for (const cookie of [observerCookie, fullObserverCookie]) {
+      const listed = await get('/panels', { cookie });
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toEqual({ panels: [] });
+      for (const id of ['ops-only', 'shared', 'broken', 'slow']) {
+        expect((await get(`/panels/${id}`, { cookie })).status).toBe(404);
+      }
+    }
   });
 
-  test('an operator-only panel stays closed to an observer holding every scope', async () => {
-    const listed = await get('/panels', { cookie: fullObserverCookie });
-    expect(await listed.json()).toEqual({ panels: [{ id: 'shared', label: 'Shared' }] });
-    expect((await get('/panels/ops-only', { cookie: fullObserverCookie })).status).toBe(404);
+  test("a failing snapshot's text never reaches an observer, and its snapshot isn't run", async () => {
+    let calls = 0;
+    const leaky = panel({ id: 'leaky', label: 'Leaky', snapshot: () => { calls++; throw new Error('ENOENT /srv/secret token=abc123'); } });
+    panels.set('leaky', leaky);
+    try {
+      for (const cookie of [observerCookie, fullObserverCookie]) {
+        const res = await get('/panels/leaky', { cookie });
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toContain('secret');
+      }
+      expect(calls).toBe(0);
+      const asOp = await get('/panels/leaky', asOperator);
+      expect(asOp.status).toBe(502);
+      expect(((await asOp.json()) as { error: string }).error).toContain('token=abc123');
+      expect(calls).toBe(1);
+    } finally {
+      panels.delete('leaky');
+    }
   });
 
   test('a failing snapshot answers 502 with its error, and the server keeps serving', async () => {

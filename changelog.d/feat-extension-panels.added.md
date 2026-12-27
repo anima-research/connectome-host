@@ -4,6 +4,6 @@
   as plain text; no extension code reaches the browser. Each panel is a tab in
   the main area next to Chat and Context, shown only when a panel is
   registered. The host serves `GET /panels` and
-  `GET /panels/<id>`, to the operator only unless the panel names an
-  `observerScope`; a snapshot that throws or passes its 5 s timeout shows as
+  `GET /panels/<id>`, to the operator only (no observer reads a panel);
+  a snapshot that throws or passes its 5 s timeout shows as
   an error in its tab, and its output is capped.

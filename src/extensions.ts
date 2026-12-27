@@ -97,7 +97,7 @@ export interface ExtensionApi {
   registerModule(factory: ModuleFactory): void;
   /** Register a read-only Web UI panel. Its tab appears in the Web UI's
    *  main area, next to Chat and Context; the host serves `snapshot`'s data at `GET /panels/<id>`, to
-   *  the operator only unless `observerScope` is set. Ids must be unique
+   *  the operator only (no observer reads a panel). Ids must be unique
    *  across extensions. See src/extension-panels.ts for `PanelData`. */
   registerPanel(panel: PanelRegistration): void;
 }

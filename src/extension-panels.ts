@@ -15,7 +15,6 @@
  * error result; it never throws to the caller.
  */
 
-import { OBSERVER_SCOPES, type ObserverScope } from './modules/web-ui-observers.js';
 import type { PanelCardSection, PanelData, PanelSection, PanelSnapshotResult, PanelValue } from './web/protocol.js';
 
 export type {
@@ -35,17 +34,15 @@ export interface PanelSnapshotContext {
   agentName: string;
 }
 
+/** A panel is read by the operator only: basic auth, the full session it
+ *  mints, or loopback with no basic auth configured. No observer reads one,
+ *  whatever its grant. */
 export interface PanelRegistration {
   /** Stable id: lowercase letters, digits, `-` and `_`, 1-64 characters. */
   id: string;
   /** Tab label. */
   label: string;
   snapshot(ctx: PanelSnapshotContext): PanelData | Promise<PanelData>;
-  /** Who may read the panel besides the operator. Unset (the default), only
-   *  the operator does: basic auth, the full session it mints, or loopback
-   *  with no basic auth configured. Set, an observer whose grant holds this
-   *  scope reads it too. */
-  observerScope?: ObserverScope;
 }
 
 export interface RegisteredPanel extends PanelRegistration {
@@ -86,16 +83,12 @@ export function checkPanelRegistration(
   const id = p.id as string;
   if (typeof p.label !== 'string' || !p.label.trim()) fail(`("${id}") requires a non-empty label`);
   if (typeof p.snapshot !== 'function') fail(`("${id}") requires a snapshot function`);
-  if (p.observerScope !== undefined) {
-    if (!(OBSERVER_SCOPES as readonly unknown[]).includes(p.observerScope)) fail(`("${id}") observerScope "${String(p.observerScope)}" is not an observer scope`);
-  }
   const existing = taken.get(id);
   if (existing) fail(`("${id}"): panel id is already registered by extension "${existing.extensionName}"`);
   return {
     id,
     label: (p.label as string).trim().slice(0, PANEL_LIMITS.labelChars),
     snapshot: p.snapshot as PanelRegistration['snapshot'],
-    ...(p.observerScope ? { observerScope: p.observerScope } : {}),
     extensionName,
   };
 }
