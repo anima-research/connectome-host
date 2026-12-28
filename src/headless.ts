@@ -38,6 +38,7 @@ import { HOLD_MS, LineStamper, stampHeadlessOutput, stampedWrite, toBytes } from
 import { watchConsole } from './headless-console.js';
 import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
+import { stopBeacon } from './beacon.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
 import { ExtensionHolds, extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
@@ -1355,6 +1356,7 @@ export async function runHeadless(
           'stopping anyway, so whether it cleared that generation is unknown');
       }
     }
+    await stopBeacon();
     try { await stopFramework(app.framework); } catch (err) {
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);

@@ -447,6 +447,65 @@ The host sends a `compression-quarantine` alert for the recipe's agent, and repe
 - `loadRepair`: the newest load repair that the agent's strategy made, absent while it has made none;
 - `readFailures`: present only when one of those reads failed, with what it said. A read fails when it throws. The read of `compressionQuarantine` also fails when context-manager marks the status `unreadable`, and such an agent has no entry in that section.
 
+### Being noticed when the host goes quiet
+
+Outage notices (`modules.notices`) and `/healthz` cover a host that is up and
+can say what is wrong. A host that is dead, cut off from the network or wedged
+says nothing, and a resident left to its own work has nobody waiting on an
+answer who would notice. `modules.beacon` reports the other way round: on a
+timer the host tells a watcher on another machine that it is alive, and the
+watcher raises the alarm when the reports stop.
+
+```json
+"modules": {
+  "beacon": { "url": "https://gateway.example/gate/beacon", "token": "${ANTHROPIC_API_KEY}" }
+}
+```
+
+The host POSTs to four URLs:
+
+| URL | Says |
+|---|---|
+| `<url>` | Working. Sent every `everyMs` (default 60000, 10000 at least) |
+| `<url>/fail` | Up, but unable to work: sent in place of the above while an alert that stops the host is open |
+| `<url>/start` | The host started. Sent once per process, not per session |
+| `<url>/stop` | A clean shutdown |
+
+Two kinds of watcher take these. An inference gateway that watches its agents
+takes them at its beacon address, with the agent's gateway token as `token`
+(the same one the host puts in its key slot); its operator guide says where
+its alerts go. A dead-man's-switch service with ping URLs of that shape works
+as well: give it the ping URL and no `token`, and set its period and grace to
+match `everyMs`. Such a service ignores the body and `/stop`, so it will count
+a deliberate stop as an outage.
+
+The watcher has to live on another machine: one on the same VM goes down with
+the host it watches.
+
+"Unable to work" means one of these is true:
+
+- An `ops:alert` of a kind in `failOn` is open. The default is the kinds
+  outage notices reply to: `hard-down`, `quota-spent`, `auth-expired`,
+  `auth-rejected`, `auth-login-required`, `provider-hold`. A warning such as
+  `auth-expiring`, or one MCPL server being down, does not count unless you
+  add it: `"failOn": ["hard-down", "mcpl-down", …]` replaces the list.
+- Work has been waiting for `stallMs` (default 30 minutes) while the framework
+  emitted no trace of any kind, reported as `stalled`. A resident with nothing
+  to do is not stalled, however long it is quiet. A single tool call that runs
+  longer than `stallMs` in silence is: raise `stallMs` for a resident that
+  makes such calls, or set it to `0` to turn the check off.
+
+A wedged event loop needs no check of its own: the timer stops with it.
+
+The body is JSON with `everyMs`, `version` (the host's), `instance` when the
+recipe sets one, and `alerts`, the kinds that make it unable to work. No alert
+text and nothing from the conversation is sent. `instance` tells two hosts
+that report for the same agent apart.
+
+A watcher that cannot be reached costs one log line per outage
+(`[beacon] the watcher at … did not take a report`) and nothing else: reports
+go on, and nothing the agent does waits for them.
+
 ---
 
 ## Updating checkouts

@@ -1812,6 +1812,24 @@ const notices = z.strictObject({
       ? ({ at }) => `Recipe ${at('home')} cannot be combined with legacy notice options.`
       : undefined));
 
+const beaconUrl = text('an http(s) URL').refine((s) => {
+  try {
+    const url = new URL(s);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '' && !url.hash;
+  } catch {
+    return false;
+  }
+}, takes('an http(s) URL'));
+const beacon = z.strictObject({
+  url: beaconUrl,
+  token: nonBlankText().optional(),
+  everyMs: numberWhere('a number of milliseconds, 10000 or more', (v) => v >= 10_000).optional(),
+  instance: textWhere('1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit',
+    (s) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s)).optional(),
+  failOn: noticeList().optional(),
+  stallMs: nonNegative('a number of milliseconds, 0 or more').optional(),
+}, takes('an object ({ url, token?, everyMs?, instance?, failOn?, stallMs? })'));
+
 const mcplAdminShape = { surface: oneOf(['tools', 'utilities']).optional() };
 const mcplAdmin: z.ZodType<Exact<typeof mcplAdminShape>> = z.looseObject(mcplAdminShape, takes('an object'));
 
@@ -2148,6 +2166,33 @@ const modulesShape = {
    * `true` = reply anywhere the agent is subscribed, no status channels.
    */
   notices: either(notices, 'true, false or an object').optional(),
+  /**
+   * Liveness beacon: on a timer, tell a watcher outside this machine that the
+   * host is alive and whether it can work, so that a host that dies, loses
+   * its network or wedges is noticed by its silence (src/beacon.ts). Outage
+   * notices cover the host that is up and can still say what is wrong; this
+   * covers the one that cannot say anything. Off unless set.
+   *
+   * - `url` — where to POST. `<url>` means working, `<url>/fail` up but
+   *   unable to work, `<url>/start` and `<url>/stop` the host's start and
+   *   clean stop. An inference gateway that watches its agents takes these at
+   *   `<gateway>/gate/beacon`; a dead-man's-switch service with ping URLs of
+   *   that shape works too.
+   * - `token` — sent as `Authorization: Bearer` (for a gateway: the agent's
+   *   gateway token, e.g. `"${ANTHROPIC_API_KEY}"` on a host whose key slot
+   *   holds it). Left out, the URL itself is the secret.
+   * - `everyMs` — how often to report (default 60000, 10000 at least).
+   * - `instance` — tells this host apart from another reporting for the same
+   *   agent.
+   * - `failOn` — the alert kinds that mean "cannot work" (default: the kinds
+   *   outage notices reply to: hard-down, spent quota, a dead or rejected
+   *   login, a provider hold).
+   * - `stallMs` — also report failure once work has waited this long with no
+   *   trace of any kind (default 1800000; 0 turns it off).
+   *
+   * Only alert kinds, the host's version and the interval are sent.
+   */
+  beacon: beacon.optional(),
   /**
    * MCPL self-administration. Off by default. When enabled, the agent gets
    * `mcpl_list` / `mcpl_deploy` / `mcpl_restart` / `mcpl_unload` tools to

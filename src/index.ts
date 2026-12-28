@@ -71,6 +71,7 @@ import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV, waitToBeListed } from './fleet-begin.
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
+import { beaconFor, stopBeacon } from './beacon.js';
 import { noticeHomeDirectory } from './modules/notice-home.js';
 import { randomUUID } from 'node:crypto';
 import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
@@ -641,6 +642,10 @@ agents: [agentConfig],
       noticesModule.setKnownServers(finalServers.map((server) => server.id));
       noticesModule.setFramework(framework);
     }
+    // One beacon per process: a session switch points it at the new framework, and it goes on reporting.
+    const beacon = beaconFor(modules.beacon, (startedWith ??= readHostVersions()).host.version);
+    beacon?.setFramework(framework);
+    beacon?.start();
     if (activityModule) {
       activityModule.setFramework(framework);
     }
@@ -923,6 +928,7 @@ async function runPiped(app: AppContext) {
     await new Promise<void>(r => rl.on('close', r));
     app.stopping = true;
     console.log('\nShutting down...');
+    await stopBeacon();
     await stopFramework(app.framework);
     if (restarting) {
       await stopWebUiServer().catch((error: unknown) => {
