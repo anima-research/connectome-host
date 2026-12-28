@@ -54,7 +54,7 @@ export const DEFAULT_EVERY_MS = 60_000;
 export const MIN_EVERY_MS = 10_000;
 /** A watcher has to wait a few intervals before it calls a host silent; past a day that is no watch at all. */
 export const MAX_EVERY_MS = 24 * 3_600_000;
-/** Above the framework's own limit on a provider call that says nothing (about 31 minutes), which ends such a call first. */
+/** Above the least the framework allows a provider call that says nothing (about 31 minutes; more with a large maxTokens). */
 export const DEFAULT_STALL_MS = 45 * 60_000;
 /** Under the shortest interval, so a watcher that hangs costs no report its turn. */
 const SEND_TIMEOUT_MS = 8_000;
@@ -128,6 +128,8 @@ export class Beacon {
   /** When an event arrived with none outstanding before it, while one still is. */
   private pendingAt: number | null = null;
   private outstanding = false;
+  /** Events seen arriving: only the completion of one of these moves the pending clock. */
+  private received = new WeakSet<object>();
   private stopTimer: (() => void) | null = null;
   private started = false;
   private stopped = false;
@@ -216,6 +218,7 @@ export class Beacon {
     this.anyMovedAt = 0;
     this.pendingAt = null;
     this.outstanding = false;
+    this.received = new WeakSet<object>();
   }
 
   /** Say "started", then report on the timer. A second call does nothing. */
@@ -363,13 +366,17 @@ export class Beacon {
       // New work: whoever holds no turn now starts from here, and so does the event if none was outstanding.
       const now = this.now();
       this.sampleHolders(now);
+      if (typeof event.processEvent === 'object' && event.processEvent !== null) this.received.add(event.processEvent);
       const was = this.outstanding;
       this.outstanding = this.processing?.blocker() === 'processing';
       if (this.outstanding && !was) this.pendingAt = now;
     } else if (type === 'process:completed') {
-      // One event done: what is still outstanding starts from here.
+      // One queued event done: what is still outstanding starts from here. The framework also
+      // completes events it never queued (deliveries it coalesces), which say nothing of the queue.
+      const queued = typeof event.processEvent === 'object' && event.processEvent !== null && this.received.delete(event.processEvent);
       this.outstanding = this.processing?.blocker() === 'processing';
-      this.pendingAt = this.outstanding ? this.now() : null;
+      if (!this.outstanding) this.pendingAt = null;
+      else if (queued) this.pendingAt = this.now();
     }
     if (event.type === 'ops:alert') {
       const kind = typeof event.kind === 'string' ? event.kind : '';

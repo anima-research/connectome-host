@@ -317,6 +317,28 @@ describe('liveness beacon', () => {
     }
   });
 
+  test('a completion of an event that was never queued does not move the pending clock', () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    fw.emit({ type: 'process:received', processEvent: { type: 'external-message' } });   // its handler never returns
+    // The framework delivers coalesced channel messages outside its queue: completed, never received.
+    for (let i = 0; i < 6; i++) {
+      r.clock.t += 35_000;
+      fw.emit({ type: 'process:completed', processEvent: { type: 'mcpl-channel-incoming' } });
+      expect(r.beacon.failing()).toEqual(i === 0 ? [] : ['stalled']);
+    }
+  });
+
+  test('a health snapshot that does not say whether the agent\'s call is under way excuses nothing', () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    Object.assign(fw.health, { turnAlive: true, providerAdmission: { heldRequests: 1, providerWaits: [{ model: 'main-model' }] } });
+    r.clock.t += 60_000;
+    expect(r.beacon.failing()).toEqual(['stalled']);
+  });
+
   test('a backlog of events that each complete is not stalled, however long the queue lasts', () => {
     const r = rig({ stallMs: 60_000 });
     const fw = fakeFramework();

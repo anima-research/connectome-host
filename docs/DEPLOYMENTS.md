@@ -539,6 +539,9 @@ What it does not see:
   waiting on a tool may be waiting on a subagent, so while it waits, tool
   activity and other agents' inference count as its progress.
 - A module hung on a tool's result, until another event arrives.
+- A conversation fork hung while what it said is delivered, when a provider
+  wait or a parked wake is also held for it: a fork's calls are not scheduled
+  as its own, so such a hold always reads as holding it.
 
 What it may report falsely:
 
@@ -546,8 +549,10 @@ What it may report falsely:
   `stallMs` for a resident that makes such calls.
 - A provider call that streams nothing visible for longer than `stallMs`
   (tool input sent natively, thinking with no visible deltas). The framework
-  itself ends a call that says nothing after about 31 minutes, so keep
-  `stallMs` above that; the default is.
+  ends a call that says nothing after about 31 minutes at least, longer with
+  a large `maxTokens` (about 53 minutes at 262144) and never with
+  `inferenceBounds: false`. Keep `stallMs` above what applies to the
+  resident; the default clears only the 31 minutes.
 - A turn parked behind a summarizer call that itself runs longer than
   `stallMs`.
 - A subagent run synchronously by an operator's command, which leaves the
