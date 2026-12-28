@@ -26,6 +26,8 @@ export interface Message {
   streaming?: boolean;
   /** The id this page sent the row under, which its stored row carries. */
   sentAs?: string;
+  /** The fleet child that the noted message went to. */
+  toChild?: string;
   /** What became of a message that the record doesn't hold. */
   note?: string;
   /** The row is out of the conversation agent's window as an undone turn's
@@ -57,6 +59,7 @@ export function entryToMessage(e: WelcomeMessageEntry): Message {
     index: e.index,
     timestamp: e.timestamp,
     ...(e.sentAs !== undefined ? { sentAs: e.sentAs } : {}),
+    ...(e.toChild !== undefined ? { toChild: e.toChild } : {}),
     ...(e.undone ? { undone: true } : {}),
   };
 }
@@ -114,6 +117,10 @@ export const parentRules: RowRules = {
     if (incoming.participant === 'assistant' && last?.participant === 'assistant' && last.streaming) {
       keepToolStatus(last, incoming);
       rows[rows.length - 1] = incoming;
+      return;
+    }
+    if (incoming.toChild !== undefined && last?.streaming) {
+      rows.splice(rows.length - 1, 0, incoming);
       return;
     }
     if (incoming.participant === 'user') {

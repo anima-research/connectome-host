@@ -335,6 +335,7 @@ async function createFramework(
         if (c.env !== undefined) entry.env = envText(c.env);
         if (c.subscription !== undefined) entry.subscription = c.subscription;
         if (c.autoRestart !== undefined) entry.autoRestart = c.autoRestart;
+        if (c.noteDirectMessages !== undefined) entry.noteDirectMessages = c.noteDirectMessages;
         return entry;
       });
     }

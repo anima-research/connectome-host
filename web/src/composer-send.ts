@@ -38,15 +38,23 @@ export function unsentNote(wire: Pick<WireClient, 'observerState'>, unsent: stri
 }
 
 /** The frame the host's own chat sends for a text, and the row it shows for
- *  it (null: none, as a command's answer is its row). */
-export function operatorFrame(text: string): { frame: WebUiClientMessage; row: string | null } {
+ *  it (null: none, as a command's answer is its row). `note` is what the page
+ *  shows of whether the host notes a message to this child for its agent;
+ *  where it does, the host's note is the message's only row. */
+export function operatorFrame(text: string, note?: boolean): { frame: WebUiClientMessage; row: string | null } {
   if (text.startsWith('/')) return { frame: { type: 'command', command: text }, row: null };
   const route = parseRoute(text);
-  if (route) return { frame: { type: 'route-to-child', ...route }, row: `→ @${route.childName}: ${route.content}` };
+  if (route) {
+    return {
+      frame: { type: 'route-to-child', ...route, ...(note === undefined ? {} : { note }) },
+      row: note === true ? null : `→ @${route.childName}: ${route.content}`,
+    };
+  }
   return { frame: { type: 'user-message', content: text }, row: text };
 }
 
-function parseRoute(input: string): { childName: string; content: string } | null {
+/** The child an `@child` text is for, and what it says to it. */
+export function parseRoute(input: string): { childName: string; content: string } | null {
   const trimmed = input.trimStart();
   if (!trimmed.startsWith('@') || trimmed.startsWith('@@')) return null;
   const m = /^@([a-zA-Z0-9_.-]+)(?::|\s)\s*([\s\S]+)$/.exec(trimmed);

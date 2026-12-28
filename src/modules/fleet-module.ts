@@ -29,6 +29,7 @@ import { parseCommand } from '../command-name.js';
 import { AGENT_OVERLAY_FILE_ENV, AGENT_OVERLAY_FILE_NAME } from '../mcpl-config.js';
 import { CHILD_AGENT_OVERLAY_FILE_NAME, seedChildAgentOverlay } from '../child-agent-overlay.js';
 import { unknownToolResult } from './unknown-tool.js';
+import { hostNoteMetadata } from '../speaker.js';
 import type { FleetChildWire } from '../web/protocol.js';
 import { INSTALL_ROOT_ENV, isChildEntry, readRecord, writeJsonAtomic, type ChildrenFile } from '../update/contract.js';
 import { PRIVATE_DIR_MODE } from '../update/data-swap.js';
@@ -47,6 +48,7 @@ export const HOST_FORCED_TELEMETRY_EVENTS: readonly string[] = [
   'inference:completed', 'inference:failed', 'inference:aborted', 'inference:exhausted',
   'record:appended', 'record:changed',
 ];
+const NOTED_TEXT_MAX = 8_000;
 const FANNED_OUT_ONLY: ReadonlySet<string> = new Set(['inference:tokens', 'record:appended', 'record:changed']);
 export const CLOCK_SLACK_MS = 60_000;
 const ADOPTION_UNRESOLVED = 'adoption unresolved;';
@@ -92,6 +94,7 @@ export interface AutoStartChild {
   subscription?: string[];
   autoStart?: boolean;
   autoRestart?: boolean;
+  noteDirectMessages?: boolean;
 }
 
 interface LaunchInput {
@@ -129,6 +132,8 @@ interface PersistedChild {
 
 interface PersistedFleetState {
   children: Record<string, PersistedChild>;
+  /** Whether a person's messages to a child are noted, by its name, where a person has chosen. */
+  noteChoices?: Record<string, boolean>;
 }
 
 interface FleetChild {
@@ -241,6 +246,7 @@ export class FleetModule implements Module {
 
   private ctx: ModuleContext | null = null;
   private children = new Map<string, FleetChild>();
+  private noteChoices = new Map<string, boolean>();
   private config: Required<Omit<FleetModuleConfig, 'autoStart' | 'allowedRecipes' | 'childrenFile' | 'monotonic'>>;
   private readonly childrenFile: string | null;
   private autoStartChildren: AutoStartChild[];
@@ -404,7 +410,10 @@ export class FleetModule implements Module {
         ...(c.groupEnded === true ? { groupEnded: true } : {}),
       };
     }
-    this.ctx.setState<PersistedFleetState>({ children: persisted });
+    this.ctx.setState<PersistedFleetState>({
+      children: persisted,
+      ...(this.noteChoices.size > 0 ? { noteChoices: Object.fromEntries(this.noteChoices) } : {}),
+    });
     if (sync) this.storeSync?.();
     return this.writeChildrenFile();
   }
@@ -480,6 +489,7 @@ export class FleetModule implements Module {
     } catch {
       return;
     }
+    this.noteChoices = new Map(Object.entries(state?.noteChoices ?? {}));
     if (!state?.children) return;
 
     this.adopting = true;
@@ -822,6 +832,14 @@ export class FleetModule implements Module {
   async stop(): Promise<void> {
     this.stopping = true;
     for (const child of this.children.values()) this.cancelAutoRestart(child);
+    // A rollback or a checkout since the last write left the choices on the branch it moved from.
+    if (this.noteChoices.size > 0) {
+      try {
+        this.persistState();
+      } catch (err) {
+        console.error(`[fleet] couldn't keep which children's messages are noted: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
 
     if (this.detachMode) {
       // Children's own headless runtimes keep running, since they were spawned
@@ -867,10 +885,11 @@ export class FleetModule implements Module {
         connection: c.connection ?? 0,
         ...(c.agent !== undefined ? { agent: c.agent } : {}),
         ...(detail != null ? { detail } : {}),
+        noted: this.notesMessagesTo(c.name),
       };
     });
     for (const name of this.launchingAutoStart.keys()) {
-      if (!this.children.has(name)) states.push({ name, state: 'starting', connection: 0 });
+      if (!this.children.has(name)) states.push({ name, state: 'starting', connection: 0, noted: this.notesMessagesTo(name) });
     }
     return states;
   }
@@ -1619,6 +1638,47 @@ export class FleetModule implements Module {
    *  line, so its prose is the answer. Its stored row carries `corrId`. */
   textChild(name: string, content: string, corrId?: string): Promise<ToolResult> {
     return this.handleSend({ name, content }, { from: 'console', ...(corrId === undefined ? {} : { corrId }) });
+  }
+
+  /** Whether what a person writes to this child is noted for this host's
+   *  agent: as a person last chose, else as the child's recipe entry says. */
+  notesMessagesTo(name: string): boolean {
+    return this.noteChoices.get(name)
+      ?? this.autoStartChildren.find((c) => c.name === name)?.noteDirectMessages ?? false;
+  }
+
+  /** A person's choice for a child. It goes by the child's name, so it holds
+   *  when the child is launched anew, and no tool of the agent's reaches it. */
+  chooseNotes(name: string, on: boolean): void {
+    if (!this.children.has(name) && !this.launchingAutoStart.has(name)) throw new Error(`no child '${name}'`);
+    const before = this.noteChoices.get(name);
+    this.noteChoices.set(name, on);
+    try {
+      this.persistState(true);
+    } catch (err) {
+      if (before === undefined) this.noteChoices.delete(name);
+      else this.noteChoices.set(name, before);
+      throw err;
+    }
+  }
+
+  /** Tells an agent of this host, in its context, what a person wrote to a
+   *  child past it; whether a note was made. It requests no inference: the
+   *  agent reads the note when it next runs. */
+  noteTextToChild(agentName: string, name: string, content: string): boolean {
+    const cut = content.length > NOTED_TEXT_MAX;
+    const text = cut ? `${content.slice(0, NOTED_TEXT_MAX).replace(/[\uD800-\uDBFF]$/, '')}…` : content;
+    const rest = cut
+      ? ` Only the start of its ${content.length} characters is here: for the rest, ask '${name}' with fleet--send, and read the answer with fleet--peek.` : '';
+    try {
+      return this.ctx?.addMessage('user', [
+        { type: 'text', text: `A person wrote to your fleet child '${name}' directly, in the Web UI. This is for your information; '${name}' answers it.${rest}` },
+        { type: 'text', text },
+      ], { ...hostNoteMetadata('message-to-child'), toChild: name }, { forAgent: agentName }) !== undefined;
+    } catch (err) {
+      console.error(`[fleet] could not note for ${agentName} what a person wrote to "${name}": ${String(err)}`);
+      return false;
+    }
   }
 
   private async handleSend(

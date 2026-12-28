@@ -51,7 +51,7 @@ describe('what the fleet module gives a chat tab', () => {
     await settle();
     expect(statesOf('kid')).toEqual(['starting', 'running']);
     const first = fleet.childStates()[0]!;
-    expect(first).toEqual({ name: 'kid', state: 'running', connection: first.connection });
+    expect(first).toEqual({ name: 'kid', state: 'running', connection: first.connection, noted: false });
 
     seen = [];
     await call('kill', { name: 'kid' });

@@ -161,6 +161,28 @@ function BarButton(props: { onClick(): void; title: string; children: JSX.Elemen
   );
 }
 
+/** Below the message box: whether the parent's agent is told what is written
+ *  to the child. Nothing where the host can't tell it. */
+export function NoteChoice(props: { child: ChildChat; parentName: string; disabled: boolean }) {
+  return (
+    <Show when={props.child.noted() !== undefined}>
+      <label
+        class="mt-1 -mb-2 py-1 max-md:-mb-3 max-md:py-3 w-fit flex items-center gap-2 text-xs text-neutral-400 hover:text-neutral-200 cursor-pointer"
+        title={`${props.parentName} gets a note of each message that anyone sends ${props.child.name} in the Web UI, and reads it when it next runs. Switching this off leaves the notes it already has.`}
+      >
+        <input
+          type="checkbox"
+          class="shrink-0"
+          checked={props.child.noted()}
+          disabled={props.disabled}
+          onChange={(e) => props.child.note(e.currentTarget.checked)}
+        />
+        Let {props.parentName} know what you write to {props.child.name}
+      </label>
+    </Show>
+  );
+}
+
 export function ChildEmpty(props: { child: ChildChat }) {
   const words = (): string => {
     const { name } = props.child;

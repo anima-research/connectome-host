@@ -63,7 +63,12 @@ export function ChatPane(props: {
           onRollback={() => m.storeId && props.actions?.onRollback(m.storeId)}
           onSelect={() => m.storeId && props.actions?.onSelect(m.storeId)}
         >
-          <MessageView msg={m} results={toolResults()} toolUseIds={toolUseIds()} scope={props.scope} />
+          <Show
+            when={m.toChild === undefined}
+            fallback={<ChildNote msg={m} />}
+          >
+            <MessageView msg={m} results={toolResults()} toolUseIds={toolUseIds()} scope={props.scope} />
+          </Show>
         </MessageRow>
       )}</For>
       {props.children}
@@ -192,6 +197,17 @@ function MessageRow(props: {
       </Show>
       {props.children}
     </div>
+  );
+}
+
+/** The host's note to its agent of what was written to a fleet child. */
+function ChildNote(props: { msg: Message }) {
+  const said = (): string => (props.msg.blocks?.[1] as { text?: string } | undefined)?.text ?? props.msg.text;
+  return (
+    <details class="msg-enter text-xs text-neutral-500" title="What was written to this child, which its parent's agent has been told.">
+      <summary class="cursor-pointer truncate hover:text-neutral-300">→ {props.msg.toChild}: {said()}</summary>
+      <div class="mt-1 ml-4 font-mono whitespace-pre-wrap">{props.msg.text}</div>
+    </details>
   );
 }
 

@@ -90,6 +90,19 @@ describe("a fleet child's chat on the page", () => {
     expect(chat.rows[0]).toMatchObject({ storeId: 'r0', index: 0 });
   });
 
+  test('a message says whether the page showed that it would be noted, as chosen here or by another page', () => {
+    openWith();
+    const told = () => { chat.say('x'); return (sent.at(-1) as { note?: boolean }).note; };
+    expect([chat.noted(), told()]).toEqual([undefined, undefined]);
+    chat.setState({ name: 'kid', state: 'running', connection: 1, noted: false });
+    expect(told()).toBe(false);
+    chat.note(true);
+    expect(sent.at(-1)).toEqual({ type: 'note-child-messages', childName: 'kid', on: true });
+    expect([chat.noted(), told()]).toEqual([true, true]);
+    chat.setState({ name: 'kid', state: 'running', connection: 1, noted: false });
+    expect([chat.noted(), told()]).toEqual([false, false]);
+  });
+
   test('a reply streams in place and settles into its stored row, with what each call became', () => {
     openWith(row(0, 'user', 'q'));
     token('let me ');
@@ -613,6 +626,16 @@ describe("the parent's chat, whose rows go by the base's rules", () => {
     parent.live.appendStreamToken('In short');
     parent.store(row(2, 'assistant', 'In short: yes'));
     expect(texts(parent)).toEqual(['user: ONE', 'assistant: I', 'user: TWO', 'assistant: In short: yes']);
+  });
+
+  test('the note of a message to a child stands above a reply under way, which goes on', () => {
+    const parent = parentWith(row(0, 'user', 'q'));
+    parent.live.appendStreamToken('one ');
+    parent.store(row(1, 'user', 'noted: hi', { toChild: 'kid', speaker: 'host · message to child' }));
+    parent.live.appendStreamToken('two');
+    expect(texts(parent)).toEqual(['user: q', 'user: noted: hi', 'assistant: one two']);
+    parent.store(row(2, 'assistant', 'one two'));
+    expect(texts(parent)).toEqual(['user: q', 'user: noted: hi', 'assistant: one two']);
   });
 
   test("a streamed round settles in place with what its calls became, and a welcome drops what the record hasn't got", () => {

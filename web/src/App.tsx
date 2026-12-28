@@ -1,13 +1,13 @@
 import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
 import { produce } from 'solid-js/store';
 import { createWireClient, type WireClient } from './wire';
-import { operatorFrame, sendFromComposer, unsentNote } from './composer-send';
+import { operatorFrame, parseRoute, sendFromComposer, unsentNote } from './composer-send';
 import { createTreeStore, type StreamSource, type UiNode } from './tree';
 import { TreeSidebar } from './TreeSidebar';
 import { createChat, createChildChat, type Chat, type ChildChat } from './chat';
 import { commandRow, entryToMessage, joinNewest, nextMessageId, type Message } from './transcript';
 import { ChatPane, CommandSuggestions } from './ChatPane';
-import { ChildBar, ChildEmpty, ViewTabs, type View } from './AgentTabs';
+import { ChildBar, ChildEmpty, NoteChoice, ViewTabs, type View } from './AgentTabs';
 import { StreamPanel } from './Stream';
 import { formatStreamEvent, withStreamLines, type StreamLine } from '@conhost/web/stream-lines';
 import { UsagePanel } from './Usage';
@@ -394,6 +394,7 @@ export function App() {
     wire.send({ type: 'command', command: `/checkout ${name}` });
   };
 
+  const parentName = (): string => welcome()?.recipe.name ?? 'parent';
   const features = (): Set<string> => new Set(welcome()?.features ?? []);
   const isObserver = (): boolean => wire.observerState() === 'observer';
   const canRollback = (): boolean => features().has('rollback') && !isObserver();
@@ -1112,7 +1113,9 @@ export function App() {
       setStreamLines([]);
       return;
     }
-    const { frame, row } = operatorFrame(text);
+    // Where the host notes an @child message, the note is its only row.
+    const note = isObserver() ? undefined : childChat(parseRoute(text)?.childName)?.noted();
+    const { frame, row } = operatorFrame(text, note);
     if (!sendFromComposer(wire, { setDraft, setUnsent }, text, frame)) return;
     // Who sends is taken to what they sent and to its answer.
     parent.follow();
@@ -1135,6 +1138,9 @@ export function App() {
     if (child) submitToChild(child);
     else submit();
   };
+
+  /** The child that what's in the message box would go to. */
+  const writesTo = (): ChildChat | undefined => shownChild() ?? childChat(parseRoute(draft())?.childName);
 
   /** Why the shown child can't be written to now. */
   const blocked = (): string | undefined => {
@@ -1269,7 +1275,7 @@ export function App() {
           <ViewTabs
             view={mainView()}
             parent={parent}
-            parentName={welcome()?.recipe.name ?? 'parent'}
+            parentName={parentName()}
             chat={shownChildName()}
             childChats={childChats()}
             dry={dryContext() !== null}
@@ -1367,6 +1373,9 @@ export function App() {
                 </Show>
               </div>
             </div>
+            <Show when={!isObserver() && writesTo()} keyed>
+              {(child) => <NoteChoice child={child} parentName={parentName()} disabled={!wire.fullAuthority()} />}
+            </Show>
           </div>
         </main>
 

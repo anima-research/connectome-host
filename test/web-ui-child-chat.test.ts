@@ -19,6 +19,10 @@ describe("a fleet child's chat over the Web UI's socket", () => {
   let calls: unknown[][] = [];
   let panel: (child: string, params: Frame) => Promise<Frame> | Frame;
   let sent: () => Promise<Frame>;
+  let agents: Frame[] = [];
+  let notes = false;
+  let choose: () => void = () => {};
+  let noted: unknown[][] = [];
   const open: Connection[] = [];
 
   const page = () => ({
@@ -38,6 +42,9 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       return panel(child, params);
     },
     textChild: (...text: unknown[]) => { calls.push(['textChild', ...text]); return sent(); },
+    notesMessagesTo: (name: string) => name === 'kid' && notes,
+    chooseNotes: (...choice: unknown[]) => { calls.push(['chooseNotes', ...choice]); choose(); },
+    noteTextToChild: (...note: unknown[]) => { noted.push(note); return true; },
     commandChild: (...command: unknown[]) => { calls.push(['commandChild', ...command]); return sent(); },
     handleToolCall: async (call: { name: string; input: unknown }) => { calls.push([call.name, call.input]); return sent(); },
   };
@@ -50,11 +57,15 @@ describe("a fleet child's chat over the Web UI's socket", () => {
         watch: ['health', 'ops'],
         operations: ['messages', 'ops'],
       },
-      framework: { getAllModules: () => [fleet], getHostModeStatus: () => ({ quiesced: false }) },
+      framework: { getAllModules: () => [fleet], getAllAgents: () => agents, getHostModeStatus: () => ({ quiesced: false }) },
     });
   });
   beforeEach(() => {
     calls = [];
+    noted = [];
+    notes = false;
+    choose = () => {};
+    agents = [{ name: 'parent-agent', getContextManager: () => undefined }];
     states = [{ name: 'kid', state: 'running', connection: 1, agent: 'kid-agent' }];
     panel = () => ({ ok: true, data: page() });
     sent = async () => ({ success: true });
@@ -79,6 +90,8 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       { type: 'request-history', corrId: 'a', beforeIndex: 4 },
       { type: 'route-to-child', childName: 'kid', content: 'x' },
       { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 'a' },
+      { type: 'route-to-child', childName: 'kid', content: 'x', note: false },
+      { type: 'note-child-messages', childName: 'kid', on: true },
       { type: 'fleet-restart', name: 'kid', corrId: 'a' },
       { type: 'command', scope: 'kid', command: '/status', corrId: 'a' },
     ]) expect(isClientMessage(ok), JSON.stringify(ok)).toBe(true);
@@ -87,6 +100,9 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       { type: 'request-history', corrId: 'a', scope: 'local' },
       { type: 'request-history', corrId: 'a', scope: 7, beforeIndex: 4 },
       { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 7 },
+      { type: 'route-to-child', childName: 'kid', content: 'x', note: 'yes' },
+      { type: 'note-child-messages', childName: 'kid' },
+      { type: 'note-child-messages', on: true },
       { type: 'fleet-restart', name: 'kid', corrId: '' },
       { type: 'command', scope: 'kid', command: '/status' },
       { type: 'command', scope: 'local', command: '/status', corrId: 'a' },
@@ -125,6 +141,7 @@ describe("a fleet child's chat over the Web UI's socket", () => {
     const reader = await observer('reader');
     for (const message of [
       { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 'a' },
+      { type: 'note-child-messages', childName: 'kid', on: true },
       { type: 'fleet-stop', name: 'kid' },
       { type: 'command', scope: 'kid', command: '/status', corrId: 'a' },
     ]) {
@@ -210,6 +227,61 @@ describe("a fleet child's chat over the Web UI's socket", () => {
     expect(await c.until('command-result', (f) => f.lines[0].style === 'tool'))
       .toMatchObject({ lines: [{ text: "route failed: child 'kid' has exited" }] });
     expect(c.framesOf('command-result')).toHaveLength(2);
+    expect(noted).toEqual([]);
+  });
+
+  test("where a child's messages are noted, the parent's agent is told of each message a person got through to a child, and its row is the only answer", async () => {
+    notes = true;
+    const c = await operator();
+    const write = (content: string, more: Frame = {}): void =>
+      c.ws.send(JSON.stringify({ type: 'route-to-child', childName: 'kid', content, ...more }));
+    write('from the tab', { corrId: 'n1' });
+    write('by name');
+    await ask(c, { type: 'request-history', corrId: 'h1', scope: 'kid' }, 'history-page');
+    expect(noted).toEqual([['parent-agent', 'kid', 'from the tab'], ['parent-agent', 'kid', 'by name']]);
+    expect(c.framesOf('command-result')).toEqual([]);
+
+    sent = async () => ({ success: false, error: 'gone' });
+    await ask(c, { type: 'route-to-child', childName: 'kid', content: 'lost', corrId: 'n2' }, 'error');
+    write('lost too');
+    expect((await c.until('command-result')).lines).toMatchObject([{ text: '→ @kid: lost too' }, { text: 'route failed: gone' }]);
+    expect(noted).toHaveLength(2);
+
+    sent = async () => ({ success: true });
+    agents = [];
+    write('to no agent');
+    expect((await c.until('command-result', (f) => f.lines.length === 1)).lines).toMatchObject([{ text: '→ @kid: to no agent' }]);
+    expect(noted).toHaveLength(2);
+  });
+
+  test('a message is noted as its page showed, whatever has been chosen by the time it comes or gets through', async () => {
+    const c = await operator();
+    const send = (content: string, note?: boolean) => c.ws.send(JSON.stringify(
+      { type: 'route-to-child', childName: 'kid', content, corrId: content, ...(note === undefined ? {} : { note }) }));
+    send('shown on, now off', true);
+    await host.fence([c]);
+    notes = true;
+    send('shown off, now on', false);
+    await host.fence([c]);
+    sent = async () => { notes = false; return { success: true }; };
+    send('from an older page, chosen on as it came');
+    await host.fence([c]);
+    expect(noted.map((note) => note[2])).toEqual(['shown on, now off', 'from an older page, chosen on as it came']);
+  });
+
+  test("a choice goes to the fleet, and one that isn't kept is told with how the children stand", async () => {
+    const [c, other] = [await operator(), await operator()];
+    c.ws.send(JSON.stringify({ type: 'note-child-messages', childName: 'kid', on: true }));
+    await host.fence([c]);
+    expect(calls).toEqual([['chooseNotes', 'kid', true]]);
+    expect(c.framesOf('error')).toEqual([]);
+
+    choose = () => { throw new Error('disk full'); };
+    c.ws.send(JSON.stringify({ type: 'note-child-messages', childName: 'kid', on: true }));
+    expect((await c.until('error')).message).toBe("The choice for kid wasn't changed: disk full");
+    expect((await c.until('fleet-children')).children).toEqual(states);
+    await host.fence([other]);
+    expect(other.framesOf('fleet-children')).toEqual([]);
   });
 
   test("a command for a child runs there, not here, and only one that wasn't sent is answered", async () => {

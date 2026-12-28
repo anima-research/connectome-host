@@ -290,6 +290,7 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
   const [draft, setDraft] = createSignal('');
   const [state, setState] = createSignal<FleetChildWire | null>(null);
   const [opened, setOpened] = createSignal(false);
+  const [noted, setNoted] = createSignal<boolean>();
   const [reading, setReading] = createSignal(false);
   const [failure, setFailure] = createSignal<Pick<ErrorMessage, 'code' | 'message'> | null>(null);
   let agent: string | undefined;
@@ -403,12 +404,18 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
   const isConnected = (at: FleetChildWire | null): boolean => at?.state === 'running' || at?.state === 'stopping';
 
   return {
-    ...chat, name, draft, setDraft, state, opened, reading, failure, takeEvent, read,
+    ...chat, name, draft, setDraft, state, noted, opened, reading, failure, takeEvent, read,
 
     /** Whether what's written now can reach the child. */
     takes: (): boolean => state()?.state === 'running' || state()?.state === 'unreachable',
     /** Whether an answer with this id is to something this tab asked. */
     asked: (corrId: string | undefined): boolean => corrId?.startsWith(`${name}/`) ?? false,
+
+    /** Choose whether the parent's agent is told what is written to the child. */
+    note: (on: boolean) => {
+      setNoted(on);
+      send({ type: 'note-child-messages', childName: name, on });
+    },
 
     open: () => {
       if (opened()) return;
@@ -422,6 +429,7 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
       const before = state();
       const connected = isConnected(next);
       setState(next);
+      setNoted(next?.noted);
       if (!rejoined && before?.connection === next?.connection && isConnected(before) === connected) return;
       // Events may have been missed: a reply under way may never settle.
       if (!connected) chat.change((list) => { for (const m of list) if (m.streaming) m.note = CUT; });
@@ -493,7 +501,7 @@ export function createChildChat(name: string, send: (message: WebUiClientMessage
         chat.append({ ...commandRow([{ text, style: 'user' }]), sentAs: corrId });
         return;
       }
-      send({ type: 'route-to-child', childName: name, content: text, corrId });
+      send({ type: 'route-to-child', childName: name, content: text, corrId, note: noted() });
       chat.append({ participant: 'user', text, timestamp: Date.now(), sentAs: corrId });
     },
   };
