@@ -500,16 +500,21 @@ the host it watches.
   credential. A subagent's alert is not counted: it is that subagent's
   condition, and the host goes on working. The credential's condition belongs
   to the process, so it is still reported after a session switch.
-- An agent has held a turn for `stallMs` (default 30 minutes) with no
-  inference or tool trace to show it moving. This is reported as `stalled`: a
-  provider stream that hangs without a byte, a tool call that never returns,
-  a turn stuck while it is put together or while what it said is delivered.
-  Other activity does not reset the clock, so a stuck resident that people
-  keep writing to is still stalled. A resident with nothing to do is not,
+- An agent has held a turn for `stallMs` (default 30 minutes) with nothing to
+  show the turn moving. This is reported as `stalled`: a provider stream that
+  hangs without a byte, a tool call that never returns, a turn stuck while it
+  is put together or while what it said is delivered, an event a module never
+  finishes handling. Each agent's turn has its own clock, moved by that
+  agent's own inference traces, so neither another agent's work nor people
+  writing to a stuck resident hides the stall. An agent waiting on a tool is
+  the exception: it may be waiting on a subagent, so anyone's inference or
+  tool activity counts for it. A resident with nothing to do is not stalled,
   however long it is quiet, and neither is one kept waiting on purpose (a
-  retry, a budget hold, a provider's stated wait). A single tool call that
-  runs longer than `stallMs` in silence is: raise `stallMs` for a resident
-  that makes such calls, or set it to `0` to turn the check off.
+  retry, a budget hold, a provider hold on its own request). A single tool
+  call that runs longer than `stallMs` in silence is: raise `stallMs` for a
+  resident that makes such calls, or set it to `0` to turn the check off. One
+  known false alarm: a turn parked behind a summarizer call that itself runs
+  longer than `stallMs`.
 - A session switch stopped the old session and no new one has been running
   for a minute, reported as `no-session`: the switch failed, and the host is
   up with nothing in it. Until the new session runs, the host goes on
@@ -517,9 +522,11 @@ the host it watches.
   recovered by its switch.
 
 `failOn` is for kinds that close: by a `-clear` alert, by a turn that
-completes, or (`mcpl-down`) by the server coming back. `provider-wait` and
-`credential-unsaved` have no such close here, and would hold the host in
-`/fail` until its next session.
+completes, or (`mcpl-down`) by the server coming back. `provider-wait` has
+no such close and would hold the host in `/fail` until its next session.
+`credential-unsaved` does close, but it is forgotten at a session switch:
+what carries over is the credential's main condition, and this is a
+separate flag.
 
 A wedged event loop needs no check of its own: the timer stops with it.
 

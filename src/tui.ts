@@ -3125,6 +3125,7 @@ export async function runTui(app: AppContext): Promise<void> {
       await settled();
       resolveExit?.();
     }, async (error) => {
+      await told;
       await settled();
       rejectExit?.(error);
     });

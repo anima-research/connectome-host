@@ -14,15 +14,21 @@ type Listener = (event: Record<string, unknown>) => void;
 function fakeFramework(replayed: Array<Record<string, unknown>> = []) {
   const listeners = new Set<Listener>();
   const raised: Array<{ kind: string; agent: string; message: string }> = [];
-  const agent = { state: { status: 'idle' } };
+  const agent = { name: 'kr', model: 'main-model', state: { status: 'idle' } };
+  const helper = { name: 'helper', model: 'main-model', state: { status: 'idle' } };
+  const free = () => ({ cooldownUntil: null, hostHold: false, heldRequests: 0, providerWaits: [] as Array<{ model: string }> });
   /** What the health snapshot says of the agent beyond its status. */
-  const health: Record<string, unknown> = { turnAlive: false, retrying: null, budgetHold: null, providerAdmission: { cooldownUntil: null, hostHold: false, providerWaits: [] } };
+  const health: Record<string, unknown> = { turnAlive: false, retrying: null, budgetHold: null, providerAdmission: free() };
   return {
     agent,
+    helper,
     health,
     raised,
-    getAllAgents: () => [agent],
-    healthSnapshot: () => ({ agents: [{ name: 'kr', status: agent.state.status, ...health }] }),
+    getAllAgents: () => [agent, helper],
+    healthSnapshot: () => ({ agents: [
+      { name: 'kr', status: agent.state.status, ...health },
+      { name: 'helper', status: helper.state.status, turnAlive: false, retrying: null, budgetHold: null, providerAdmission: free() },
+    ] }),
     notifyOpsAlert(kind: string, agentName: string, message: string) { raised.push({ kind, agent: agentName, message }); },
     onTrace(listener: Listener, options?: { replay?: boolean }) {
       if (options?.replay) for (const event of replayed) listener(event);
@@ -164,6 +170,7 @@ describe('liveness beacon', () => {
     fw.emit({ type: 'mcpl:server-reconnected', serverId: 'zulip' });
     expect(r.beacon.failing()).toEqual(['mcpl-down']);          // gitlab is still down
     fw.emit({ type: 'module:added', moduleName: 'gitlab-tools' });  // some other module
+    fw.emit({ type: 'module:added', moduleName: 'gitlab' });        // nor one that only shares the server's id
     expect(r.beacon.failing()).toEqual(['mcpl-down']);
     fw.emit({ type: 'module:added', moduleName: 'mcpl:gitlab' });   // a server's module carries the prefix
     expect(r.beacon.failing()).toEqual([]);
@@ -247,8 +254,54 @@ describe('liveness beacon', () => {
       fw.emit(alert('beacon-refused'));
     }
     expect(r.beacon.failing()).toEqual(['stalled']);
-    fw.emit({ type: 'tool:completed', agentName: 'kr' });
+    fw.emit({ type: 'inference:tokens', agentName: 'kr' });
     expect(r.beacon.failing()).toEqual([]);
+  });
+
+  test("another agent's turns do not hide a hung one, unless the hung one is waiting on a tool", () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    fw.agent.state.status = 'streaming';
+    fw.emit({ type: 'inference:started', agentName: 'kr' });
+    // A second agent takes a turn every 30 s, with tools, a retry wait and a late dropped result.
+    const others = () => {
+      fw.helper.state.status = 'streaming';
+      fw.emit({ type: 'inference:started', agentName: 'helper' });
+      fw.emit({ type: 'inference:waiting', agentName: 'helper' });
+      fw.emit({ type: 'tool:started' });
+      fw.emit({ type: 'tool:completed' });
+      fw.emit({ type: 'tool:result_dropped' });
+      fw.emit({ type: 'inference:completed', agentName: 'helper' });
+      fw.helper.state.status = 'idle';
+    };
+    for (let i = 0; i < 2; i++) { r.clock.t += 30_000; others(); }
+    expect(r.beacon.failing()).toEqual(['stalled']);
+    fw.emit({ type: 'inference:tokens', agentName: 'kr' });
+    expect(r.beacon.failing()).toEqual([]);
+
+    // Waiting on a tool, it may be waiting on that very agent: the helper's work counts for it.
+    fw.agent.state.status = 'waiting_for_tools';
+    for (let i = 0; i < 4; i++) { r.clock.t += 30_000; others(); }
+    expect(r.beacon.failing()).toEqual([]);
+    r.clock.t += 60_000;                                        // and when nobody moves at all, it is stalled
+    expect(r.beacon.failing()).toEqual(['stalled']);
+  });
+
+  test('an event a module never finishes handling is stalled, and later messages do not start its clock again', () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    r.clock.t += 3_600_000;
+    expect(r.beacon.failing()).toEqual([]);
+    fw.emit({ type: 'process:received', processEvent: { type: 'external-message' } });   // never completed
+    r.clock.t += 61_000;
+    expect(r.beacon.failing()).toEqual(['stalled']);
+    for (let i = 0; i < 3; i++) {
+      r.clock.t += 30_000;
+      fw.emit({ type: 'process:received', processEvent: { type: 'external-message' } });
+      expect(r.beacon.failing()).toEqual(['stalled']);
+    }
   });
 
   test('an agent that reads idle and still holds its turn is mid-turn; one kept waiting on purpose is not', () => {
@@ -260,19 +313,26 @@ describe('liveness beacon', () => {
     fw.emit({ type: 'inference:completed', agentName: 'kr' });
     r.clock.t += 60_000;
     expect(r.beacon.failing()).toEqual(['stalled']);
-    for (const waiting of [
-      { retrying: { until: 1 } }, { budgetHold: { since: 1 } },
-      { providerAdmission: { cooldownUntil: 1, hostHold: false, providerWaits: [] } },
-      { providerAdmission: { cooldownUntil: null, hostHold: true, providerWaits: [] } },
-      { providerAdmission: { cooldownUntil: null, hostHold: false, providerWaits: [{ model: 'm' }] } },
-    ]) {
+    const admission = (over: Record<string, unknown>) => ({ providerAdmission: { cooldownUntil: null, hostHold: false, heldRequests: 0, providerWaits: [], ...over } });
+    const after = (over: Record<string, unknown>) => {
       const held = rig({ stallMs: 60_000 });
       const fw2 = fakeFramework();
       held.beacon.setFramework(fw2 as never);
-      Object.assign(fw2.health, { turnAlive: true }, waiting);
+      Object.assign(fw2.health, { turnAlive: true }, over);
       held.clock.t += 3_600_000;
-      expect(held.beacon.failing()).toEqual([]);
-    }
+      return held.beacon.failing();
+    };
+    // Kept on purpose: a retry's wait, a budget hold, a provider hold with this agent's request in it, a wait on its own model.
+    for (const waiting of [
+      { retrying: { until: 1 } }, { budgetHold: { since: 1 } },
+      admission({ cooldownUntil: 1, heldRequests: 1 }), admission({ hostHold: true, heldRequests: 2 }),
+      admission({ providerWaits: [{ model: 'main-model' }] }), admission({ providerWaits: [{ model: '*' }] }),
+    ]) expect(after(waiting)).toEqual([]);
+    // Not this turn's: a wait on another model (a summarizer's, or one the agent left), a hold with no request of its own in it.
+    for (const elsewhere of [
+      admission({ providerWaits: [{ model: 'summary-model' }] }),
+      admission({ cooldownUntil: 1 }), admission({ hostHold: true }),
+    ]) expect(after(elsewhere)).toEqual(['stalled']);
   });
 
   test("a session switch follows the new framework; the credential's condition is the process's and carries over", async () => {
@@ -315,6 +375,22 @@ describe('liveness beacon', () => {
     expect(first.listeners.size).toBe(0);
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/');                     // a healthy host between its sessions
+
+    // One that was failing only as stalled goes on saying so through the gap.
+    const stuck = rig({ stallMs: 60_000 });
+    const hung = fakeFramework();
+    stuck.beacon.setFramework(hung as never);
+    stuck.beacon.sessionStarted();
+    hung.agent.state.status = 'streaming';
+    stuck.clock.t += 60_000;
+    expect(stuck.beacon.failing()).toEqual(['stalled']);
+    stuck.beacon.detach();
+    expect(stuck.beacon.failing()).toEqual(['stalled']);
+    stuck.clock.t += NO_SESSION_GRACE_MS;
+    expect(stuck.beacon.failing()).toEqual(['no-session', 'stalled']);
+    stuck.beacon.setFramework(fakeFramework() as never);
+    stuck.beacon.sessionStarted();
+    expect(stuck.beacon.failing()).toEqual([]);
     r.clock.t += NO_SESSION_GRACE_MS - 1_000;
     // The switch is tried again and fails again, after its framework was made and before it started.
     r.beacon.setFramework(fakeFramework() as never);

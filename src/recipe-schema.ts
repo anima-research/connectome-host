@@ -2190,12 +2190,12 @@ const modulesShape = {
    *   outage notices reply to: hard-down, spent quota, a dead or rejected
    *   login). Counted for the host's own agent, its MCPL servers and its
    *   credential; a subagent's alert is not the host's condition.
-   * - `stallMs` — also report failure (`stalled`) once an agent has been
-   *   mid-turn this long with no trace of any kind (default 1800000; 0 turns
-   *   it off).
+   * - `stallMs` — also report failure (`stalled`) once an agent has held a
+   *   turn this long with nothing to show the turn moving (default 1800000;
+   *   0 turns it off).
    *
    * A path's trailing slash is dropped and a query stays after the state.
-   * A watcher that answers a report with a 4xx raises the host's own
+   * A watcher that refuses a report (a 4xx other than 408 and 429) raises the host's own
    * `beacon-refused` alert, since it may not know the host exists.
    *
    * Only alert kinds, the host's version and the interval are sent.

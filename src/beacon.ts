@@ -25,8 +25,8 @@
  *
  * "Cannot work" is three things. The open `ops:alert` kinds of this host's
  * agent, its components and its credential, limited to those in `failOn`.
- * `stalled`: an agent holds a turn and no inference or tool trace has shown
- * it moving for `stallMs`. `no-session`: a session switch stopped the old
+ * `stalled`: an agent holds a turn and none of its own inference traces (or,
+ * while it waits on a tool, anyone's) has shown it moving for `stallMs`. `no-session`: a session switch stopped the old
  * session and no new one has started. A
  * wedged event loop needs no detecting: the timer stops with it, and the
  * watcher hears silence.
@@ -46,7 +46,7 @@ export interface BeaconConfig {
   instance?: string;
   /** Alert kinds that mean "cannot work". Default: the kinds outage notices reply to. */
   failOn?: string[];
-  /** Report `stalled` once an agent has been mid-turn this long with no trace at all. Default 1800000; 0 turns it off. */
+  /** Report `stalled` once an agent has held a turn this long with nothing to show the turn moving. Default 1800000; 0 turns it off. */
   stallMs?: number;
 }
 
@@ -62,7 +62,7 @@ const STOP_TIMEOUT_MS = 2_000;
 /** Of which a report still on its way gets this much to land first. */
 const STOP_WAIT_IN_FLIGHT_MS = 1_000;
 /** Traces that say a request was put off, not that a turn moved. */
-const NOT_PROGRESS: ReadonlySet<string> = new Set(['inference:request_stale', 'inference:request_dropped']);
+const NOT_PROGRESS: ReadonlySet<string> = new Set(['inference:request_stale', 'inference:request_dropped', 'tool:result_dropped']);
 /** A session switch has this long between its two sessions before the host reports `no-session`. */
 export const NO_SESSION_GRACE_MS = 60_000;
 /** The host's own alert for a watcher that refuses its reports. */
@@ -91,7 +91,7 @@ export interface BeaconDeps {
 }
 
 type TraceSource = Pick<AgentFramework, 'onTrace'> & Partial<Pick<AgentFramework, 'getQueueDepth'>> & {
-  getAllAgents?: () => Array<{ state: { status: string } }>;
+  getAllAgents?: () => Array<{ name?: string; model?: string; state: { status: string } }>;
   healthSnapshot?: () => Record<string, unknown>;
   notifyOpsAlert?: (kind: string, agentName: string, message: string, data?: Record<string, unknown>) => void;
 };
@@ -116,8 +116,17 @@ export class Beacon {
   private carried: string[] = [];
   private unsubscribe: (() => void) | null = null;
   private processing: ProcessingFollow | null = null;
-  /** When a turn was last seen to move, or the host last seen with none. */
-  private movedAt: number;
+  /** When this framework was taken up: no clock below starts earlier. */
+  private sinceAt: number;
+  /** Per agent, when its own inference traces last showed its turn moving. */
+  private readonly moved = new Map<string, number>();
+  /** Per agent, when it was last seen holding no turn: time before that is not its turn's. */
+  private readonly free = new Map<string, number>();
+  /** When any agent's turn last moved, or any tool did. */
+  private anyMovedAt = 0;
+  /** When an event arrived with none outstanding before it, while one still is. */
+  private pendingAt: number | null = null;
+  private outstanding = false;
   private stopTimer: (() => void) | null = null;
   private started = false;
   private stopped = false;
@@ -126,6 +135,10 @@ export class Beacon {
   private refused: number | null = null;
   /** Whether the framework followed now has been told. */
   private refusalRaised = false;
+  /** A refusal some framework was told of ended with none followed: the next one is told, for what carries it across sessions. */
+  private clearOwed = false;
+  /** Whether any framework was told of the refusal now lasting. */
+  private everRaised = false;
   /** Reports sent and not yet answered, each with what gives it up. */
   private readonly inFlight = new Map<Promise<void>, AbortController>();
 
@@ -144,7 +157,7 @@ export class Beacon {
     this.agentName = deps.agentName;
     this.credential = deps.credential ?? (() => null);
     this.urls = reportUrls(config.url);
-    this.movedAt = this.now();
+    this.sinceAt = this.now();
   }
 
   /**
@@ -158,12 +171,13 @@ export class Beacon {
   setFramework(framework: TraceSource): void {
     this.letGo();
     this.framework = framework;
-    this.movedAt = this.now();
+    this.sinceAt = this.now();
     this.processing = followProcessing(framework);
     this.unsubscribe = framework.onTrace((event: TraceEvent) => this.onTrace(event as unknown as Record<string, unknown>), { replay: true });
     // A framework has only its own traces: one that came after the watcher began to refuse is told now.
     this.refusalRaised = false;
     if (this.refused !== null) this.raiseRefusal();
+    else if (this.clearOwed) this.clearOwed = !this.alert(`${REFUSED_KIND}-clear`, 'the watcher takes this host\'s liveness reports again');
   }
 
   /** The session `setFramework` gave is running: the gap a switch opened is over. */
@@ -196,6 +210,11 @@ export class Beacon {
     this.processing = null;
     this.framework = null;
     this.open.clear();
+    this.moved.clear();
+    this.free.clear();
+    this.anyMovedAt = 0;
+    this.pendingAt = null;
+    this.outstanding = false;
   }
 
   /** Say "started", then report on the timer. A second call does nothing. */
@@ -228,7 +247,7 @@ export class Beacon {
       clearTimeout(limit);
       for (const giveUp of this.inFlight.values()) giveUp.abort();
     }
-    await this.send('stop', Math.max(STOP_TIMEOUT_MS - (Date.now() - began), STOP_TIMEOUT_MS - STOP_WAIT_IN_FLIGHT_MS));
+    await this.send('stop', Math.max(STOP_TIMEOUT_MS - (Date.now() - began), 250));
   }
 
   /** The kinds that make this host unable to work now, `stalled` among them. */
@@ -241,50 +260,80 @@ export class Beacon {
     let credential: string | null = null;
     try { credential = this.credential(); } catch { /* a monitor that cannot say is not a failure of the host */ }
     if (credential !== null && this.failOn.has(credential)) kinds.add(credential);
-    if (this.stallMs > 0) {
-      // With no turn, time does not count toward a stall: the next turn starts its own clock.
-      if (!this.midTurn()) this.movedAt = this.now();
-      else if (this.now() - this.movedAt >= this.stallMs) kinds.add('stalled');
-    }
+    if (this.stallMs > 0 && this.stalled()) kinds.add('stalled');
     if (this.detachedAt !== null) {
-      for (const kind of this.carried) if (kind !== 'stalled') kinds.add(kind);
+      for (const kind of this.carried) kinds.add(kind);
       if (this.now() - this.detachedAt >= NO_SESSION_GRACE_MS) kinds.add('no-session');
     }
     return [...kinds].sort();
   }
 
-  /** Whether there is work under way: an event not yet dispatched, or an agent holding a turn. */
-  private midTurn(): boolean {
-    return this.processing?.blocker() === 'processing' || this.agentHoldsTurn();
+  /**
+   * Whether work is under way and has stopped moving for `stallMs`.
+   *
+   * Each agent that holds a turn has its own clock, moved by its own
+   * inference traces: another agent's turn, a subagent's, says nothing of a
+   * turn that hangs. The one exception is an agent waiting on a tool, which
+   * may be waiting on exactly that other agent, and tool traces mostly do not
+   * name theirs: while it waits, anyone's inference or tool trace moves its
+   * clock. Time an agent spent holding no turn is not counted.
+   *
+   * An event that arrived and is not dispatched yet has no agent: its clock
+   * starts when it arrived with nothing outstanding before it, and anyone's
+   * progress moves it.
+   */
+  private stalled(): boolean {
+    const now = this.now();
+    const holders = this.sampleHolders(now);
+    for (const holder of holders) {
+      const at = Math.max(this.sinceAt, this.free.get(holder.name) ?? 0, this.moved.get(holder.name) ?? 0, holder.onTool ? this.anyMovedAt : 0);
+      if (now - at >= this.stallMs) return true;
+    }
+    if (this.processing?.blocker() === 'processing') {
+      return now - Math.max(this.sinceAt, this.pendingAt ?? 0, this.anyMovedAt) >= this.stallMs;
+    }
+    this.outstanding = false;
+    this.pendingAt = null;
+    return false;
   }
 
   /**
-   * Whether an agent holds a turn. Its state says so while it infers, streams
-   * or waits on a tool. It reads `idle` while the turn is put together and
-   * while what it said is delivered, where the framework's health snapshot
-   * still shows the turn alive. A turn kept for a retry, a budget hold or a
-   * provider's stated wait is waiting on purpose and is not counted. Process
-   * events do not say: the framework closes one at dispatch, before the
-   * inference or the tool it started has run.
+   * The agents that hold a turn now; each that holds none is noted as free
+   * at `now`. An agent's state says it holds one while it infers, streams or
+   * waits on a tool. It reads `idle` while the turn is put together and while
+   * what it said is delivered, where the framework's health snapshot still
+   * shows the turn alive. A turn kept on purpose is not held in this sense: a
+   * retry's wait, a budget hold, or a provider hold that holds this agent's
+   * own request (a hold with a request of its in it, or a stated wait on its
+   * own model; a wait on another model, a summarizer's say, does not hold
+   * the turn). Process events do not say: the framework closes one at
+   * dispatch, before the inference or the tool it started has run.
    */
-  private agentHoldsTurn(): boolean {
+  private sampleHolders(now: number): Array<{ name: string; onTool: boolean }> {
     const framework = this.framework;
-    if (!framework) return false;
+    if (!framework) return [];
+    const holders: Array<{ name: string; onTool: boolean }> = [];
     try {
-      if (framework.getAllAgents?.().some((agent) => agent.state.status !== 'idle')) return true;
-      const agents = framework.healthSnapshot?.().agents;
-      if (!Array.isArray(agents)) return false;
-      return agents.some((each: unknown) => {
-        const agent = (each ?? {}) as { turnAlive?: unknown; retrying?: unknown; budgetHold?: unknown; providerAdmission?: unknown };
-        if (agent.turnAlive !== true) return false;
-        if (agent.retrying != null || agent.budgetHold != null) return false;
-        const admission = (agent.providerAdmission ?? {}) as { cooldownUntil?: unknown; hostHold?: unknown; providerWaits?: unknown };
-        return admission.cooldownUntil == null && admission.hostHold !== true &&
-          !(Array.isArray(admission.providerWaits) && admission.providerWaits.length > 0);
+      const agents = framework.getAllAgents?.() ?? [];
+      const health = new Map<string, Record<string, unknown>>();
+      const listed = framework.healthSnapshot?.().agents;
+      if (Array.isArray(listed)) {
+        for (const each of listed) {
+          const name = (each as { name?: unknown } | null)?.name;
+          if (typeof name === 'string') health.set(name, each as Record<string, unknown>);
+        }
+      }
+      agents.forEach((agent, index) => {
+        const name = typeof agent.name === 'string' ? agent.name : `#${index}`;
+        const status = agent.state.status;
+        const holds = status !== 'idle' || heldAlive(health.get(name), agent.model);
+        if (holds) holders.push({ name, onTool: status === 'waiting_for_tools' || status === 'ready' });
+        else this.free.set(name, now);
       });
     } catch {
-      return false;
+      return [];
     }
+    return holders;
   }
 
   state(): 'ok' | 'fail' {
@@ -296,9 +345,22 @@ export class Beacon {
     // Only a turn's own traces show it moving. Anything else (a message that arrived for a
     // stuck agent, the framework putting its request off again, a server's chatter) would keep
     // a hung turn from ever reading as stalled. New work marks the start when no turn was held.
-    if ((type.startsWith('inference:') || type.startsWith('tool:')) && !NOT_PROGRESS.has(type)) this.movedAt = this.now();
-    else if (type === 'process:received' && !this.agentHoldsTurn()) this.movedAt = this.now();
     const agent = typeof event.agentName === 'string' ? event.agentName : '';
+    if ((type.startsWith('inference:') || type.startsWith('tool:')) && !NOT_PROGRESS.has(type)) {
+      const now = this.now();
+      this.anyMovedAt = now;
+      if (agent && type.startsWith('inference:')) this.moved.set(agent, now);
+    } else if (type === 'process:received') {
+      // New work: whoever holds no turn now starts from here, and so does the event if none was outstanding.
+      const now = this.now();
+      this.sampleHolders(now);
+      const was = this.outstanding;
+      this.outstanding = this.processing?.blocker() === 'processing';
+      if (this.outstanding && !was) this.pendingAt = now;
+    } else if (type === 'process:completed') {
+      this.outstanding = this.processing?.blocker() === 'processing';
+      if (!this.outstanding) this.pendingAt = null;
+    }
     if (event.type === 'ops:alert') {
       const kind = typeof event.kind === 'string' ? event.kind : '';
       if (!kind || kind === REFUSED_KIND || kind === `${REFUSED_KIND}-clear`) return;
@@ -315,8 +377,8 @@ export class Beacon {
     } else if (event.type === 'mcpl:server-reconnected' || event.type === 'module:added') {
       // nor for a component that came back
       // a server's module is named `mcpl:<id>`; its alert is open under the id
-      const id = typeof event.serverId === 'string' ? event.serverId
-        : typeof event.moduleName === 'string' ? event.moduleName.replace(/^mcpl:/, '') : '';
+      const id = type === 'mcpl:server-reconnected' ? (typeof event.serverId === 'string' ? event.serverId : '')
+        : typeof event.moduleName === 'string' && event.moduleName.startsWith('mcpl:') ? event.moduleName.slice('mcpl:'.length) : '';
       if (id) for (const kind of COMPONENT_KINDS) this.open.delete(`${kind}\0${id}`);
     }
   }
@@ -353,7 +415,10 @@ export class Beacon {
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (this.unreachable || this.refused !== null) this.log('[beacon] the watcher takes reports again');
-        if (this.refused !== null && this.refusalRaised) this.alert(`${REFUSED_KIND}-clear`, 'the watcher takes this host\'s liveness reports again');
+        if (this.refused !== null && (this.refusalRaised || this.everRaised)) {
+          this.clearOwed = !this.alert(`${REFUSED_KIND}-clear`, 'the watcher takes this host\'s liveness reports again');
+        }
+        this.everRaised = false;
         this.unreachable = false;
         this.refused = null;
         this.refusalRaised = false;
@@ -401,6 +466,7 @@ export class Beacon {
   private raiseRefusal(): void {
     if (this.refused === null || this.refusalRaised) return;
     this.refusalRaised = this.alert(REFUSED_KIND, this.refusalText(this.refused), { status: this.refused });
+    this.everRaised ||= this.refusalRaised;
   }
 
   /** Raise an alert on the framework followed now. False when there is none to raise it on. */
@@ -425,6 +491,16 @@ export class Beacon {
     }
     return text.replace(/[\u0000-\u001f\u007f]+/g, ' ');
   }
+}
+
+/** Whether a health snapshot's agent holds a live turn that nothing is holding back on purpose. */
+function heldAlive(health: Record<string, unknown> | undefined, model: string | undefined): boolean {
+  if (!health || health.turnAlive !== true) return false;
+  if (health.retrying != null || health.budgetHold != null) return false;
+  const admission = (health.providerAdmission ?? {}) as { heldRequests?: unknown; providerWaits?: unknown };
+  if (typeof admission.heldRequests === 'number' && admission.heldRequests > 0) return false;
+  const waits = Array.isArray(admission.providerWaits) ? admission.providerWaits as Array<{ model?: unknown } | null> : [];
+  return !waits.some((wait) => wait?.model === '*' || (model !== undefined && wait?.model === model));
 }
 
 /**

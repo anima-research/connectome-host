@@ -873,8 +873,7 @@ async function runPiped(app: AppContext) {
     }
     // The watcher is told while the framework stops: the report costs the stop no time.
     const told = stopBeacon();
-    await stopFramework(app.framework);
-    await told;
+    try { await stopFramework(app.framework); } finally { await told; }
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
     return;
@@ -939,8 +938,7 @@ async function runPiped(app: AppContext) {
     app.stopping = true;
     console.log('\nShutting down...');
     const told = stopBeacon();
-    await stopFramework(app.framework);
-    await told;
+    try { await stopFramework(app.framework); } finally { await told; }
     if (restarting) {
       await stopWebUiServer().catch((error: unknown) => {
         terminal.say(`[webui] closing the Web UI's server for the restart failed: ${error instanceof Error ? error.message : String(error)}`);
