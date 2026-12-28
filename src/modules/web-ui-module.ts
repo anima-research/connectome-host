@@ -19,10 +19,6 @@ import { WorkspaceReadError } from '@animalabs/agent-framework';
 import { unknownToolResult } from './unknown-tool.js';
 import { workspaceReadFields } from '../workspace-read-result.js';
 import { VIEWER_SHOWS_MOUNTS, namesOutsideMounts } from '../workspace-mounts.js';
-import { audienceOf, storedInjectionMarkOf } from '@animalabs/agent-framework';
-import { continuesBody } from '@animalabs/context-manager';
-import { storedInjectionLabel } from '../stored-injection.js';
-import { speakerOf } from '../speaker.js';
 import { retractionMarksRows } from '../state/turn-trace.js';
 import type { ServerWebSocket } from 'bun';
 import { existsSync } from 'node:fs';
@@ -51,7 +47,7 @@ import { AgentTreeReducer, type AgentTreeSnapshot } from '../state/agent-tree-re
 import { FleetTreeAggregator } from '../state/fleet-tree-aggregator.js';
 import { TurnInterrupts, interruptAgents, interruptSubagents } from '../state/turn-interrupt.js';
 import type { FleetModule } from './fleet-module.js';
-import type { WireEvent } from './fleet-types.js';
+import type { RecordAppendedEvent, WireEvent } from './fleet-types.js';
 import {
   WEB_PROTOCOL_VERSION,
   isChildScope,
@@ -71,11 +67,15 @@ import {
   type HostModeSnapshot,
   type RollbackMessage,
   type SuppressMessage,
+  type RouteToChildMessage,
+  type FleetStopMessage,
+  type FleetRestartMessage,
   type HostQuiesceMessage,
   type HostResumeMessage,
   type RequestOperatorLogMessage,
   type OperatorLogEntryWire,
   type UndoneMarksMessage,
+  type FleetChildWire,
   HISTORY_PAGE_MAX,
 } from '../web/protocol.js';
 import {
@@ -109,7 +109,20 @@ import {
   PanelError,
   type PanelAppRef,
   type McplLiveServer,
+  type ChildHistoryPage,
 } from '../web/panel-data.js';
+import {
+  HISTORY_PAGE_DEFAULT,
+  coalesceAndFlatten,
+  markUndone,
+  readHistory,
+  sliceUtf8,
+  toWireEntry,
+  undoneRowIds,
+  type MessageLike,
+  type UndoneReadableCm,
+  type WindowCapableCm,
+} from '../web/history.js';
 import { loadRecipeDetailed } from '../recipe.js';
 import { isSwitchQuiesce } from '../update/contract.js';
 import { hostUpdate } from '../update/update.js';
@@ -219,7 +232,7 @@ function refusalReply(
     case 'fleet-restart':
     case 'cancel-subagent': {
       const text = refusal(`${message.type} ${message.name}`);
-      return text ? { type: 'command-result', lines: [{ text, style: 'tool' }] } : null;
+      return text ? { type: 'command-result', ...echoed(message), lines: [{ text, style: 'tool' }] } : null;
     }
     case 'host-quiesce':
     case 'host-resume': {
@@ -238,6 +251,11 @@ function refusalReply(
     }
   }
 }
+
+const echoed = (message: object): { corrId?: string } => {
+  const { corrId } = message as { corrId?: string };
+  return corrId === undefined ? {} : { corrId };
+};
 
 /** A Release frame's corrId, for an error that refuses the frame before it
  *  is read (a malformed one, an observer's), so the answer row it sent ends
@@ -336,10 +354,9 @@ function panelParamsFromUrl(url: URL): Record<string, unknown> {
 
 const WELCOME_HISTORY_LIMIT = 200;
 const AUTOSTART_RECORD_WAIT_MS = 1_000;
-const HISTORY_PAGE_DEFAULT = 200;
-const HISTORY_READ_BACK_WINDOWS = 10;
 
 export { buildContextCoverageSnapshot, type ContextCoverageSnapshot } from '../web/panel-data.js';
+export { toWireEntry, undoneRowIds, type UndoneReadableCm } from '../web/history.js';
 
 interface SurgeryCapableFramework {
   rollbackToMessage?: (
@@ -368,18 +385,6 @@ interface SurgeryCapableFramework {
   recordOperatorAction?: (entry: Omit<OperatorLogEntryWire, 'at'>) => unknown;
   getOperatorLog?: (opts?: { limit?: number }) => OperatorLogEntryWire[];
   getOperatorLogPath?: () => string | undefined;
-}
-
-interface WindowCapableCm {
-  getMessageCount(): number;
-  getMessageWindow(
-    offset: number,
-    limit: number,
-    opts?: { resolveBlobs?: boolean; alignToBodyGroups?: boolean },
-  ): { messages: unknown[]; startIndex: number; totalCount: number };
-  onMessage?(listener: (event: { type: string; message?: unknown }) => void): () => void;
-  /** Where a row stands in the agent's window (#291): 'in', 'out', 'undone' or 'absent'. */
-  windowStatusOf?(id: string): string;
 }
 
 const DEFAULT_HOST = '0.0.0.0';
@@ -452,6 +457,8 @@ interface SharedServerState {
    *  stopping and takes no message, so no client is welcomed to it. */
   detaching: boolean;
   pendingFleetRequests: Map<string, { clientId: number; kind: string; expiresAt: number }>;
+  fleetStatesDetacher: (() => void) | null;
+  sentFleet: string;
   clientWork: { open: number; askedAt: number };
   refusing: boolean;
 }
@@ -542,6 +549,8 @@ export class WebUiModule implements Module {
       agentPhases: new AgentPhases(),
       callLedgerDetacher: null,
       pendingFleetRequests: new Map(),
+      fleetStatesDetacher: null,
+      sentFleet: '',
       clientWork: { open: 0, askedAt: -Infinity },
       refusing: false,
       childRecipeCache: new Map(),
@@ -663,6 +672,9 @@ export class WebUiModule implements Module {
 
     ss.fleetEventDetacher?.();
     ss.fleetEventDetacher = null;
+    ss.fleetStatesDetacher?.();
+    ss.fleetStatesDetacher = null;
+    ss.sentFleet = '';
     ss.messageListenerDetacher?.();
     ss.messageListenerDetacher = null;
     ss.treeAggregator?.dispose();
@@ -721,6 +733,7 @@ export class WebUiModule implements Module {
       ss.fleetEventDetacher = fleetMod.onChildEvent('*', (childName, event) =>
         this.handleFleetEvent(childName, event),
       );
+      ss.fleetStatesDetacher = fleetMod.onChildrenChange?.(() => this.fleetStatesChanged()) ?? null;
     }
 
     for (const client of sharedServer!.clients.values()) {
@@ -753,6 +766,10 @@ export class WebUiModule implements Module {
     }
 
     if (eType === 'panel-response' || eType === 'update-response') return;
+    if (eType === 'record:appended') {
+      this.sendChildRow(childName, event as RecordAppendedEvent);
+      return;
+    }
 
     let usageChanged = false;
     if (eType === 'usage:updated') {
@@ -789,6 +806,27 @@ export class WebUiModule implements Module {
       event: event as unknown as { type: string; [k: string]: unknown },
     }, ended ? { type: 'child-event', childName, event: { ...ended } } : null);
     if (usageMsg) this.broadcast(usageMsg);
+  }
+
+  private sendChildRow(childName: string, event: RecordAppendedEvent): void {
+    for (const client of sharedServer!.clients.values()) {
+      if (!client.welcomed) continue;
+      const entry = client.scopes === null ? event.entry : filterEntryForScopes(event.entry, client.scopes);
+      if (entry) this.send(client, { type: 'child-event', childName, event: { ...event, entry } });
+    }
+  }
+
+  private fleetStates(): FleetChildWire[] | undefined {
+    return this.fleetModule()?.childStates?.();
+  }
+
+  private fleetStatesChanged(): void {
+    const children = this.fleetStates();
+    if (!sharedServer || !children) return;
+    const sent = JSON.stringify(children);
+    if (sent === sharedServer.sentFleet) return;
+    sharedServer.sentFleet = sent;
+    this.broadcast({ type: 'fleet-children', children });
   }
 
   private routeChildSnapshotResponse(
@@ -1912,6 +1950,10 @@ export class WebUiModule implements Module {
         return;
 
       case 'command': {
+        if (parsed.scope !== undefined) {
+          void this.underWay(this.handleChildCommand(client, parsed.scope, parsed.command, parsed.corrId));
+          return;
+        }
         void this.underWay(this.dispatchCommand(client, parsed.command, parsed.corrId, parsed.page === true));
         return;
       }
@@ -1929,12 +1971,13 @@ export class WebUiModule implements Module {
       }
 
       case 'request-history': {
-        this.handleRequestHistory(client, parsed);
+        if (isChildScope(parsed.scope)) void this.sendChildHistory(client, parsed.scope, parsed);
+        else this.handleRequestHistory(client, parsed);
         return;
       }
 
       case 'route-to-child': {
-        void this.handleRouteToChild(client, parsed.childName, parsed.content);
+        void this.handleRouteToChild(client, parsed);
         return;
       }
 
@@ -2016,7 +2059,7 @@ export class WebUiModule implements Module {
 
       case 'fleet-stop':
       case 'fleet-restart': {
-        void trackOperatorWork(app, `${parsed.type} ${parsed.name}`, this.handleFleetControl(client, parsed.type, parsed.name));
+        void trackOperatorWork(app, `${parsed.type} ${parsed.name}`, this.handleFleetControl(client, parsed));
         return;
       }
 
@@ -2582,8 +2625,9 @@ export class WebUiModule implements Module {
     this.scheduleShutdown();
   }
 
-  private async handleFleetControl(client: ClientState, op: 'fleet-stop' | 'fleet-restart', name: string): Promise<void> {
+  private async handleFleetControl(client: ClientState, request: FleetStopMessage | FleetRestartMessage): Promise<void> {
     if (!sharedServer?.app) return;
+    const { type: op, name } = request;
     const fleetMod = sharedServer.app.framework
       .getAllModules()
       .find((m) => m.name === 'fleet') as
@@ -2605,11 +2649,13 @@ export class WebUiModule implements Module {
         : `${op} ${name} failed: ${result.error ?? 'unknown'}`;
       this.send(client, {
         type: 'command-result',
+        ...echoed(request),
         lines: [{ text, style: result.success ? 'system' : 'tool' }],
       });
     } catch (err) {
       this.send(client, {
         type: 'error',
+        ...echoed(request),
         message: `${op} ${name} failed: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
@@ -2733,35 +2779,33 @@ export class WebUiModule implements Module {
     }
   }
 
-  private async handleRouteToChild(client: ClientState, childName: string, content: string): Promise<void> {
-    if (!sharedServer?.app) return;
-    const fleetMod = sharedServer.app.framework
-      .getAllModules()
-      .find((m) => m.name === 'fleet') as
-      | { handleToolCall(call: { name: string; input: unknown; id?: string }): Promise<{ success: boolean; data?: unknown; error?: string }> }
-      | undefined;
-    if (!fleetMod) {
-      this.send(client, { type: 'error', message: 'fleet module not loaded' });
+  private async handleRouteToChild(client: ClientState, { childName, content, corrId }: RouteToChildMessage): Promise<void> {
+    const failed = await this.failureOf((fleet) => fleet.textChild(childName, content, corrId));
+    if (corrId !== undefined) {
+      if (failed !== null) this.send(client, { type: 'error', corrId, message: failed });
       return;
     }
+    this.send(client, {
+      type: 'command-result',
+      lines: [failed === null
+        ? { text: `→ @${childName}: ${content}`, style: 'system' }
+        : { text: `route failed: ${failed}`, style: 'tool' }],
+    });
+  }
+
+  private async handleChildCommand(client: ClientState, child: string, command: string, corrId?: string): Promise<void> {
+    const failed = await this.failureOf((fleet) => fleet.commandChild(child, command, corrId));
+    if (failed !== null) this.send(client, { type: 'error', corrId, message: failed });
+  }
+
+  private async failureOf(run: (fleet: FleetModule) => Promise<ToolResult>): Promise<string | null> {
+    const fleet = this.fleetModule();
+    if (!fleet) return 'fleet module not loaded';
     try {
-      const result = await fleetMod.handleToolCall({
-        name: 'send',
-        input: { name: childName, content },
-        id: `webui-route-${Date.now()}`,
-      });
-      const text = result.success
-        ? `→ @${childName}: ${content}`
-        : `route failed: ${result.error ?? 'unknown'}`;
-      this.send(client, {
-        type: 'command-result',
-        lines: [{ text, style: result.success ? 'system' : 'tool' }],
-      });
+      const result = await run(fleet);
+      return result.success ? null : result.error ?? 'unknown error';
     } catch (err) {
-      this.send(client, {
-        type: 'error',
-        message: `route to ${childName} failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      return err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -3068,6 +3112,24 @@ export class WebUiModule implements Module {
     return { ...scoped, messages: entries, history: { ...scoped.history, startIndex } };
   }
 
+  private async sendChildHistory(client: ClientState, child: string, req: RequestHistoryMessage): Promise<void> {
+    const { corrId, beforeIndex, limit } = req;
+    const { scopes } = client;
+    const answer = await this.fleetModule()?.requestPanel(child, 'history', { beforeIndex, limit, ...(scopes && { scopes: [...scopes] }) })
+      ?? { ok: false, error: 'fleet module not loaded' };
+    if (!answer.ok) {
+      const old = answer.status === 501 || answer.error === 'unknown panel op: history';
+      const code = old ? 'unsupported' as const : answer.status === 409 ? 'busy' as const : undefined;
+      const why = clientHolds(client, ['ops']) ? `: ${answer.error}` : '';
+      this.send(client, { type: 'error', corrId, ...(code && { code }), message: `${child}'s history couldn't be read${why}` });
+      return;
+    }
+    if (!clientHolds(client, ['messages'])) return;
+    const page = answer.data as ChildHistoryPage;
+    const entries = scopes === null ? page.entries : page.entries.flatMap((e) => filterEntryForScopes(e, scopes) ?? []);
+    this.send(client, { type: 'history-page', corrId, ...page, entries });
+  }
+
   private handleRequestHistory(client: ClientState, req: RequestHistoryMessage): void {
     const app = sharedServer?.app;
     const cm = app?.framework.getAllAgents()[0]?.getContextManager();
@@ -3084,7 +3146,7 @@ export class WebUiModule implements Module {
       return;
     }
     const limit = Math.min(req.limit ?? HISTORY_PAGE_DEFAULT, HISTORY_PAGE_MAX);
-    const beforeIndex = Math.min(req.beforeIndex, cmw.getMessageCount());
+    const beforeIndex = Math.min(req.beforeIndex!, cmw.getMessageCount());
     this.send(client, { type: 'history-page', corrId: req.corrId, sessionId: app.frameworkSessionId, ...readHistory(cmw, beforeIndex, limit, client.scopes) });
   }
 
@@ -3162,6 +3224,7 @@ export class WebUiModule implements Module {
 
     const branch = cm?.currentBranch();
     const hostMode = this.hostModeSnapshot();
+    const fleet = this.fleetStates();
 
     return {
       type: 'welcome',
@@ -3189,6 +3252,7 @@ export class WebUiModule implements Module {
         callIdIndex: localSnap.callIdIndex,
       },
       childTrees,
+      ...(fleet ? { fleet } : {}),
       features: this.hostFeatures(),
       ...(hostMode ? { hostMode } : {}),
       agentPhases: sharedServer!.agentPhases.snapshot(),
@@ -3337,293 +3401,8 @@ function constantTimeStringEq(a: string, b: string): boolean {
   return timingSafeEqual(ha, hb);
 }
 
-function sliceUtf8(s: string, maxBytes: number): string {
-  const buf = Buffer.from(s, 'utf-8');
-  if (buf.length <= maxBytes) return s;
-  let end = maxBytes;
-  // Continuation bytes match 10xxxxxx (0x80..0xbf). Step back until we land
-  // on either ASCII (0x00..0x7f) or a lead byte (0xc0..0xff).
-  while (end > 0 && (buf[end] !== undefined && (buf[end]! & 0xc0) === 0x80)) end--;
-  return buf.subarray(0, end).toString('utf-8');
-}
-
-interface MessageLike {
-  id?: string;
-  participant: string;
-  content: ReadonlyArray<unknown>;
-  metadata?: unknown;
-  timestamp?: number | Date;
-  bodyGroupId?: string;
-  shardIndex?: number;
-}
-
-const TEXT_CAP = 64 * 1024;
-const THINKING_CAP = 32 * 1024;
-const TOOL_INPUT_CAP = 16 * 1024;
-const TOOL_RESULT_CAP = 16 * 1024;
-
-function capText(s: string, cap: number): { text: string; truncated?: boolean } {
-  const sliced = sliceUtf8(s, cap);
-  return sliced === s ? { text: s } : { text: sliced, truncated: true };
-}
-
-export function toWireEntry(
-  msg: MessageLike,
-  index: number,
-  opts: { storedBlockIndices?: boolean } = {},
-): WelcomeMessageEntry {
-  const blocks: import('../web/protocol.js').MessageBlock[] = [];
-  const textParts: string[] = [];
-  let toolResults = 0;
-  let conversational = 0;
-  const mediaRef = (blockPath: string, mediaType: string): string | undefined =>
-    opts.storedBlockIndices !== false && typeof msg.id === 'string' && msg.id.length > 0 && mediaType.startsWith('image/')
-      ? `${encodeURIComponent(msg.id)}/${blockPath}`
-      : undefined;
-
-  for (const [bi, block] of msg.content.entries()) {
-    const b = block as {
-      type?: string; text?: unknown; thinking?: unknown; data?: unknown;
-      id?: unknown; name?: unknown; input?: unknown;
-      toolUseId?: unknown; content?: unknown; isError?: unknown;
-      source?: { mediaType?: unknown }; mediaType?: unknown;
-      ref?: { mediaType?: unknown };
-    };
-    switch (b.type) {
-      case 'text':
-        if (typeof b.text === 'string') {
-          const capped = capText(b.text, TEXT_CAP);
-          blocks.push({ kind: 'text', ...capped });
-          textParts.push(capped.text);
-          conversational++;
-        }
-        break;
-      case 'thinking':
-        if (typeof b.thinking === 'string') {
-          blocks.push({ kind: 'thinking', ...capText(b.thinking, THINKING_CAP) });
-          conversational++;
-        }
-        break;
-      case 'redacted_thinking':
-        blocks.push({
-          kind: 'redacted_thinking',
-          bytes: typeof b.data === 'string' ? b.data.length : 0,
-        });
-        conversational++;
-        break;
-      case 'tool_use':
-        if (typeof b.id === 'string' && typeof b.name === 'string') {
-          let inputJson: string;
-          try {
-            inputJson = JSON.stringify(b.input, null, 2) ?? 'null';
-          } catch {
-            inputJson = '[unserializable input]';
-          }
-          const capped = capText(inputJson, TOOL_INPUT_CAP);
-          blocks.push({
-            kind: 'tool_use', id: b.id, name: b.name,
-            inputJson: capped.text,
-            ...(capped.truncated ? { truncated: true } : {}),
-          });
-        }
-        break;
-      case 'tool_result':
-        if (typeof b.toolUseId === 'string') {
-          blocks.push({
-            kind: 'tool_result',
-            toolUseId: b.toolUseId,
-            ...capText(flattenToolResultContent(b.content), TOOL_RESULT_CAP),
-            ...(b.isError === true ? { isError: true } : {}),
-          });
-          toolResults++;
-          if (Array.isArray(b.content)) {
-            for (const [ii, inner] of b.content.entries()) {
-              const ib = inner as { type?: string; source?: { mediaType?: unknown }; ref?: { mediaType?: unknown } } | null;
-              const mt = ib?.type === 'image' && typeof ib.source?.mediaType === 'string' ? ib.source.mediaType
-                : ib?.type === 'blob_ref' && typeof ib.ref?.mediaType === 'string' ? ib.ref.mediaType
-                : null;
-              if (!mt || !mt.startsWith('image/')) continue;
-              const ref = mediaRef(`${bi}.${ii}`, mt);
-              blocks.push({ kind: 'media', mediaType: mt, ...(ref ? { ref } : {}), toolUseId: b.toolUseId });
-            }
-          }
-        }
-        break;
-      case 'image':
-      case 'document':
-      case 'audio':
-      case 'video': {
-        const mediaType =
-          typeof b.source?.mediaType === 'string' ? b.source.mediaType
-          : typeof b.mediaType === 'string' ? b.mediaType
-          : b.type;
-        const ref = b.type === 'image' ? mediaRef(String(bi), mediaType) : undefined;
-        blocks.push({ kind: 'media', mediaType, ...(ref ? { ref } : {}) });
-        break;
-      }
-      case 'blob_ref': {
-        const mediaType = typeof b.ref?.mediaType === 'string' ? b.ref.mediaType : 'blob';
-        const ref = mediaRef(String(bi), mediaType);
-        blocks.push({ kind: 'media', mediaType, ...(ref ? { ref } : {}) });
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  const injection = storedInjectionMarkOf(msg.metadata);
-  if (injection) {
-    const label = storedInjectionLabel(injection);
-    blocks.unshift({ kind: 'text', text: label });
-    textParts.unshift(label);
-  }
-
-  const participant = injection ? 'system'
-    : toolResults > 0 && conversational === 0 ? 'tool'
-    : normalizeParticipant(msg.participant);
-
-  const entry: WelcomeMessageEntry = {
-    index,
-    participant,
-    blocks,
-    text: textParts.join('\n'),
-  };
-  if (participant === 'user') entry.speaker = speakerOf(msg.participant, msg.metadata).label;
-  if (msg.id) entry.id = msg.id;
-  const ts = msg.timestamp instanceof Date ? msg.timestamp.getTime() : msg.timestamp;
-  if (ts) entry.timestamp = ts;
-  return entry;
-}
-
-function flattenToolResultContent(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return content == null ? '' : String(content);
-  const parts: string[] = [];
-  for (const block of content) {
-    const b = block as { type?: string; text?: unknown };
-    if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
-    else if (b.type === 'image') parts.push('[image]');
-    else if (typeof b.type === 'string') parts.push(`[${b.type}]`);
-  }
-  return parts.join('\n');
-}
-
-function coalesceAndFlatten(messages: readonly MessageLike[], startIndex: number): WelcomeMessageEntry[] {
-  const out: WelcomeMessageEntry[] = [];
-  let i = 0;
-  while (i < messages.length) {
-    const m = messages[i]!;
-    if (!m.bodyGroupId) {
-      out.push(toWireEntry(m, startIndex + i));
-      i++;
-      continue;
-    }
-    // One body's shards, read as context-manager reads them (continuesBody):
-    // the same text ingested again carries the same bodyGroupId, and starts
-    // its shards again, as another message.
-    const runStart = i;
-    i++;
-    while (i < messages.length && continuesBody(messages[i - 1], messages[i])) i++;
-    const shards = messages.slice(runStart, i);
-    // context-manager's shards are substrings of one body that join back with
-    // no separator, so their text is merged without one.
-    const mergedContent: unknown[] = [];
-    for (const blk of shards.flatMap((s) => [...s.content])) {
-      const prev = mergedContent[mergedContent.length - 1] as { type?: string; text?: string } | undefined;
-      const cur = blk as { type?: string; text?: unknown };
-      if (prev?.type === 'text' && cur.type === 'text'
-          && typeof prev.text === 'string' && typeof cur.text === 'string') {
-        mergedContent[mergedContent.length - 1] = { type: 'text', text: prev.text + cur.text };
-      } else {
-        mergedContent.push(blk);
-      }
-    }
-    const merged: MessageLike = { ...shards[0]!, content: mergedContent };
-    out.push(toWireEntry(merged, startIndex + runStart, { storedBlockIndices: false }));
-  }
-  return out;
-}
-
-/** What undoneRowIds reads of a context manager. */
-export interface UndoneReadableCm {
-  /** The record, in order: the store's listing, kept while it is unchanged. */
-  getAllMessages(): ReadonlyArray<{ id?: unknown; metadata?: unknown }>;
-  /** Undefined for a row not in the window (and for every row in legacy mode). */
-  ordinalOf(id: string): number | undefined;
-  windowStatusOf(id: string): string;
-}
-
-/**
- * The record's rows, from index 0, out of the agent's window as undone
- * (windowStatusOf 'undone'), by each row's id, a shard's too: a page's
- * entry for a sharded body carries its first shard's. An undone row is out
- * of the window, and a row in it has an ordinal, so only the rows with
- * none are asked their status: one map lookup a row, where a status read
- * of every row took 0.4 to 0.7 s of the event loop at 50,000 rows. A row
- * stamped for other residents only (a co-resident's, in the store the
- * residents share, which the listing holds whole) never enters the agent's
- * window, so it isn't asked either.
- */
 /** The scopes the undone-marks frame needs. */
 const UNDONE_MARKS_SCOPES = frameScopes({ type: 'undone-marks', agent: '', fromIndex: 0, undone: [] });
-
-export function undoneRowIds(cm: UndoneReadableCm, agentName: string): string[] {
-  const undone: string[] = [];
-  for (const { id, metadata } of cm.getAllMessages()) {
-    if (typeof id !== 'string' || cm.ordinalOf(id) !== undefined) continue;
-    const stamp = audienceOf(metadata);
-    if (stamp && !stamp.audience.includes(agentName)) continue;
-    if (cm.windowStatusOf(id) === 'undone') undone.push(id);
-  }
-  return undone;
-}
-
-/**
- * Mark each entry whose row is out of the transcript agent's window as
- * undone (agent-framework #291: windowStatusOf 'undone'), in place. A
- * coalesced shard run goes by its first shard, whose id it carries. A
- * context-manager without window reads marks none.
- */
-function markUndone(entries: WelcomeMessageEntry[], cmw: WindowCapableCm | undefined): WelcomeMessageEntry[] {
-  if (typeof cmw?.windowStatusOf !== 'function') return entries;
-  for (const entry of entries) {
-    if (entry.id && cmw.windowStatusOf(entry.id) === 'undone') entry.undone = true;
-  }
-  return entries;
-}
-
-function readHistory(
-  cmw: WindowCapableCm,
-  beforeIndex: number,
-  limit: number,
-  scopes: Set<ObserverScope> | null,
-): { entries: WelcomeMessageEntry[]; startIndex: number; totalCount: number } {
-  for (let windows = 1; ; windows++) {
-    const offset = Math.max(0, beforeIndex - limit);
-    const win = cmw.getMessageWindow(offset, beforeIndex - offset, {
-      resolveBlobs: false,
-      alignToBodyGroups: true,
-    });
-    let entries = markUndone(coalesceAndFlatten(win.messages as unknown as MessageLike[], win.startIndex), cmw);
-    if (scopes !== null) {
-      entries = entries
-        .map((e) => filterEntryForScopes(e, scopes))
-        .filter((e): e is WelcomeMessageEntry => e !== null);
-    }
-    if (entries.length > 0 || win.startIndex === 0 || windows === HISTORY_READ_BACK_WINDOWS) {
-      return { entries, startIndex: win.startIndex, totalCount: win.totalCount };
-    }
-    beforeIndex = win.startIndex;
-  }
-}
-
-/** agent-framework stores an agent's turns under the agent's name, not
- *  'assistant'. */
-function normalizeParticipant(raw: string): WelcomeMessageEntry['participant'] {
-  if (raw === 'user' || raw === 'system' || raw === 'tool') return raw;
-  return 'assistant';
-}
 
 /** MCPL channel-incoming metadata carries channelId, and push-event
  *  metadata serverId and featureSet. */
@@ -3748,6 +3527,7 @@ export async function stopWebUiServer(): Promise<void> {
   try { sharedServer.server.stop(true); } catch { }
   sharedServer.observers?.stop();
   sharedServer.fleetEventDetacher?.();
+  sharedServer.fleetStatesDetacher?.();
   sharedServer.treeAggregator?.dispose();
   sharedServer.stopFollowing?.();
   sharedServer = null;

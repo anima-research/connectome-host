@@ -31,6 +31,7 @@ export class TuiModule implements Module {
     const text = typeof content === 'string' ? content : JSON.stringify(content);
     const triggerInference = (event as { triggerInference?: boolean }).triggerInference;
     const targetAgents = (event as { targetAgents?: string[] }).targetAgents;
+    const sentAs = (event as { metadata?: { sentAs?: unknown } }).metadata?.sentAs;
 
     // agent-framework routes plain prose by channel, and an IPC wake carries
     // none: a turn it opens takes the agent's home or default publish channel as
@@ -53,6 +54,7 @@ export class TuiModule implements Module {
         {
           participant: 'user',
           content: blocks,
+          ...(typeof sentAs === 'string' ? { metadata: { sentAs } } : {}),
         },
       ],
     };

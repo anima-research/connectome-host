@@ -307,7 +307,9 @@ describe('FleetModule — unresolved launch artifacts', () => {
           'inference:aborted', 'inference:stream_resumed', 'inference:stream_restarted',
           'inference:turn_ended', 'tool:started', 'tool:completed', 'tool:failed', 'usage:updated',
           // At which the Web UI reads the child's panels again (#485 bot review 5, finding 18).
-          'window:undone', 'presentation:retracted'];
+          'window:undone', 'presentation:retracted',
+          // Which its chat tab shows.
+          'record:appended', 'record:changed'];
         for (const event of mandatory) expect(wire).toContain(event);
         expect(wire).toHaveLength(expected.length + mandatory.length);
         expect(wire.includes('inference:speech')).toBe(expected.includes('inference:speech'));

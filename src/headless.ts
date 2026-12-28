@@ -68,6 +68,7 @@ import { NoticesModule } from './modules/notices-module.js';
 import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { StartRefusal } from './update/host.js';
+import type { RecordFeed } from './web/record-feed.js';
 
 interface HeadlessOptions {
   socketPath?: string;
@@ -645,6 +646,7 @@ export async function runHeadless(
     idling.follow(traced);
   }
   const followers = [forwarding, idling];
+  let record: RecordFeed | null = null;
   const followFramework = (): void => {
     if (app.framework === traced) return;
     traced = app.framework;
@@ -658,6 +660,7 @@ export async function runHeadless(
       bootDropped = 0;
     }
     for (const follower of followers) follower.follow(traced);
+    record?.follow();
     const carried = [...textsProcessing].filter(([, framework]) => framework !== traced).map(([text]) => text);
     for (const text of carried) {
       textsProcessing.delete(text);
@@ -665,7 +668,10 @@ export async function runHeadless(
     }
     if (carried.length > 0) log(`carried ${carried.length} text(s) the replaced framework hadn't finished to the new one`);
   };
-  app.onFrameworkReplaced = followFramework;
+  app.onFrameworkReplaced = () => {
+    followFramework();
+    void app.switchSettled?.then(() => record?.tellMove());
+  };
 
   const droppedCommands = new WeakMap<Socket, number>();
 
@@ -725,7 +731,7 @@ export async function runHeadless(
           type: 'external-message',
           source: cmd.from === 'console' ? 'cli' : 'headless',
           content: cmd.content,
-          metadata: {},
+          metadata: typeof cmd.corrId === 'string' ? { sentAs: cmd.corrId } : {},
           triggerInference: true,
         });
         return;
@@ -766,6 +772,7 @@ export async function runHeadless(
           failed = error instanceof Error ? error.message : String(error);
           throw error;
         } finally {
+          record?.tellMove();
           if (corrId !== undefined) {
             reply({ type: 'command-done', corrId, ...(failed === undefined ? {} : { error: failed }), ...(refused ? { refused: true } : {}) });
           }
@@ -1319,6 +1326,11 @@ export async function runHeadless(
     } else {
       idleStopServer = serveIdleStopRequests(idleStopPath, decideIdleStop, log, { readLimitMs: testing.idleStopReadLimitMs });
     }
+  }
+
+  if (typeof app.framework.getAllAgents()[0]?.getContextManager?.()?.onMessage === 'function') {
+    record = (await import('./web/record-feed.js')).recordFeed(app, (event) => emit({ ...event }), log);
+    record.follow();
   }
 
   await new Promise<void>((resolveListen, rejectListen) => {

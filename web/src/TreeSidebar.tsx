@@ -8,6 +8,8 @@ export interface TreeSidebarProps {
   selectedId: string | null;
   expanded: Set<string>;
   onToggleExpand(id: string): void;
+  /** Open the chat of the fleet child that the node stands for. False where it stands for none. */
+  onOpenChat(node: UiNode): boolean;
   onSelectStream(node: UiNode): void;
   onSelectUsage(node: UiNode): void;
   onCancelSubagent(name: string, childName?: string): void;
@@ -31,6 +33,7 @@ export function TreeSidebar(props: TreeSidebarProps) {
                 expanded={props.expanded.has(item.node.id)}
                 selected={props.selectedId === item.node.id}
                 onToggleExpand={() => props.onToggleExpand(item.node.id)}
+                onOpenChat={() => props.onOpenChat(item.node)}
                 onSelectStream={() => props.onSelectStream(item.node)}
                 onSelectUsage={() => props.onSelectUsage(item.node)}
                 onCancelSubagent={props.onCancelSubagent}
@@ -51,6 +54,7 @@ function NodeRow(props: {
   expanded: boolean;
   selected: boolean;
   onToggleExpand(): void;
+  onOpenChat(): boolean;
   onSelectStream(): void;
   onSelectUsage(): void;
   onCancelSubagent(name: string, childName?: string): void;
@@ -84,6 +88,7 @@ function NodeRow(props: {
   const selectedClass = (): string => props.selected ? 'bg-cyan-900/30' : 'hover:bg-neutral-900/40';
 
   const onLabelClick = (): void => {
+    if (props.onOpenChat()) return;
     if (canStream()) props.onSelectStream();
     else if (hasChildren()) props.onToggleExpand();
   };

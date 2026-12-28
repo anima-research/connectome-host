@@ -1,12 +1,13 @@
-import { createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
-import { createStore, produce } from 'solid-js/store';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
+import { batch, createEffect, createMemo, createRoot, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
+import { produce } from 'solid-js/store';
 import { createWireClient, type WireClient } from './wire';
 import { operatorFrame, sendFromComposer, unsentNote } from './composer-send';
 import { createTreeStore, type StreamSource, type UiNode } from './tree';
 import { TreeSidebar } from './TreeSidebar';
-import { joinNewest, type HistoryInfo } from './transcript';
+import { createChat, createChildChat, type Chat, type ChildChat } from './chat';
+import { commandRow, entryToMessage, joinNewest, nextMessageId, type Message } from './transcript';
+import { ChatPane, CommandSuggestions } from './ChatPane';
+import { ChildBar, ChildEmpty, ViewTabs, type View } from './AgentTabs';
 import { StreamPanel } from './Stream';
 import { formatStreamEvent, withStreamLines, type StreamLine } from '@conhost/web/stream-lines';
 import { UsagePanel } from './Usage';
@@ -28,7 +29,6 @@ import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
 import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, applyHealthRead, markAlert, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated, writeAlert } from './health-alerts';
-import { applyUndoneMarksTo } from './undone-marks';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
 import { healthReadError } from '@conhost/web/health-lookup';
@@ -41,7 +41,6 @@ import {
   type WelcomeMessageEntry,
   type HistoryPageMessage,
   type UndoneMarksMessage,
-  type MessageBlock,
   type TokenUsage,
   type QuotaSnapshotData,
   type PerAgentCost,
@@ -51,101 +50,36 @@ import {
   type SurgeryResultMessage,
   type ReleaseProviderWaitMessage,
   type OperatorLogEntryWire,
-  HISTORY_PAGE_MAX,
+  type FleetChildWire,
 } from '@conhost/web/protocol';
 import {
-  applyStreamEnded, applyTrace, conversationAgentOf, streamEventFor, toolCallState, treesShownFor, WindowFrames,
+  applyStreamEnded, applyTrace, conversationAgentOf, streamEventFor, treesShownFor, WindowFrames,
   type ShownPanels,
 } from '@conhost/web/agent-streams';
 import {
   Lightbox,
-  MediaView,
   HostModeToggle,
   SurgeryDialog,
   SelectionBar,
   type SurgeryRequest,
 } from './Surgery';
 
-type UiBlock =
-  | { kind: 'text'; text: string; truncated?: boolean; streaming?: boolean }
-  | { kind: 'thinking'; text: string; truncated?: boolean; streaming?: boolean }
-  | { kind: 'redacted_thinking'; bytes: number }
-  | {
-      kind: 'tool_use'; id: string; name: string; inputJson: string; truncated?: boolean;
-      status?: 'running' | 'done' | 'failed';
-      durationMs?: number;
-    }
-  | { kind: 'tool_result'; toolUseId: string; text: string; isError?: boolean; truncated?: boolean }
-  | { kind: 'media'; mediaType: string; ref?: string; toolUseId?: string }
-  | { kind: 'tool_draft'; text: string; streaming?: boolean };
-
-interface Message {
-  id: string;
-  storeId?: string;
-  participant: 'user' | 'assistant' | 'system' | 'tool' | 'command' | 'trigger';
-  speaker?: string;
-  text: string;
-  blocks?: UiBlock[];
-  index?: number;
-  timestamp?: number;
-  lines?: Array<{ text: string; style?: 'user' | 'agent' | 'tool' | 'system' }>;
-  streaming?: boolean;
-  /** The row is out of the conversation agent's window as an undone turn's
-   *  (agent-framework #291): an undo (which /redo can reverse until the
-   *  agent's next turn, a branch move or a restart, as agent-framework keeps
-   *  the redo in memory only) or a shed after a refusal or failed inference
-   *  (which it can't). The record keeps it,
-   *  its next request is built without it. From the welcome, a history page
-   *  or an undone-marks frame. */
-  undone?: boolean;
-  trigger?: {
-    origin: string;
-    source: string;
-    author?: string;
-    triggered: boolean;
-  };
-}
-
-let messageCounter = 0;
-const nextMessageId = () => `m${++messageCounter}`;
-const isSyntheticId = (id: string): boolean => /^m\d+$/.test(id);
 let streamIdSeq = 0;
 const streamLineId = (): number => ++streamIdSeq;
-
-function entryToMessage(e: WelcomeMessageEntry): Message {
-  return {
-    id: e.id ?? nextMessageId(),
-    ...(e.id ? { storeId: e.id } : {}),
-    participant: e.participant,
-    ...(e.speaker !== undefined ? { speaker: e.speaker } : {}),
-    text: e.text,
-    blocks: (e.blocks ?? []) as UiBlock[],
-    index: e.index,
-    timestamp: e.timestamp,
-    ...(e.undone ? { undone: true } : {}),
-  };
-}
 
 export function App() {
   const wire = createWireClient();
   const treeStore = createTreeStore();
   const treesShown = (): boolean => treesShownFor(wire.observerState(), wire.observer()?.scopes ?? null);
 
-  // A store, so a streaming token can mutate the last message in place: <For>
-  // remounts a row given a new object, even one with the same id, which
-  // replays the msg-enter fade on every token.
-  const [messages, setMessages] = createStore<Message[]>([]);
+  const parent = createChat((page) => wire.send({ type: 'request-history', ...page }), { canAsk: () => protoMismatch() === null });
+  const { setRows: setMessages, scroll: queueScroll } = parent;
   const [welcome, setWelcome] = createSignal<WelcomeMessage | null>(null);
-  const [historyInfo, setHistoryInfo] = createSignal<HistoryInfo | null>(null);
-  const [historyLoading, setHistoryLoading] = createSignal(false);
   const [protoMismatch, setProtoMismatch] = createSignal<number | null>(null);
-  let knownIds = new Set<string>();
   let welcomeKey: string | null = null;
+  /** The page's socket closed since the last welcome, so events were missed. */
+  let socketLost = false;
   const [shownSession, setShownSession] = createSignal<string | null>(null);
-  let atBottom = true;
-  let historyCorrSeq = 0;
-  let pendingHistoryCorr: string | null = null;
-  let pendingHistoryTimer: number | undefined;
   const [usage, setUsage] = createSignal<TokenUsage>({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   const quota = createQuotaPoll();
   const [perAgentCost, setPerAgentCost] = createSignal<PerAgentCost[]>([]);
@@ -420,8 +354,10 @@ export function App() {
     const status = localUpdate();
     const request = status === null ? null : pageRequest(way, status);
     if (isObserver() || request === null) return;
-    setMainView('chat');
-    setMobilePane('main');
+    batch(() => {
+      openChat(null);
+      setMobilePane('main');
+    });
     wire.send(request);
   };
   const runUpdateWay = (way: UpdateWay): void => {
@@ -485,15 +421,15 @@ export function App() {
 
   const beginRollback = (storeId: string, preview?: string, chosenIn: string | null = shownSession()): void => {
     if (!canRollback() || chosenIn === null) return;
-    const idx = messages.findIndex((m) => m.storeId === storeId);
-    const after = idx >= 0 ? messages.slice(idx + 1).filter((m) => m.storeId) : [];
+    const idx = parent.rows.findIndex((m) => m.storeId === storeId);
+    const after = idx >= 0 ? parent.rows.slice(idx + 1).filter((m) => m.storeId) : [];
     setSurgeryResult(null);
     setSurgery({
       op: 'rollback',
       sessionId: chosenIn,
       messageIds: [storeId],
       previews: [
-        `new tail → ${idx >= 0 ? previewOf(messages[idx]) : (preview ?? storeId)}`,
+        `new tail → ${idx >= 0 ? previewOf(parent.rows[idx]!) : (preview ?? storeId)}`,
         ...after.slice(0, 12).map((m) => `leaves: ${previewOf(m)}`),
         ...(after.length > 12 ? [`… and ${after.length - 12} more`] : []),
       ],
@@ -518,7 +454,7 @@ export function App() {
     const ids = [...selected()];
     const chosenIn = shownSession();
     if (ids.length === 0 || chosenIn === null) return;
-    const byId = new Map(messages.filter((m) => m.storeId).map((m) => [m.storeId!, m]));
+    const byId = new Map(parent.rows.filter((m) => m.storeId).map((m) => [m.storeId!, m]));
     setSurgeryResult(null);
     setSurgery({
       op: 'suppress',
@@ -596,9 +532,7 @@ export function App() {
     setSurgeryResult(null);
     setSurgeryPending(false);
     clearSelection();
-    pendingHistoryCorr = null;
-    setHistoryLoading(false);
-    setBulkRemaining(0);
+    parent.dropPage();
     setBranches([]);
     setBranchesCurrentId(null);
     if (isChildScope(panelScope())) return;
@@ -617,10 +551,60 @@ export function App() {
 
   type SidebarTab = 'tree' | 'lessons' | 'mcp' | 'files' | 'context' | 'settings' | 'pins' | 'health';
   const [sidebarTab, setSidebarTab] = createSignal<SidebarTab>('tree');
-  const [mainView, setMainView] = createSignal<'chat' | 'context' | 'dry'>('chat');
-  // Phones: the w-96 sidebar crushed the main pane, so below md we show one at a time.
-  // The stream, usage and branches panels cover the screen there instead (max-md:fixed
-  // on their roots), and anything that puts its result in the main pane switches to it.
+  const [mainView, setMainView] = createSignal<View>('chat');
+  const [childChats, setChildChats] = createSignal<ChildChat[]>([]);
+  const [shownChildName, setShownChildName] = createSignal<string | null>(null);
+  const childChat = (name: string | null | undefined): ChildChat | undefined => childChats().find((c) => c.name === name);
+  const shownChild = (): ChildChat | undefined => childChat(shownChildName());
+  const shownChat = (): Chat => shownChild() ?? parent;
+  const shownBox = (): Pick<ChildChat, 'draft' | 'setDraft'> => shownChild() ?? { draft, setDraft };
+  parent.setShown(true);
+
+  /** Outside the chat view no child is shown, and the composer is the parent's. */
+  const showView = (view: View, child: string | null = null): void => batch(() => {
+    shownChat().setShown(false);
+    setMainView(view);
+    setShownChildName(child);
+    if (view === 'chat') shownChat().setShown(true);
+  });
+  const openChat = (child: string | null): void => {
+    showView('chat', child);
+    shownChild()?.open();
+  };
+  const closeChat = (name: string): void => batch(() => {
+    if (shownChildName() === name) showView('chat');
+    childChat(name)?.dispose();
+    setChildChats((prev) => prev.filter((c) => c.name !== name));
+  });
+
+  /** The fleet's children, each with its chat. A child that left the fleet
+   *  keeps the tab that was opened. `rejoined`: the page's events of them start anew. */
+  const applyFleet = (states: FleetChildWire[], rejoined: boolean): void => batch(() => {
+    const names = new Set(states.map((state) => state.name));
+    for (const chat of childChats()) {
+      if (names.has(chat.name)) continue;
+      if (chat.opened()) chat.setState(null, rejoined);
+      else closeChat(chat.name);
+    }
+    const fresh = states.filter((state) => !childChat(state.name)).map((state) => createChildChat(state.name, wire.send));
+    if (fresh.length > 0) setChildChats((prev) => [...prev, ...fresh].sort((a, b) => a.name.localeCompare(b.name)));
+    for (const state of states) childChat(state.name)!.setState(state, rejoined);
+  });
+
+  /** Give a child's chat what is its own. False for what the page's other readers take. */
+  const takeForChild = (msg: WebUiServerMessage): boolean => {
+    if (msg.type === 'fleet-children') applyFleet(msg.children, false);
+    else if (msg.type === 'child-event') childChat(msg.childName)?.takeEvent(msg.event);
+    else if (msg.type === 'history-page' || msg.type === 'error' || msg.type === 'command-result') {
+      const chat = childChats().find((c) => c.asked(msg.corrId));
+      if (msg.type === 'history-page') chat?.takeNewest(msg);
+      else if (msg.type === 'error') chat?.takeError(msg);
+      else chat?.takeLines(msg.lines);
+      return chat !== undefined;
+    }
+    return false;
+  };
+  // Phones: one pane at a time below md; what puts its result in the main pane switches to it.
   const [mobilePane, setMobilePane] = createSignal<'main' | 'side'>('main');
   const [dryContext, setDryContext] = createSignal<DryContextData | null>(null);
 
@@ -675,7 +659,7 @@ export function App() {
    *  local pins answer for another session is dropped). */
   const pinCandidates = () => {
     const listed = pinsState()?.candidates ?? [];
-    return panelScope() === 'local' ? withLoadedText(listed, messages) : listed;
+    return panelScope() === 'local' ? withLoadedText(listed, parent.rows) : listed;
   };
   const refreshPins = (): void => {
     setPinsLoaded(false);
@@ -706,7 +690,7 @@ export function App() {
   /** Mark the transcript's rows from `fromIndex` on as the server says an
    *  undo left them: in the conversation agent's window, or out of it. */
   const applyUndoneMarks = (marks: UndoneMarksMessage): void => {
-    setMessages(produce((arr) => applyUndoneMarksTo(arr, marks)));
+    parent.markUndone(marks);
   };
 
   const [mounts, setMounts] = createSignal<Mount[]>([]);
@@ -772,6 +756,7 @@ export function App() {
   const FLEET_BACKFILL_LIMIT = 80;
   const childEventBuffers = new Map<string, Array<{ type: string; [k: string]: unknown }>>();
   const recordChildEvent = (childName: string, event: { type: string; [k: string]: unknown }): void => {
+    if (event.type.startsWith('record:')) return;
     let buf = childEventBuffers.get(childName);
     if (!buf) {
       buf = [];
@@ -779,117 +764,6 @@ export function App() {
     }
     buf.push(event);
     if (buf.length > FLEET_BACKFILL_LIMIT) buf.splice(0, buf.length - FLEET_BACKFILL_LIMIT);
-  };
-
-  let scrollPane: HTMLDivElement | undefined;
-
-  const appendStreamToken = (token: string, blockType?: string): void => {
-    if (blockType === 'tool_result') return;
-    const kind: 'text' | 'thinking' | 'tool_draft' =
-      blockType === 'thinking' ? 'thinking'
-      : blockType === 'tool_call' ? 'tool_draft'
-      : 'text';
-    setMessages(produce((arr) => {
-      let last = arr[arr.length - 1];
-      if (!last || !last.streaming) {
-        arr.push({
-          id: nextMessageId(),
-          participant: 'assistant',
-          text: '',
-          blocks: [],
-          streaming: true,
-          timestamp: Date.now(),
-        });
-        last = arr[arr.length - 1]!;
-      }
-      const blocks = (last.blocks ??= []);
-      let blk = blocks[blocks.length - 1];
-      if (!blk || blk.kind !== kind || !(blk as { streaming?: boolean }).streaming) {
-        blk = { kind, text: '', streaming: true } as UiBlock;
-        blocks.push(blk);
-      }
-      (blk as { text: string }).text += token;
-      if (kind === 'text') last.text += token;
-    }));
-    queueScroll();
-  };
-
-  const handleContentBlock = (phase: string): void => {
-    if (phase !== 'block_complete') return;
-    setMessages(produce((arr) => {
-      const last = arr[arr.length - 1];
-      if (!last?.streaming || !last.blocks) return;
-      for (let i = last.blocks.length - 1; i >= 0; i--) {
-        const b = last.blocks[i] as { streaming?: boolean };
-        if (b.streaming) { b.streaming = false; break; }
-      }
-    }));
-  };
-
-  const appendToolUseBlocks = (calls: Array<{ id: string; name: string; input?: unknown }>): void => {
-    setMessages(produce((arr) => {
-      let last = arr[arr.length - 1];
-      if (!last || !last.streaming) {
-        arr.push({
-          id: nextMessageId(),
-          participant: 'assistant',
-          text: '',
-          blocks: [],
-          streaming: true,
-          timestamp: Date.now(),
-        });
-        last = arr[arr.length - 1]!;
-      }
-      let blocks = (last.blocks ??= []);
-      if (blocks.some((b) => b.kind === 'tool_draft')) {
-        last.blocks = blocks = blocks.filter((b) => b.kind !== 'tool_draft');
-      }
-      for (const b of blocks) {
-        if ((b as { streaming?: boolean }).streaming) (b as { streaming?: boolean }).streaming = false;
-      }
-      for (const c of calls) {
-        let inputJson: string;
-        try { inputJson = JSON.stringify(c.input, null, 2) ?? 'null'; } catch { inputJson = '[unserializable]'; }
-        blocks.push({ kind: 'tool_use', id: c.id, name: c.name, inputJson, status: 'running' });
-      }
-    }));
-    queueScroll();
-  };
-
-  const updateToolStatus = (callId: string, status: 'done' | 'failed', durationMs?: number): void => {
-    setMessages(produce((arr) => {
-      for (let i = arr.length - 1; i >= 0 && i >= arr.length - 12; i--) {
-        const blocks = arr[i]!.blocks;
-        if (!blocks) continue;
-        for (const b of blocks) {
-          if (b.kind === 'tool_use' && b.id === callId) {
-            b.status = status;
-            if (durationMs !== undefined) b.durationMs = durationMs;
-            return;
-          }
-        }
-      }
-    }));
-  };
-
-  const finishStream = (): void => {
-    setMessages(produce((arr) => {
-      const last = arr[arr.length - 1];
-      if (last && last.streaming) {
-        last.streaming = false;
-        if (last.blocks) {
-          for (const b of last.blocks) {
-            if ((b as { streaming?: boolean }).streaming) (b as { streaming?: boolean }).streaming = false;
-          }
-        }
-      }
-    }));
-  };
-
-  const queueScroll = (): void => {
-    queueMicrotask(() => {
-      if (scrollPane && atBottom) scrollPane.scrollTop = scrollPane.scrollHeight;
-    });
   };
 
   const applyWelcome = (msg: WelcomeMessage): void => {
@@ -918,138 +792,12 @@ export function App() {
     // be another session's: read the waits that hold this one's agents now.
     if (otherSession || firstWelcome) refreshLocalUpdate();
     const key = `${msg.session.id}/${msg.branch.id}`;
-    const next = joinNewest(messages, key === welcomeKey ? historyInfo() : null, msg.messages.map(entryToMessage), msg.history);
+    const next = joinNewest(parent.rows, key === welcomeKey ? parent.history() : null, msg.messages.map(entryToMessage), msg.history);
+    parent.show(next.rows, next.history, next.joined);
     welcomeKey = key;
-    knownIds = new Set(next.rows.map((m) => m.id).filter((id) => !isSyntheticId(id)));
-    setMessages(next.rows);
-    setHistoryInfo(next.history);
-    if (!next.joined) atBottom = true;
-    queueScroll();
+    applyFleet(msg.fleet ?? [], socketLost);
+    socketLost = false;
   };
-
-  const applyAppended = (entry: WelcomeMessageEntry): void => {
-    if (entry.id && knownIds.has(entry.id)) return;
-    if (entry.id) knownIds.add(entry.id);
-    const incoming = entryToMessage(entry);
-    setMessages(produce((arr) => {
-      const last = arr[arr.length - 1];
-      if (incoming.participant === 'assistant' && last?.participant === 'assistant' && last.streaming) {
-        const statusById = new Map<string, { status?: 'running' | 'done' | 'failed'; durationMs?: number }>();
-        for (const b of last.blocks ?? []) {
-          if (b.kind === 'tool_use') statusById.set(b.id, { status: b.status, durationMs: b.durationMs });
-        }
-        for (const b of incoming.blocks ?? []) {
-          if (b.kind === 'tool_use') {
-            const s = statusById.get(b.id);
-            if (s?.status) { b.status = s.status; b.durationMs = s.durationMs; }
-          }
-        }
-        arr[arr.length - 1] = incoming;
-        return;
-      }
-      if (incoming.participant === 'user') {
-        for (let i = arr.length - 1; i >= Math.max(0, arr.length - 3); i--) {
-          const m = arr[i]!;
-          if (m.participant === 'user' && isSyntheticId(m.id) && m.text === incoming.text) {
-            arr[i] = incoming;
-            return;
-          }
-        }
-      }
-      arr.push(incoming);
-    }));
-    setHistoryInfo((prev) => prev
-      ? { ...prev, totalCount: Math.max(prev.totalCount, (entry.index ?? prev.totalCount) + 1) }
-      : prev);
-    queueScroll();
-  };
-
-  const [bulkRemaining, setBulkRemaining] = createSignal(0);
-  const [bulkLoaded, setBulkLoaded] = createSignal(0);
-
-  const requestOlder = (limit = 200): void => {
-    const info = historyInfo();
-    if (!info || info.startIndex <= 0 || historyLoading() || protoMismatch() !== null) return;
-    const corrId = `h${++historyCorrSeq}`;
-    pendingHistoryCorr = corrId;
-    setHistoryLoading(true);
-    wire.send({ type: 'request-history', corrId, beforeIndex: info.startIndex, limit: Math.min(limit, HISTORY_PAGE_MAX) });
-    window.clearTimeout(pendingHistoryTimer);
-    pendingHistoryTimer = window.setTimeout(() => {
-      if (pendingHistoryCorr === corrId) {
-        pendingHistoryCorr = null;
-        setHistoryLoading(false);
-        setBulkRemaining(0);
-      }
-    }, 10_000);
-  };
-
-  const loadOlder = (n: number): void => {
-    const info = historyInfo();
-    if (!info || info.startIndex <= 0) return;
-    const want = Math.min(n, info.startIndex);
-    setBulkLoaded(0);
-    setBulkRemaining(want);
-    requestOlder(Math.min(want, HISTORY_PAGE_MAX));
-  };
-  const stopLoadOlder = (): void => { setBulkRemaining(0); };
-
-  const applyHistoryPage = (msg: HistoryPageMessage): void => {
-    if (msg.corrId !== pendingHistoryCorr) return;
-    pendingHistoryCorr = null;
-    window.clearTimeout(pendingHistoryTimer);
-    setHistoryLoading(false);
-    if (msg.sessionId !== shownSession()) {
-      setBulkRemaining(0);
-      return;
-    }
-    const fresh = msg.entries.filter((e) => !(e.id && knownIds.has(e.id)));
-    for (const e of fresh) if (e.id) knownIds.add(e.id);
-    const prevScrollHeight = scrollPane?.scrollHeight ?? 0;
-    const prevScrollTop = scrollPane?.scrollTop ?? 0;
-    setMessages(produce((arr) => arr.unshift(...fresh.map(entryToMessage))));
-    setHistoryInfo((prev) => ({
-      startIndex: msg.startIndex,
-      totalCount: msg.totalCount > 0 ? msg.totalCount : prev?.totalCount ?? 0,
-    }));
-    requestAnimationFrame(() => {
-      if (scrollPane) scrollPane.scrollTop = scrollPane.scrollHeight - prevScrollHeight + prevScrollTop;
-    });
-    const remaining = Math.max(0, bulkRemaining() - msg.entries.length);
-    setBulkLoaded((v) => v + msg.entries.length);
-    setBulkRemaining(remaining);
-    if (remaining > 0 && msg.startIndex > 0 && msg.entries.length > 0) {
-      requestOlder(Math.min(remaining, HISTORY_PAGE_MAX));
-    } else if (remaining > 0) {
-      setBulkRemaining(0);
-    }
-  };
-
-  const onScrollPane = (): void => {
-    if (!scrollPane) return;
-    atBottom = scrollPane.scrollHeight - scrollPane.scrollTop - scrollPane.clientHeight < 80;
-    if (scrollPane.scrollTop < 400) requestOlder();
-  };
-
-  const toolResults = createMemo(() => {
-    const map = new Map<string, { text: string; isError?: boolean; truncated?: boolean }>();
-    for (const m of messages) {
-      for (const b of m.blocks ?? []) {
-        if (b.kind === 'tool_result') map.set(b.toolUseId, b);
-      }
-    }
-    return map;
-  });
-
-  const toolUseIds = createMemo(() => {
-    const set = new Set<string>();
-    for (const m of messages) {
-      for (const b of m.blocks ?? []) {
-        if (b.kind === 'tool_use') set.add(b.id);
-      }
-    }
-    return set;
-  });
 
   const appendStreamPaneToken = (text: string): void => {
     streamTokenBuffer += text;
@@ -1123,6 +871,20 @@ export function App() {
         }
       }
     }
+  };
+
+  /** Open the chat of the child that `node` stands for: the child itself, or
+   *  the agent that its chat is with. */
+  const openNodeChat = (node: UiNode): boolean => {
+    const src = node.streamSource;
+    if (src.kind !== 'child-event-all' && src.kind !== 'child-event-agent') return false;
+    const chat = childChat(src.childName);
+    if (!chat || (src.kind === 'child-event-agent' && src.agentName !== chat.state()?.agent)) return false;
+    batch(() => {
+      openChat(chat.name);
+      setMobilePane('main');
+    });
+    return true;
   };
 
   const openUsage = (node: UiNode): void => {
@@ -1213,7 +975,10 @@ export function App() {
 
   // The frames a closed socket missed can have moved the window the panels
   // show: the next socket's welcome reads them again (WindowFrames).
-  createEffect(() => { if (wire.status() === 'reconnecting') windowFrames.disconnected(); });
+  createEffect(() => {
+    if (wire.status() === 'reconnecting') windowFrames.disconnected();
+    socketLost ||= wire.status() === 'reconnecting';
+  });
 
   onMount(() => {
     const detach = wire.onMessage((msg) => {
@@ -1223,20 +988,16 @@ export function App() {
         recordChildEvent(msg.childName, msg.event);
       }
       handleStreamMessage(msg);
+      if (takeForChild(msg)) return;
       handleServerMessage(msg, wire, {
         applyWelcome,
-        applyAppended,
-        applyHistoryPage,
-        appendMessage: (m) => setMessages(produce(arr => arr.push(m))),
+        applyAppended: parent.store,
+        applyHistoryPage: (page) => parent.takePage(page, page.sessionId === shownSession()),
+        appendMessage: parent.append,
         setUsage,
         setPerAgentCost,
         setCallLedger,
-        appendStreamToken,
-        appendToolUseBlocks,
-        updateToolStatus,
-        handleContentBlock,
-        finishStream,
-        queueScroll,
+        ...parent.live,
         openQuitConfirm: (children) => setQuitConfirm(children),
         currentScope: panelScope,
         setLessons: (loaded, moduleLoaded, list) => {
@@ -1312,6 +1073,7 @@ export function App() {
     onCleanup(() => {
       detach();
       wire.close();
+      for (const chat of childChats()) chat.dispose();
     });
 
     void loadHealth();
@@ -1355,6 +1117,36 @@ export function App() {
     queueScroll();
   };
 
+  const submitToChild = (child: ChildChat): void => {
+    const text = child.draft().trim();
+    if (!text || blocked() !== undefined) return;
+    if (/^\/\s*(q|quit)(\s|$)/.test(text)
+      && !window.confirm(`/quit ends ${child.name}: a reply under way is cut. Its chat is kept, and its tab can start it again. End it?`)) return;
+    child.setDraft('');
+    child.say(text);
+  };
+
+  const submitShown = (): void => {
+    const child = shownChild();
+    if (child) submitToChild(child);
+    else submit();
+  };
+
+  /** Why the shown child can't be written to now. */
+  const blocked = (): string | undefined => {
+    const child = shownChild();
+    if (!child || (!isObserver() && wire.fullAuthority() && child.takes())) return undefined;
+    return isObserver() ? 'This page is read-only'
+      : !wire.fullAuthority() ? 'Not connected to the host'
+      : child.state() ? `${child.name} isn't running`
+      : `${child.name} isn't in the fleet any more`;
+  };
+
+  const openChildEvents = (name: string): void => {
+    const node = fleetNode(treeStore.build(), name);
+    if (node) openStream(node);
+  };
+
   const interrupt = (): void => {
     wire.send({ type: 'interrupt' });
   };
@@ -1367,7 +1159,7 @@ export function App() {
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      submitShown();
     }
   };
 
@@ -1470,133 +1262,105 @@ export function App() {
       </div>
       <div class="flex flex-1 min-h-0">
         <main class={`flex-1 flex-col min-w-0 md:flex ${mobilePane() === 'main' ? 'flex' : 'hidden'}`}>
-          <div class="flex border-b border-neutral-800 bg-neutral-900/40 text-[11px] font-mono">
-            <button type="button" class={`px-3 py-1.5 ${mainView() === 'chat' ? 'text-neutral-100 bg-neutral-900 border-b border-cyan-700' : 'text-neutral-500 hover:text-neutral-300'}`} onClick={() => setMainView('chat')}>Chat</button>
-            <button type="button" class={`px-3 py-1.5 ${mainView() === 'context' ? 'text-neutral-100 bg-neutral-900 border-b border-cyan-700' : 'text-neutral-500 hover:text-neutral-300'}`} onClick={() => setMainView('context')}>Context</button>
-            <Show when={dryContext()}>
-              <button type="button" class={`px-3 py-1.5 ${mainView() === 'dry' ? 'text-amber-200 bg-neutral-900 border-b border-amber-600' : 'text-amber-500/70 hover:text-amber-300'}`} onClick={() => setMainView('dry')}>Dry run</button>
-            </Show>
-          </div>
-          <div
-            ref={scrollPane}
-            class="flex-1 overflow-y-auto px-4 py-3 space-y-3"
-            onScroll={onScrollPane}
-          >
-            <Show when={mainView() === 'dry'}>
-              <DryContext data={dryContext()} onClose={() => { setDryContext(null); setMainView('chat'); }} />
-            </Show>
-            <Show when={mainView() === 'context'} fallback={<Show when={mainView() === 'chat'}>
-            <Show when={(historyInfo()?.startIndex ?? 0) > 0}>
-              <div class="flex items-center gap-1 text-xs font-mono text-neutral-500 py-1 px-2 border border-dashed border-neutral-800 rounded">
-                <button
-                  type="button"
-                  class="flex-1 text-left hover:text-neutral-300 disabled:text-neutral-600"
-                  onClick={() => requestOlder(200)}
-                  disabled={historyLoading()}
-                  title="scroll to the top or click to load 200 older messages"
-                >
-                  {bulkRemaining() > 0
-                    ? `loading older… ${bulkLoaded().toLocaleString()} / ${(bulkLoaded() + bulkRemaining()).toLocaleString()}`
-                    : historyLoading()
-                      ? 'loading…'
-                      : `▲ ${historyInfo()!.startIndex.toLocaleString()} older message${historyInfo()!.startIndex === 1 ? '' : 's'} — scroll or click to load`}
-                </button>
-                <Show when={bulkRemaining() > 0} fallback={
-                  <>
-                    <span class="text-neutral-700">load</span>
-                    <For each={[200, 1000, 5000].filter((n) => n <= (historyInfo()?.startIndex ?? 0) || n === 200)}>{(n) => (
-                      <button
-                        type="button"
-                        class="px-1.5 py-0.5 rounded border border-neutral-800 hover:border-neutral-600 hover:text-neutral-200 disabled:text-neutral-700"
-                        disabled={historyLoading()}
-                        title={`load the ${Math.min(n, historyInfo()?.startIndex ?? 0).toLocaleString()} older messages just above (${HISTORY_PAGE_MAX} per request)`}
-                        onClick={() => loadOlder(n)}
-                      >{n >= 1000 ? `${n / 1000}k` : n}</button>
-                    )}</For>
-                    <button
-                      type="button"
-                      class="px-1.5 py-0.5 rounded border border-neutral-800 hover:border-amber-800 hover:text-amber-200 disabled:text-neutral-700"
-                      disabled={historyLoading()}
-                      title={`load ALL ${historyInfo()!.startIndex.toLocaleString()} older messages — heavy for large stores`}
-                      onClick={() => loadOlder(historyInfo()!.startIndex)}
-                    >all</button>
-                  </>
-                }>
-                  <button
-                    type="button"
-                    class="px-1.5 py-0.5 rounded border border-rose-900/60 text-rose-300 hover:bg-rose-950/40"
-                    onClick={stopLoadOlder}
-                    title="stop after the current page"
-                  >stop</button>
+          <ViewTabs
+            view={mainView()}
+            parent={parent}
+            parentName={welcome()?.recipe.name ?? 'parent'}
+            chat={shownChildName()}
+            childChats={childChats()}
+            dry={dryContext() !== null}
+            onChat={openChat}
+            onView={showView}
+            onClose={closeChat}
+          />
+          <div class="relative flex-1 min-h-0">
+            <ChatPane
+              chat={parent}
+              actions={{
+                canRollback: canRollback(),
+                canSuppress: canSuppress(),
+                selecting: selecting(),
+                selected: selected(),
+                onRollback: (id) => beginRollback(id),
+                onSelect: (id) => (selecting() ? toggleSelected(id) : startSelecting(id)),
+              }}
+              empty={
+                <div class="text-neutral-500 text-sm italic">
+                  Connected. Type a message or /help to begin.
+                </div>
+              }
+            >
+              <Show when={selecting()}>
+                <SelectionBar count={selected().size} onSuppress={beginSuppressSelected} onClear={clearSelection} />
+              </Show>
+            </ChatPane>
+            <For each={childChats().filter((c) => c.opened())}>{(child) => (
+              <div class={`absolute inset-0 flex flex-col ${child.active() ? '' : 'invisible'}`}>
+                <ChildBar
+                  child={child}
+                  readOnly={isObserver()}
+                  onStart={() => child.restart()}
+                  onEvents={treesShown() && child.state() ? () => openChildEvents(child.name) : undefined}
+                />
+                <div class="relative flex-1 min-h-0">
+                  <ChatPane chat={child} scope={child.name} empty={<ChildEmpty child={child} />} />
+                </div>
+              </div>
+            )}</For>
+            <Show when={mainView() !== 'chat'}>
+              <div class="absolute inset-0 overflow-y-auto px-4 py-3 space-y-3">
+                <Show when={mainView() === 'dry'}>
+                  <DryContext data={dryContext()} onClose={() => { setDryContext(null); showView('chat'); }} />
+                </Show>
+                <Show when={mainView() === 'context'}>
+                  <ContextDocument
+                    scope={panelScope()}
+                    session={shownSession()}
+                    refreshKey={windowEpoch()}
+                    canRollback={canRollback() && panelScope() === 'local'}
+                    onRollback={(id, preview, chosenIn) => beginRollback(id, preview, chosenIn)}
+                  />
                 </Show>
               </div>
-            </Show>
-            <Show when={messages.length === 0}>
-              <div class="text-neutral-500 text-sm italic">
-                Connected. Type a message or /help to begin.
-              </div>
-            </Show>
-            <For each={messages}>{(m) => (
-              <MessageRow
-                storeId={m.storeId}
-                undone={!!m.undone}
-                canRollback={canRollback() && !!m.storeId}
-                canSuppress={canSuppress() && !!m.storeId}
-                selecting={selecting()}
-                selected={!!m.storeId && selected().has(m.storeId)}
-                onRollback={() => m.storeId && beginRollback(m.storeId)}
-                onSelect={() => m.storeId && (selecting() ? toggleSelected(m.storeId) : startSelecting(m.storeId))}
-              >
-                <MessageView msg={m} results={toolResults()} toolUseIds={toolUseIds()} />
-              </MessageRow>
-            )}</For>
-            <Show when={selecting()}>
-              <SelectionBar count={selected().size} onSuppress={beginSuppressSelected} onClear={clearSelection} />
-            </Show>
-            </Show>}>
-              <ContextDocument
-                scope={panelScope()}
-                session={shownSession()}
-                refreshKey={windowEpoch()}
-                canRollback={canRollback() && panelScope() === 'local'}
-                onRollback={(id, preview, chosenIn) => beginRollback(id, preview, chosenIn)}
-              />
             </Show>
           </div>
 
           <div class="border-t border-neutral-800 px-4 py-3 bg-neutral-950 relative">
             <CommandSuggestions
-              draft={draft()}
-              onPick={(cmd) => setDraft(cmd + ' ')}
+              draft={shownBox().draft()}
+              onPick={(cmd) => shownBox().setDraft(cmd + ' ')}
             />
-            <Show when={unsentNote(wire, unsent(), draft())}>
+            <Show when={!shownChild() && unsentNote(wire, unsent(), draft())}>
               {(note) => <div role="status" class="mb-2 text-xs text-amber-300">{note()}</div>}
             </Show>
             <div class="flex gap-2">
               <textarea
                 class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-base md:text-sm"
                 rows="2"
-                placeholder="Type a message, /help, or @childname"
-                value={draft()}
-                onInput={(e) => setDraft(e.currentTarget.value)}
+                placeholder={blocked() ?? (shownChild() ? `Message ${shownChildName()}, or /help` : 'Type a message, /help, or @childname')}
+                value={shownBox().draft()}
+                onInput={(e) => shownBox().setDraft(e.currentTarget.value)}
                 onKeyDown={onKey}
               />
               <div class="flex flex-col gap-1">
                 <button
                   type="button"
-                  class="px-4 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded text-sm"
-                  onClick={submit}
+                  class="px-4 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded text-sm disabled:opacity-40"
+                  disabled={blocked() !== undefined}
+                  onClick={submitShown}
                 >
                   Send
                 </button>
-                <button
-                  type="button"
-                  class="px-4 py-1.5 bg-rose-900/40 hover:bg-rose-900/60 text-rose-200 rounded text-xs font-mono"
-                  onClick={interrupt}
-                  title="Cancel any in-flight inference (Esc parity)"
-                >
-                  Stop
-                </button>
+                <Show when={!shownChild()}>
+                  <button
+                    type="button"
+                    class="px-4 py-1.5 bg-rose-900/40 hover:bg-rose-900/60 text-rose-200 rounded text-xs font-mono"
+                    onClick={interrupt}
+                    title="Cancel any in-flight inference (Esc parity)"
+                  >
+                    Stop
+                  </button>
+                </Show>
               </div>
             </div>
           </div>
@@ -1673,6 +1437,7 @@ export function App() {
                 selectedId={focusedId()}
                 expanded={expanded()}
                 onToggleExpand={toggleExpand}
+                onOpenChat={openNodeChat}
                 onSelectStream={openStream}
                 onSelectUsage={openUsage}
                 onCancelSubagent={cancelSubagent}
@@ -1713,7 +1478,7 @@ export function App() {
                   onReset={(keys, persist) =>
                     wire.send({ type: 'settings-reset', scope: panelScope(), ...stampFor(panelScope(), settingsState()?.sessionId), ...(keys ? { keys } : {}), persist })}
                   onCancelTransition={() => wire.send({ type: 'settings-cancel-transition', scope: panelScope(), ...stampFor(panelScope(), settingsState()?.sessionId) })}
-                  onDryContext={(ctx) => { setDryContext(ctx as DryContextData); setMainView('dry'); setMobilePane('main'); }}
+                  onDryContext={(ctx) => batch(() => { setDryContext(ctx as DryContextData); showView('dry'); setMobilePane('main'); })}
                 />
               )}
             </Show>
@@ -1776,6 +1541,15 @@ export function App() {
   );
 }
 
+function fleetNode(nodes: UiNode[], childName: string): UiNode | undefined {
+  for (const node of nodes) {
+    if (node.streamSource.kind === 'child-event-all' && node.streamSource.childName === childName) return node;
+    const found = fleetNode(node.children, childName);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 function streamHint(src: StreamSource): string | undefined {
   switch (src.kind) {
     case 'peek': return 'subagent';
@@ -1790,7 +1564,7 @@ interface HandlerHooks {
   applyWelcome: (w: WelcomeMessage) => void;
   applyAppended: (entry: WelcomeMessageEntry) => void;
   applyHistoryPage: (msg: HistoryPageMessage) => void;
-  appendMessage: (msg: Message) => void;
+  appendMessage: (msg: Omit<Message, 'id'>) => void;
   setUsage: (u: TokenUsage) => void;
   setPerAgentCost: (c: PerAgentCost[]) => void;
   setCallLedger: (ledger: CallLedgerSnapshot | null) => void;
@@ -1799,7 +1573,6 @@ interface HandlerHooks {
   updateToolStatus: (callId: string, status: 'done' | 'failed', durationMs?: number) => void;
   handleContentBlock: (phase: string) => void;
   finishStream: () => void;
-  queueScroll: () => void;
   openQuitConfirm: (children: string[]) => void;
   currentScope: () => string;
   setLessons: (loaded: boolean, moduleLoaded: boolean, lessons: LessonRow[]) => void;
@@ -1887,13 +1660,7 @@ function handleServerMessage(
       return;
     case 'command-result': {
       if (hooks.answersEarlierSession(msg.corrId)) return;
-      hooks.appendMessage({
-        id: nextMessageId(),
-        participant: 'command',
-        text: msg.lines.map(l => l.text).join('\n'),
-        lines: msg.lines,
-      });
-      hooks.queueScroll();
+      hooks.appendMessage(commandRow(msg.lines));
       hooks.onCommandAnswer();
       return;
     }
@@ -1911,7 +1678,6 @@ function handleServerMessage(
       return;
     case 'inbound-trigger': {
       hooks.appendMessage({
-        id: nextMessageId(),
         participant: 'trigger',
         text: msg.text,
         timestamp: msg.timestamp,
@@ -1922,7 +1688,6 @@ function handleServerMessage(
           triggered: msg.triggered,
         },
       });
-      hooks.queueScroll();
       return;
     }
     case 'quit-confirm-required':
@@ -1963,11 +1728,9 @@ function handleServerMessage(
       console.warn('[server error]', msg.message);
       if (hooks.answersEarlierSession(msg.corrId)) return;
       hooks.appendMessage({
-        id: nextMessageId(),
         participant: 'system',
         text: `Error: ${msg.message}`,
       });
-      hooks.queueScroll();
       return;
     default:
       return;
@@ -2062,497 +1825,6 @@ function Header(props: {
         </Show>
       </div>
     </div>
-  );
-}
-
-type ToolResultInfo = { text: string; isError?: boolean; truncated?: boolean };
-
-function MessageRow(props: {
-  storeId?: string;
-  /** The row is out of the conversation agent's window as an undone turn's: dimmed and labelled. */
-  undone?: boolean;
-  canRollback: boolean;
-  canSuppress: boolean;
-  selecting: boolean;
-  selected: boolean;
-  onRollback(): void;
-  onSelect(): void;
-  children: JSX.Element;
-}) {
-  const actionable = (): boolean => !!props.storeId && (props.canRollback || props.canSuppress);
-  return (
-    <div class={`group relative ${actionable() ? 'pr-2' : ''} ${props.selected ? 'ring-1 ring-rose-800/70 rounded bg-rose-950/10' : ''} ${props.undone ? 'opacity-50' : ''}`}>
-      <Show when={props.undone}>
-        <div
-          class="text-[10px] font-mono text-amber-300/80 mb-0.5"
-          title="Out of the agent's context as an undone turn's: an undo (which /redo can reverse until the agent's next turn, a branch move or a restart, as agent-framework keeps the redo in memory only) or a shed after a refusal or failed inference (which it can't). Its next request is built without it; the record keeps it."
-        >undone · not in the agent's context</div>
-      </Show>
-      <Show when={actionable()}>
-        <div class={`absolute right-0 top-0 z-10 flex gap-1 ${props.selecting ? '' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'} transition-opacity`}>
-          <Show when={props.canRollback && !props.selecting}>
-            <button
-              type="button"
-              class="px-1.5 py-0.5 rounded border bg-neutral-900/95 border-neutral-700 text-neutral-400 hover:border-amber-700 hover:text-amber-200 text-[10px] font-mono leading-tight shadow"
-              title="roll back: fork the chronicle at this message, or, on a presented window, at the write that showed it to the agent, and make the fork the live branch (the current branch keeps everything after it; rows shown to the agent in the same write as this message stay in its context, and rows stored before it was shown re-enter it at its next turn — the result says how many; a row another resident stored before that write stays on the fork too, in neither count)"
-              onClick={props.onRollback}
-            >⏪ roll back</button>
-          </Show>
-          <Show when={props.canSuppress}>
-            <button
-              type="button"
-              class={`px-1.5 py-0.5 rounded border text-[10px] font-mono leading-tight shadow ${props.selected ? 'bg-rose-900/70 border-rose-700 text-rose-100' : 'bg-neutral-900/95 border-neutral-700 text-neutral-400 hover:border-rose-700 hover:text-rose-200'}`}
-              title={props.selecting ? (props.selected ? 'deselect' : 'select for suppression') : 'suppress: select this message (and more), then confirm in the bar below'}
-              onClick={props.onSelect}
-            >{props.selected ? '✓ selected' : props.selecting ? '⊘ select' : '⊘ suppress'}</button>
-          </Show>
-        </div>
-      </Show>
-      {props.children}
-    </div>
-  );
-}
-
-function MessageView(props: {
-  msg: Message;
-  results: Map<string, ToolResultInfo>;
-  toolUseIds: Set<string>;
-}) {
-  // Access fields via props.msg.X directly (not a destructured local) so Solid
-  // tracks reactive reads against the store. Otherwise the message would
-  // capture a snapshot at render time and never update mid-stream.
-
-  if (props.msg.participant === 'user') {
-    return (
-      <div class="msg-enter">
-        <div class="text-xs text-neutral-500 mb-1">{props.msg.speaker ?? 'you'}<TimeChip ts={props.msg.timestamp} /></div>
-        <div class="font-mono text-sm whitespace-pre-wrap text-neutral-200">{props.msg.text}</div>
-        <MediaChips blocks={props.msg.blocks} />
-      </div>
-    );
-  }
-
-  if (props.msg.participant === 'assistant') {
-    return (
-      <div class="msg-enter">
-        <div class="text-xs text-neutral-500 mb-1">
-          assistant
-          <TimeChip ts={props.msg.timestamp} />
-          <Show when={props.msg.streaming}>
-            <span class="animate-pulse ml-2">▍</span>
-          </Show>
-        </div>
-        <Show
-          when={(props.msg.blocks?.length ?? 0) > 0}
-          fallback={<div class="prose-mini text-neutral-100" innerHTML={renderMarkdown(props.msg.text)} />}
-        >
-          <For each={props.msg.blocks}>{(block, idx) => (
-            <BlockView block={block} msgId={props.msg.id} idx={idx()} results={props.results} />
-          )}</For>
-        </Show>
-      </div>
-    );
-  }
-
-  if (props.msg.participant === 'tool') {
-    const allPaired = (): boolean => {
-      const blocks = props.msg.blocks ?? [];
-      if (blocks.length === 0) return false;
-      return blocks.every((b) =>
-        b.kind === 'tool_result' ? props.toolUseIds.has(b.toolUseId) : b.kind === 'media',
-      );
-    };
-    return (
-      <Show when={!allPaired()}>
-        <div class="msg-enter">
-          <div class="text-xs text-neutral-500 mb-1">tool<TimeChip ts={props.msg.timestamp} /></div>
-          <For each={props.msg.blocks ?? []}>{(block, idx) => (
-            <BlockView block={block} msgId={props.msg.id} idx={idx()} results={props.results} />
-          )}</For>
-        </div>
-      </Show>
-    );
-  }
-
-  if (props.msg.participant === 'command') {
-    return (
-      <div class="msg-enter font-mono text-xs bg-neutral-900/60 border border-neutral-800 rounded px-3 py-2 whitespace-pre-wrap">
-        <For each={props.msg.lines ?? [{ text: props.msg.text }]}>{(line) => (
-          <div class={lineStyleClass(line.style)}>{line.text || ' '}</div>
-        )}</For>
-      </div>
-    );
-  }
-
-  if (props.msg.participant === 'trigger') {
-    const t = props.msg.trigger!;
-    const tone = t.triggered
-      ? 'border-amber-700/60 bg-amber-950/20'
-      : 'border-neutral-800 bg-neutral-900/40';
-    return (
-      <div class={`msg-enter rounded border px-3 py-2 ${tone}`}>
-        <div class="flex items-center gap-2 text-[10px] uppercase tracking-wider mb-1">
-          <span class="text-amber-300 font-semibold">incoming</span>
-          <span class="font-mono text-neutral-300">{t.origin}</span>
-          <Show when={t.author}>
-            <span class="text-neutral-500">· {t.author}</span>
-          </Show>
-          <TimeChip ts={props.msg.timestamp} />
-          <Show when={!t.triggered}>
-            <span class="ml-auto text-neutral-600 italic">(gated, no wake)</span>
-          </Show>
-        </div>
-        <div class="font-mono text-sm whitespace-pre-wrap text-neutral-200">{props.msg.text}</div>
-      </div>
-    );
-  }
-
-  return (
-    <div class="msg-enter text-xs text-neutral-500 font-mono whitespace-pre-wrap">
-      {props.msg.text}
-    </div>
-  );
-}
-
-function TimeChip(props: { ts?: number }) {
-  const label = (): string => {
-    const d = new Date(props.ts!);
-    const now = new Date();
-    const hms = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-    return d.toDateString() === now.toDateString()
-      ? hms
-      : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${hms}`;
-  };
-  return (
-    <Show when={props.ts}>
-      <span
-        class="ml-2 text-[10px] font-mono text-neutral-600"
-        title={new Date(props.ts!).toISOString()}
-      >{label()}</span>
-    </Show>
-  );
-}
-
-function ToolPayload(props: { raw: string; isError?: boolean }) {
-  const parsed = createMemo<
-    | { kind: 'fields'; entries: Array<[string, unknown]> }
-    | { kind: 'text'; text: string }
-    | { kind: 'raw'; text: string }
-  >(() => {
-    const t = props.raw.trim();
-    if (!t) return { kind: 'raw', text: props.raw };
-    let v: unknown;
-    try { v = JSON.parse(t); } catch { return { kind: 'raw', text: props.raw }; }
-    if (typeof v === 'string') {
-      const s: string = v;
-      const inner = s.trim();
-      if (/^[[{]/.test(inner)) {
-        try { v = JSON.parse(inner); } catch { return { kind: 'text', text: s }; }
-      } else {
-        return { kind: 'text', text: s };
-      }
-    }
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      return { kind: 'fields', entries: Object.entries(v as Record<string, unknown>) };
-    }
-    try { return { kind: 'raw', text: JSON.stringify(v, null, 2) }; }
-    catch { return { kind: 'raw', text: props.raw }; }
-  });
-
-  const tone = (): string => props.isError
-    ? 'text-rose-300 bg-rose-950/20 border-rose-900/40'
-    : 'text-neutral-300 bg-neutral-900/70 border-neutral-800';
-
-  const fieldIsBlock = (val: unknown): boolean =>
-    typeof val === 'string' && (val.includes('\n') || val.length > 80);
-
-  const inlineValue = (val: unknown): string => {
-    if (typeof val === 'string') return val;
-    try { return JSON.stringify(val); } catch { return String(val); }
-  };
-
-  return (
-    <div class={`font-mono text-[11px] rounded px-2 py-1.5 overflow-x-auto border ${tone()}`}>
-      <Show when={parsed().kind === 'fields'} fallback={
-        <div class="whitespace-pre-wrap">{(parsed() as { text: string }).text}</div>
-      }>
-        <For each={(parsed() as { entries: Array<[string, unknown]> }).entries}>{([k, val]) => (
-          <Show when={fieldIsBlock(val)} fallback={
-            <div class="leading-relaxed">
-              <span class="text-neutral-500">{k}:</span> <span class="whitespace-pre-wrap">{inlineValue(val)}</span>
-            </div>
-          }>
-            <div class="mt-1 first:mt-0">
-              <div class="text-[10px] uppercase tracking-wider text-neutral-500">{k}</div>
-              <div class="whitespace-pre-wrap">{val as string}</div>
-            </div>
-          </Show>
-        )}</For>
-      </Show>
-    </div>
-  );
-}
-
-const [expandedBlocks, setExpandedBlocks] = createSignal<Set<string>>(new Set());
-const [expandedKinds, setExpandedKinds] = createSignal<Set<string>>(new Set());
-const [collapsedOverrides, setCollapsedOverrides] = createSignal<Set<string>>(new Set());
-const blockKinds = new Map<string, string>();
-const isBlockOpen = (key: string, kind: string): boolean =>
-  expandedBlocks().has(key) || (expandedKinds().has(kind) && !collapsedOverrides().has(key));
-const toggleBlock = (key: string, kind = ''): void => {
-  blockKinds.set(key, kind);
-  if (isBlockOpen(key, kind)) {
-    if (expandedBlocks().has(key)) {
-      setExpandedBlocks((prev) => { const next = new Set(prev); next.delete(key); return next; });
-    }
-    if (kind && expandedKinds().has(kind)) {
-      setCollapsedOverrides((prev) => new Set(prev).add(key));
-    }
-  } else {
-    setCollapsedOverrides((prev) => { if (!prev.has(key)) return prev; const next = new Set(prev); next.delete(key); return next; });
-    setExpandedBlocks((prev) => new Set(prev).add(key));
-  }
-};
-const toggleKind = (kind: string): void => {
-  const opening = !expandedKinds().has(kind);
-  setExpandedKinds((prev) => { const next = new Set(prev); if (opening) next.add(kind); else next.delete(kind); return next; });
-  setCollapsedOverrides((prev) => { const next = new Set(prev); for (const [k, kd] of blockKinds) if (kd === kind) next.delete(k); return next; });
-  if (!opening) {
-    setExpandedBlocks((prev) => { const next = new Set(prev); for (const [k, kd] of blockKinds) if (kd === kind) next.delete(k); return next; });
-  }
-};
-
-function BlockView(props: {
-  block: UiBlock;
-  msgId: string;
-  idx: number;
-  results: Map<string, ToolResultInfo>;
-}) {
-  const key = (): string => `${props.msgId}:${props.idx}`;
-  const b = props.block;
-
-  if (b.kind === 'text') {
-    return <TextBlockView block={b} />;
-  }
-  if (b.kind === 'thinking') {
-    return <ThinkingBlockView block={b} blockKey={key()} />;
-  }
-  if (b.kind === 'redacted_thinking') {
-    return (
-      <div class="my-1 inline-block text-[11px] font-mono text-violet-400/70 bg-violet-950/20 border border-violet-900/40 rounded px-2 py-0.5">
-        🔒 redacted thinking ({b.bytes.toLocaleString()} bytes)
-      </div>
-    );
-  }
-  if (b.kind === 'tool_use') {
-    return <ToolBlockView block={b} blockKey={key()} result={props.results.get(b.id)} />;
-  }
-  if (b.kind === 'tool_result') {
-    return (
-      <div class="my-1">
-        <div class="text-[10px] uppercase tracking-wider mb-0.5 text-neutral-600">
-          tool result{b.isError ? ' · error' : ''}{b.truncated ? ' · truncated' : ''}
-        </div>
-        <ToolPayload raw={b.text} isError={b.isError} />
-      </div>
-    );
-  }
-  if (b.kind === 'tool_draft') {
-    return (
-      <div class="my-1 border-l-2 border-amber-800/60 pl-2">
-        <div class="text-[11px] font-mono text-amber-400/80 flex items-center gap-1.5">
-          <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-          <span>writing tool call…</span>
-        </div>
-        <div class="mt-0.5 font-mono text-[11px] text-amber-200/50 whitespace-pre-wrap">{b.text}</div>
-      </div>
-    );
-  }
-  return <MediaView mediaType={b.mediaType} mediaRef={b.ref} />;
-}
-
-function TextBlockView(props: { block: Extract<UiBlock, { kind: 'text' }> }) {
-  const html = createMemo(() => renderMarkdown(props.block.text));
-  return (
-    <Show
-      when={!props.block.streaming}
-      fallback={
-        <div class="font-mono text-sm whitespace-pre-wrap text-neutral-100">{props.block.text}</div>
-      }
-    >
-      <div class="prose-mini text-neutral-100" innerHTML={html()} />
-      <Show when={props.block.truncated}>
-        <div class="text-[10px] font-mono text-neutral-600 italic">· truncated for display ·</div>
-      </Show>
-    </Show>
-  );
-}
-
-function ThinkingBlockView(props: {
-  block: Extract<UiBlock, { kind: 'thinking' }>;
-  blockKey: string;
-}) {
-  const KIND = 'thinking';
-  const open = (): boolean => props.block.streaming === true || isBlockOpen(props.blockKey, KIND);
-  const allOpen = (): boolean => expandedKinds().has(KIND);
-  return (
-    <div class="my-1.5 border-l-2 border-violet-800/60 pl-2">
-      <div class="group/hdr flex items-center gap-2">
-        <button
-          type="button"
-          class="text-[11px] font-mono text-violet-400/80 hover:text-violet-300 flex items-center gap-1.5"
-          onClick={() => toggleBlock(props.blockKey, KIND)}
-        >
-          <span>{open() ? '▾' : '▸'}</span>
-          <span>💭 thinking · {props.block.text.length.toLocaleString()} chars</span>
-          <Show when={props.block.streaming}>
-            <span class="animate-pulse text-violet-300">▍</span>
-          </Show>
-          <Show when={props.block.truncated}>
-            <span class="text-neutral-600 italic">truncated</span>
-          </Show>
-        </button>
-        <button
-          type="button"
-          class={`text-[10px] font-mono px-1 rounded border transition-opacity ${allOpen() ? 'border-violet-800 text-violet-300 opacity-100' : 'border-neutral-800 text-neutral-500 opacity-0 group-hover/hdr:opacity-100 hover:text-violet-300'}`}
-          title={allOpen() ? 'collapse every thinking block in the loaded history' : 'expand every thinking block in the loaded history'}
-          onClick={() => toggleKind(KIND)}
-        >{allOpen() ? '⤡ all thinking' : '⤢ all thinking'}</button>
-      </div>
-      <Show when={open()}>
-        <div class="mt-1 text-[13px] leading-relaxed text-violet-200/60 italic whitespace-pre-wrap">
-          {props.block.text}
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-function ToolBlockView(props: {
-  block: Extract<UiBlock, { kind: 'tool_use' }>;
-  blockKey: string;
-  result?: ToolResultInfo;
-}) {
-  const kind = (): string => `tool:${props.block.name}`;
-  const open = (): boolean => isBlockOpen(props.blockKey, kind());
-  const allOpen = (): boolean => expandedKinds().has(kind());
-  const dot = (): string => ({
-    running: 'bg-amber-400 animate-pulse',
-    failed: 'bg-rose-500',
-    done: 'bg-emerald-500',
-    unknown: 'bg-neutral-600',
-  })[toolCallState(props.block.status, props.result)];
-  const duration = (): string => {
-    const ms = props.block.durationMs;
-    if (ms === undefined) return '';
-    return ms < 1000 ? ` · ${ms}ms` : ` · ${(ms / 1000).toFixed(1)}s`;
-  };
-  return (
-    <div class="my-1">
-      <div class="group/hdr flex items-center gap-2">
-        <button
-          type="button"
-          class="font-mono text-xs text-amber-400 bg-amber-950/20 hover:bg-amber-950/40 border border-amber-900/30 px-2 py-1 rounded flex items-center gap-2"
-          onClick={() => toggleBlock(props.blockKey, kind())}
-        >
-          <span class={`w-1.5 h-1.5 rounded-full ${dot()}`} />
-          <span>{open() ? '▾' : '▸'} {props.block.name}{duration()}</span>
-          <Show when={props.result?.isError}>
-            <span class="text-rose-400">error</span>
-          </Show>
-        </button>
-        <button
-          type="button"
-          class={`text-[10px] font-mono px-1.5 py-0.5 rounded border transition-opacity ${allOpen() ? 'border-amber-800 text-amber-300 opacity-100' : 'border-neutral-800 text-neutral-500 opacity-0 group-hover/hdr:opacity-100 hover:text-amber-300'}`}
-          title={allOpen() ? `collapse every ${props.block.name} call in the loaded history` : `expand every ${props.block.name} call in the loaded history (input + result)`}
-          onClick={() => toggleKind(kind())}
-        >{allOpen() ? `⤡ all ${props.block.name}` : `⤢ all ${props.block.name}`}</button>
-      </div>
-      <Show when={open()}>
-        <div class="mt-1 ml-3 space-y-1">
-          <div class="text-[10px] uppercase tracking-wider text-neutral-600">
-            input{props.block.truncated ? ' · truncated' : ''}
-          </div>
-          <ToolPayload raw={props.block.inputJson} />
-          <Show when={props.result} fallback={
-            <div class="text-[11px] font-mono text-neutral-600 italic">
-              {props.block.status === 'running' ? 'running…' : 'no result loaded'}
-            </div>
-          }>
-            <div class="text-[10px] uppercase tracking-wider text-neutral-600">
-              result{props.result!.isError ? ' · error' : ''}{props.result!.truncated ? ' · truncated' : ''}
-            </div>
-            <ToolPayload raw={props.result!.text} isError={props.result!.isError} />
-          </Show>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-function MediaChips(props: { blocks?: UiBlock[] }) {
-  return (
-    <For each={(props.blocks ?? []).filter((b): b is Extract<UiBlock, { kind: 'media' }> => b.kind === 'media')}>{(b) => (
-      <MediaView mediaType={b.mediaType} mediaRef={b.ref} />
-    )}</For>
-  );
-}
-
-interface CommandHint {
-  name: string;
-  blurb: string;
-}
-
-const COMMANDS: CommandHint[] = [
-  { name: '/help', blurb: 'list commands' },
-  { name: '/status', blurb: 'agent + branch status' },
-  { name: '/recipe', blurb: 'current recipe info' },
-  { name: '/usage', blurb: 'session token usage' },
-  { name: '/budget', blurb: 'show or set stream token budget' },
-  { name: '/branches', blurb: 'list Chronicle branches' },
-  { name: '/checkout', blurb: 'switch to named branch' },
-  { name: '/checkpoint', blurb: "save the record's position (its last row, an undone one included)" },
-  { name: '/restore', blurb: 'roll back to checkpoint, or to its branch head' },
-  { name: '/undo', blurb: "take the agent's last turn out of its window" },
-  { name: '/redo', blurb: 'put the undone turn back in its window' },
-  { name: '/nudge', blurb: 'run inference on current context, no new events' },
-  { name: '/history', blurb: 'recent messages' },
-  { name: '/lessons', blurb: 'list active lessons' },
-  { name: '/export', blurb: 'export lessons to ./output/' },
-  { name: '/session', blurb: 'list/new/switch/rename/delete sessions' },
-  { name: '/newtopic', blurb: 'reset head window with summary' },
-  { name: '/mcp', blurb: 'list/add/remove/env MCPL servers' },
-  { name: '/tools', blurb: 'each tool\'s effective class and its source' },
-  { name: '/fleet', blurb: 'list/peek/stop/restart fleet children' },
-  { name: '/release-provider-wait', blurb: 'lift a provider\'s stated retry-after wait: [agent] [model|*]' },
-  { name: '/clear', blurb: 'clear conversation display' },
-  { name: '/quit', blurb: 'export lessons + exit' },
-];
-
-function CommandSuggestions(props: { draft: string; onPick: (cmd: string) => void }) {
-  const filtered = (): CommandHint[] => {
-    const d = props.draft.trim();
-    if (!d.startsWith('/')) return [];
-    const head = d.split(/\s/)[0]!.toLowerCase();
-    if (d.includes(' ')) return [];
-    return COMMANDS.filter(c => c.name.startsWith(head)).slice(0, 8);
-  };
-
-  return (
-    <Show when={filtered().length > 0}>
-      <div class="absolute bottom-full left-0 right-0 mx-4 mb-1 bg-neutral-900 border border-neutral-800 rounded shadow-lg max-h-60 overflow-y-auto">
-        <For each={filtered()}>{(c) => (
-          <button
-            type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-neutral-800 flex items-center gap-3 text-xs"
-            onClick={() => props.onPick(c.name)}
-          >
-            <span class="font-mono text-neutral-200 w-24">{c.name}</span>
-            <span class="text-neutral-500">{c.blurb}</span>
-          </button>
-        )}</For>
-      </div>
-    </Show>
   );
 }
 
@@ -2759,34 +2031,4 @@ function RecipePane(props: { welcome: WelcomeMessage | null; scope: string }) {
       </Show>
     </div>
   );
-}
-
-function lineStyleClass(style?: string): string {
-  switch (style) {
-    case 'user': return 'text-emerald-400';
-    case 'agent': return 'text-neutral-100';
-    case 'tool': return 'text-amber-400';
-    case 'system': return 'text-neutral-300';
-    default: return 'text-neutral-300';
-  }
-}
-
-marked.setOptions({ async: false, breaks: false, gfm: true });
-
-// marked 14 has no built-in sanitizer, and the default DOMPurify config
-// drops <script>, on* handlers and dangerous URL schemes.
-function renderMarkdown(src: string): string {
-  if (!src) return '';
-  try {
-    const html = marked.parse(src) as string;
-    return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
-  } catch {
-    return escapeHtml(src);
-  }
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]!);
 }

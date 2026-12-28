@@ -23,9 +23,9 @@ describe('unionWithReducerRequired', () => {
     expect(globbed).not.toContain('presentation:retracted');
   });
 
-  test('leaves subscription unchanged when * is already present', () => {
+  test("adds to * only the record's events, which it doesn't cover", () => {
     const result = unionWithReducerRequired(['*']);
-    expect(result).toEqual(['*']);
+    expect(result).toEqual(['*', 'record:appended', 'record:changed']);
   });
 
   test('does not duplicate events already present', () => {
