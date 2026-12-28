@@ -27,18 +27,29 @@ export function MediaView(props: {
   compact?: boolean;
 }) {
   const [failed, setFailed] = createSignal(false);
+  const isAudio = () => props.mediaType.startsWith('audio/');
   const src = (): string | null => {
     if (props.dataUrl) return props.dataUrl;
-    if (props.mediaRef && props.mediaType.startsWith('image/')) return `/media/${props.mediaRef}${props.scopeQuery ?? ''}`;
+    if (props.mediaRef && (props.mediaType.startsWith('image/') || isAudio())) return `/media/${props.mediaRef}${props.scopeQuery ?? ''}`;
     return null;
   };
   return (
     <Show when={src() && !failed()} fallback={
       <div class="my-1 inline-block mr-1 text-[11px] font-mono text-sky-400/80 bg-sky-950/20 border border-sky-900/40 rounded px-2 py-0.5"
-        title={failed() ? 'image could not be loaded (stripped, reference-only, or gone from this branch)' : undefined}>
+        title={failed() ? `${isAudio() ? 'audio' : 'image'} could not be loaded (stripped, reference-only, or gone from this branch)` : undefined}>
         📎 {props.mediaType}{failed() ? ' · unavailable' : ''}
       </div>
     }>
+      <Show when={!isAudio()} fallback={
+        <audio
+          controls
+          preload="none"
+          src={src()!}
+          title={props.mediaType}
+          class={`my-1 mr-1 inline-block align-top h-8 ${props.compact ? 'max-w-[14rem]' : 'max-w-md'}`}
+          onError={() => setFailed(true)}
+        />
+      }>
       <button
         type="button"
         class="my-1 mr-1 inline-block align-top rounded border border-neutral-800 bg-neutral-900/40 overflow-hidden cursor-zoom-in hover:border-sky-800 focus:outline-none focus:ring-1 focus:ring-sky-700"
@@ -54,6 +65,7 @@ export function MediaView(props: {
           onError={() => setFailed(true)}
         />
       </button>
+      </Show>
     </Show>
   );
 }
