@@ -64,6 +64,7 @@ import {
   serveIdleStopRequests, type IdleStopBusy, type IdleStopDecision, type IdleStopFailure, type IdleStopFramework,
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
+import { noticeHomeFailedInThisProcess } from './modules/notice-home.js';
 import { NoticesModule } from './modules/notices-module.js';
 import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
@@ -1175,10 +1176,8 @@ export async function runHeadless(
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
     if (app.recipe.conversations !== undefined) return 'conversations';
-    if (app.switching) return null;
-    if (extensionsUnreported().length > 0) return 'extensions';
-    const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
+    if (noticeHomeFailedInThisProcess()) return 'notices-home-failed';
+    if (!app.switching && extensionsUnreported().length > 0) return 'extensions';
     return null;
   };
 

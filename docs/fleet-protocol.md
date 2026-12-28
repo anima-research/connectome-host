@@ -289,21 +289,22 @@ connection carries one request line and gets one answer line, then closes:
   started first), `exit-when-idle`, `fleet`, `extensions`,
   `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
   count the host reads can't be read.
-- While a session switch is under way, `extensions` and `notices-home-failed`
-  aren't answered: the switch loads the extensions again and makes a new
-  notices home, so the host is `busy` until it has finished.
+- While a session switch is under way, `extensions` isn't answered: the switch
+  loads the extensions again, so the host is `busy` until it has finished.
 - `extensions` is a recipe extension that registered no report of its work
   (§1.3), so the host can't tell whether it is busy. `headless.log` names it.
   An extension whose report throws, or isn't a count, is `unreadable`, and the
   log names it and says why.
-- `notices-home-failed` is a notices home that has stopped for good, until a
-  restart or a session switch: its journal couldn't be started or written, or
-  it met another error while handling a notice. A notice it accepted may then
-  be missing from the journal or still `intent` there, and any queued behind it
-  were skipped, so `closed` would hide that. The host answers this whatever
-  else it has in flight but a session switch. Its output has a
-  `[notices:home] delivery disabled`
-  line with the cause; keep the journal, then stop the host the ordinary way. A
+- `notices-home-failed` is a notices home that failed since the host started,
+  in any session, one whose switch failed included: its journal couldn't be
+  started or written, or it met another error while handling a notice. A notice
+  it accepted may then be missing from the journal or still `intent` there, and
+  any queued behind it were skipped, so `closed` would hide that. The host
+  answers this whatever else it has in flight, a session switch included, and
+  until it restarts: a switch starts a new home, which can work, but sends none
+  of those notices. The switch moves the failed home's journal aside, to
+  `journal.archived-…` in the same directory. The host's output has a
+  `[notices:home] delivery disabled` line with the cause; keep the journal, then stop the host the ordinary way. A
   send that failed or timed out isn't this, since the journal says so, and nor
   is a notice dropped because the queue was full, which was never accepted.
 - Otherwise, in the same synchronous step, the host marks itself stopping,
