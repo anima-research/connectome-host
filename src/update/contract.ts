@@ -497,9 +497,18 @@ function writeAll(fd: number, text: string): void {
   for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done, bytes.length - done);
 }
 
+export interface AtomicWriteOptions {
+  /** Without `mode`, an existing file keeps the mode it has (a new one gets the umask's). */
+  keepMode?: boolean;
+  /** A symbolic link at `path` is followed, and its target written; a link to a file not made yet makes that file, as an open through the link would. */
+  followLink?: boolean;
+  /** JSON.stringify's replacer, for writeJsonAtomic. */
+  replacer?: (key: string, value: unknown) => unknown;
+}
+
 /** Write `value` as JSON at `path`, as writeTextAtomic writes. */
-export function writeJsonAtomic(path: string, value: unknown, mode?: number): void {
-  writeTextAtomic(path, `${JSON.stringify(value, null, 2)}\n`, mode);
+export function writeJsonAtomic(path: string, value: unknown, mode?: number, opts: AtomicWriteOptions = {}): void {
+  writeTextAtomic(path, `${JSON.stringify(value, opts.replacer, 2)}\n`, mode, opts);
 }
 
 /** Write `text` at `path` so that a reader sees the old file or the new one,
@@ -510,7 +519,50 @@ export function writeJsonAtomic(path: string, value: unknown, mode?: number): vo
  *  it whatever mode it then had; a directory there fails the write, as it did.
  *  A write that fails at any step up to its rename, the rename included, tries
  *  to take the temporary file away. Given `mode`, the file gets that mode. */
-export function writeTextAtomic(path: string, text: string, mode?: number): void {
+/** What opening `path` would open, for a path whose last component is a link to a file not there: each
+ *  link's text is walked component by component, as the kernel walks it, so a `..` after a component
+ *  goes through that component (a link followed, a missing one ENOENT) instead of being dropped as text
+ *  — which mapped a link such as `missing/../self.json` onto itself and the save never returned, or made
+ *  `sub/../f.json` beside the link's directory where `sub` is a link elsewhere — and the hops are
+ *  bounded as the kernel bounds them (#741 R5-1). Bun's realpathSync folds `..` in its argument as
+ *  text (on 1.4.3 `.native` too), so the walk is done here. */
+function openTarget(path: string): string {
+  for (let hops = 0; ; hops++) {
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return path;
+    if (hops === 40) throw Object.assign(new Error(`ELOOP: too many symbolic links, ${path}`), { code: 'ELOOP' });
+    const target = readlinkSync(path);
+    let at = isAbsolute(target) ? '/' : realpathSync(dirname(path));
+    const parts = target.split('/').filter((part) => part !== '' && part !== '.');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === '..') { at = dirname(at); continue; }
+      const next = join(at, parts[i]!);
+      // The last component is what is opened: a link there is followed by the outer loop, a file or
+      // nothing there is the answer. Every earlier one has to exist, and is read through its links.
+      at = i === parts.length - 1 ? next : realpathSync(next);
+    }
+    path = at;
+  }
+}
+
+export function writeTextAtomic(path: string, text: string, mode?: number, opts: AtomicWriteOptions = {}): void {
+  if (opts.followLink && lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    // The link's target is written, as an in-place write through the link would write it. A link to a
+    // file not made yet names the file to make, as opening it would: a relative link is read from the
+    // link's real directory, and further links are followed; the last target's directory has to exist.
+    // Bun's realpathSync reads a link such as `missing/../self.json` as a loop (it folds the `..` as
+    // text); the walk below answers as the kernel does, ENOENT there and ELOOP for a real loop.
+    try {
+      path = realpathSync(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ELOOP') throw error;
+      path = openTarget(path);
+    }
+  }
+  if (mode === undefined && opts.keepMode) {
+    const had = statSync(path, { throwIfNoEntry: false });
+    if (had?.isFile()) mode = had.mode & 0o777;
+  }
   const tmp = `${path}.tmp`;
   try {
     const left = lstatSync(tmp, { throwIfNoEntry: false });
