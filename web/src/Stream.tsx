@@ -11,7 +11,7 @@ export function StreamPanel(props: {
   canStop: boolean;
 }) {
   return (
-    <div class="border-l border-neutral-800 w-96 shrink-0 bg-neutral-950 flex flex-col h-full">
+    <div class="border-l border-neutral-800 w-96 shrink-0 bg-neutral-950 flex flex-col h-full max-md:fixed max-md:inset-0 max-md:z-30 max-md:w-auto max-md:max-w-none max-md:border-l-0">
       <div class="border-b border-neutral-800 px-3 py-2 flex items-center gap-2">
         <span class="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">stream</span>
         <span class="font-mono text-sm text-neutral-200 truncate">{props.label}</span>

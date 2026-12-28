@@ -40,6 +40,8 @@ import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
+import { ExtensionHolds, extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
+import { TOOL_CANCEL, holdNames, type ExtensionHold } from './web/update-text.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
 import { type IncomingCommand, matchesSubscription } from './modules/fleet-types.js';
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
@@ -63,6 +65,7 @@ import {
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
+import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { StartRefusal } from './update/host.js';
 
@@ -86,6 +89,8 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 
 const LOG_FLUSH_LIMIT_MS = 2_000;
 const EXITING_FLUSH_MS = 50;
+const EXTENSION_WAIT_LOG_MS = 60_000;
+const EXTENSION_WAIT_REPEAT_MS = 3_600_000;
 
 const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
   'subscribe', 'describe', 'request-lessons', 'request-workspace-mounts', 'request-workspace-tree', 'request-workspace-file',
@@ -145,7 +150,7 @@ export async function endHeadlessLog(): Promise<void> {
 }
 
 export async function runHeadless(
-  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number } = {},
+  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number; extensionWaitLogMs?: number; extensionWaitRepeatMs?: number } = {},
 ): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
@@ -501,6 +506,7 @@ export async function runHeadless(
   let idleStopQuietSince = 0;
   let idleStopSampledAt = 0;
   let idleStopClaimed = false;
+  const extensionWork = app.extensionWork ?? newExtensionWork();
   let storeHeldLostWhileStopping = false;
   let commandsInFlight = 0;
   const unreadInbound = new WeakMap<Socket, () => string>();
@@ -912,7 +918,7 @@ export async function runHeadless(
         try {
           const data = await (asked === 'quiesce' ? trackOperatorWork(app, "the release switch's quiesce", answering) : answering);
           const turnWork = data.drained === true && turnWorkInFlight() ? ['turn work'] : [];
-          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns()] : [];
+          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns(), ...extensionWorkForSwitch(cmd.request)] : [];
           reply({ type: 'update-response', corrId: cmd.corrId, ok: true, data: inFlight.length > 0 ? { ...data, inFlight } : data });
         } catch (error) {
           reply({ type: 'update-response', corrId: cmd.corrId, ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -974,6 +980,59 @@ export async function runHeadless(
     !turnWorkInFlight() && workBesideTurns().length === 0 && app.framework.getHostModeStatus().drained;
   const nothingInFlight = (): boolean =>
     quietButScripts() && app.framework.getHostModeStatus().backgroundScripts === 0;
+
+  const extensionWaitLogMs = testing.extensionWaitLogMs ?? EXTENSION_WAIT_LOG_MS;
+  const extensionWaitRepeatMs = testing.extensionWaitRepeatMs ?? EXTENSION_WAIT_REPEAT_MS;
+  const followExtensions = () => {
+    const holds = new ExtensionHolds(extensionWork);
+    let logged = { request: '', names: '', at: 0 };
+    const unreadableLogged = new Set<string>();
+    const look = (request: string, what: string, waits: (names: string) => string): ExtensionHold[] => {
+      const { atWork, unreadable, holds: held } = holds.look(request);
+      for (const { extensionName, why } of unreadable) {
+        const key = `${request} ${extensionName}`;
+        if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
+        unreadableLogged.add(key);
+      }
+      if (atWork.length === 0) return [];
+      const working = held.filter(({ extension }) => atWork.includes(extension));
+      const names = holdNames(working);
+      const now = performance.now();
+      if (request !== logged.request || now - logged.at >= (names !== logged.names ? extensionWaitLogMs : extensionWaitRepeatMs)) {
+        logged = { request, names, at: now };
+        log(waits(names));
+      }
+      return working;
+    };
+    return { look, heldBy: (request: string) => holds.look(request).holds };
+  };
+  const exitExtensions = followExtensions();
+  const switchExtensions = followExtensions();
+  const exitRequest = (): { request: string; what: string; past: string } => {
+    const past = (ways: string) => `${ways} doesn't wait for it, and cuts it off`;
+    const stop = 'an ordinary stop of the host';
+    const restart = selfRestart.armedRequest();
+    if (restart !== null) {
+      return { request: `restart ${restart.requestedAt}`, what: 'the armed restart', past: `lifecycle--restart with cancel: true disarms it; ${past(stop)}` };
+    }
+    const update = hostUpdate.armedSwitch();
+    return update !== null
+      ? { request: `update ${update.since}`, what: `[update] the armed restart onto ${update.to}`, past: `${TOOL_CANCEL} disarms it; ${past(`${stop} or a person's own Restart`)}` }
+      : { request: 'exit-when-idle', what: '--exit-when-idle', past: past(stop) };
+  };
+  const extensionsHoldExit = (): boolean => {
+    const { request, what, past } = exitRequest();
+    return exitExtensions.look(request, what, (names) => `${what} waits for work reported by ${names}, with no time limit: ${past}`).length > 0;
+  };
+  const heldByExtensions = (): ExtensionHold[] => exitExtensions.heldBy(exitRequest().request);
+  selfRestart.attachHolds(heldByExtensions);
+  const extensionWorkForSwitch = (request: unknown): string[] => {
+    const { to, since } = request as { to: string; since?: unknown };
+    const what = `[update] the switch to ${to} that this host's parent asks about`;
+    const armed = typeof since === 'string' ? `${what} ${since}` : what;
+    return switchExtensions.look(armed, what, (names) => `${what} hears of work reported by ${names}`)
+      .map((hold) => `work reported by ${holdNames([hold])}`);
+  };
 
   const server: Server = createServer((socket) => {
     if (currentClient) {
@@ -1103,14 +1162,16 @@ export async function runHeadless(
     try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
   };
 
+  const extensionsUnreported = (): string[] => extensionsWithoutReport(Object.keys(app.recipe.extensions ?? {}), extensionWork);
+
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    if (app.framework.getModule('webui') !== null) return 'web-ui';
-    const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
-    if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
+    if (app.switching) return null;
+    if (extensionsUnreported().length > 0) return 'extensions';
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
     return null;
   };
 
@@ -1133,13 +1194,21 @@ export async function runHeadless(
     const unfinished = processing?.blocker() ?? null;
     if (unfinished !== null) return busy(unfinished);
     const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
+    if (notices instanceof NoticesModule && (notices.postsUnderWay() > 0 || (notices.homeState()?.queued ?? 0) > 0)) return busy('notices');
     const ttsRelay = app.framework.getModule('tts-relay');
     if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
+    const webUi = app.framework.getModule('webui') as WebUiModule | null;
+    if (webUi !== null && webUi.clientWorkUnderWay() > 0) return busy('web-ui');
+    const extension = extensionAtWork(extensionWork);
+    if (extension !== null) {
+      log(`stop-if-idle: extension "${extension}" reports work under way`);
+      return busy('extension');
+    }
     const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
     if (inFramework !== null) return busy(inFramework);
     const now = performance.now();
-    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS) {
+    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS ||
+      (webUi !== null && now - webUi.clientAskedAt() < IDLE_STOP_QUIET_MS)) {
       return busy('not-yet-quiet');
     }
     return null;
@@ -1149,7 +1218,7 @@ export async function runHeadless(
     try {
       const agents = app.framework.getAllAgents();
       return agents.some((agent) => agent.name === primaryAgentName) && agents.every((agent) => agent.state.status === 'idle') &&
-        nothingInFlight();
+        nothingInFlight() && idleStopUnsupported() === null && extensionAtWork(extensionWork) === null;
     } catch {
       return false;
     }
@@ -1198,9 +1267,13 @@ export async function runHeadless(
 
   const decideIdleStop = (): IdleStopDecision => {
     if (app.stopping) return { result: 'refused', reason: 'stopping' };
+    if (!idleStopQuietNow()) idleStopQuietSince = 0;
     let notNow: IdleStopNotNow | null;
     try {
       const unsupported = idleStopUnsupported();
+      if (unsupported === 'extensions') {
+        log(`stop-if-idle: the host can't tell whether ${extensionsUnreported().map((name) => `extension "${name}"`).join(', ')} is busy: no api.reportWork`);
+      }
       notNow = unsupported !== null ? { result: 'refused', reason: unsupported } : idleStopBlocker();
     } catch (err) {
       log(`stop-if-idle: the host's state couldn't be read, so nothing was stopped: ${String(err)}`);
@@ -1209,10 +1282,14 @@ export async function runHeadless(
     if (notNow !== null) return notNow;
     app.stopping = true;
     idleStopClaimed = true;
+    extensionWork.stopClaimed = true;
     const framework = app.framework;
     const session = sessionNow();
     let stopping: Promise<void>;
     try {
+      const notices = framework.getModule('notices');
+      if (notices instanceof NoticesModule) void notices.drainHome();
+      (framework.getModule('webui') as WebUiModule | null)?.refuseFromNowOn();
       stopping = framework.stop();
     } catch (err) {
       stopping = Promise.reject(err);
@@ -1293,8 +1370,13 @@ export async function runHeadless(
   process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });
   hostUpdate.attachStop({
     supervised: true,
-    stop: (reason, farewell) => { log(farewell); void gracefulShutdown(reason, RESTART_EXIT_CODE); },
+    stop: (reason, farewell, armed) => {
+      log(farewell);
+      if (armed) extensionWork.stopClaimed = true;
+      void gracefulShutdown(reason, RESTART_EXIT_CODE);
+    },
     stopping: () => app.stopping === true,
+    heldBy: heldByExtensions,
   });
 
   // `lifecycle:idle` fires once quiet follows an inference:started or a text, so the
@@ -1315,7 +1397,7 @@ export async function runHeadless(
 
     const idlePoll = setInterval(() => {
       if (app.stopping) { clearInterval(idlePoll); return; }
-      if (idleStopEnabled) {
+      if (idleStopServer?.listening() === true) {
         const sampledAt = performance.now();
         const gap = idleStopSampledAt !== 0 && sampledAt - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS;
         idleStopSampledAt = sampledAt;
@@ -1331,7 +1413,7 @@ export async function runHeadless(
       if (armed !== windowArmed) { windowArmed = armed; idleSince = 0; exitSince = 0; }
       const turnWork = turnWorkInFlight();
       const quiet = !turnWork && hadAtLeastOneInference && allIdle && quietButScripts();
-      const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight();
+      const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight() && !extensionsHoldExit();
       // One reading of the clock, after what it times: idleSince is never earlier than turnWorkDoneSince, so an
       // idle due at this poll finds its turn-work-done due too, and comes after it. The monotonic clock: these
       // stamps are only compared with each other, and a wall-clock step back would otherwise hold the
@@ -1366,13 +1448,15 @@ export async function runHeadless(
       if (now - exitSince < IDLE_CONFIRM_MS || !idleEmitted) return;
       if (restartArmed) {
         clearInterval(idlePoll);
+        extensionWork.stopClaimed = true;
         void gracefulShutdown('self-restart', SELF_RESTART_EXIT_CODE);
         return;
       }
       if (updateArmed) {
         const since = hostUpdate.armedSwitch()?.since ?? '';
         if (hostUpdate.armedDue()) {
-          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight();
+          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight() && !extensionsHoldExit() &&
+            exitSince !== 0 && performance.now() - exitSince >= IDLE_CONFIRM_MS;
           void hostUpdate.runArmed(quietNow).then(
             (answer) => { if (!answer.done) logTry(since, answer.lines.join(' ')); },
             (err) => { logTry(since, `The armed update's try failed: ${String(err)}`); },
@@ -1382,6 +1466,7 @@ export async function runHeadless(
       }
       if (opts.exitWhenIdle) {
         clearInterval(idlePoll);
+        extensionWork.stopClaimed = true;
         void gracefulShutdown('exit-when-idle');
       }
     }, 100);

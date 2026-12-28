@@ -104,7 +104,7 @@ export function HostModeToggle(props: {
         {label()}
       </button>
       <Show when={asking()}>
-        <div class="absolute left-0 top-full mt-1 z-40 w-72 bg-neutral-900 border border-neutral-700 rounded shadow-xl p-2 text-xs">
+        <div class="absolute left-0 top-full mt-1 z-40 w-72 max-md:fixed max-md:inset-x-2 max-md:top-auto max-md:w-auto bg-neutral-900 border border-neutral-700 rounded shadow-xl p-2 text-xs">
           <div class="text-amber-200 font-semibold mb-1">Quiesce host</div>
           <div class="text-neutral-400 mb-2 leading-snug">
             Finishes in-flight turns, then holds every wake (Discord, heartbeat, timers) until resumed.
