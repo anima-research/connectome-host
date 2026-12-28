@@ -2191,7 +2191,7 @@ const modulesShape = {
    *   login). Counted for the host's own agent, its MCPL servers and its
    *   credential; a subagent's alert is not the host's condition.
    * - `stallMs` — also report failure (`stalled`) once an agent has held a
-   *   turn this long with nothing to show the turn moving (default 1800000;
+   *   turn this long with nothing to show the turn moving (default 2700000;
    *   0 turns it off).
    *
    * A path's trailing slash is dropped and a query stays after the state.

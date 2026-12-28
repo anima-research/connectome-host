@@ -16,7 +16,7 @@ function fakeFramework(replayed: Array<Record<string, unknown>> = []) {
   const raised: Array<{ kind: string; agent: string; message: string }> = [];
   const agent = { name: 'kr', model: 'main-model', state: { status: 'idle' } };
   const helper = { name: 'helper', model: 'main-model', state: { status: 'idle' } };
-  const free = () => ({ cooldownUntil: null, hostHold: false, heldRequests: 0, providerWaits: [] as Array<{ model: string }> });
+  const free = () => ({ primaryActive: true, cooldownUntil: null, hostHold: false, heldRequests: 0, providerWaits: [] as Array<{ model: string }> });
   /** What the health snapshot says of the agent beyond its status. */
   const health: Record<string, unknown> = { turnAlive: false, retrying: null, budgetHold: null, providerAdmission: free() };
   return {
@@ -280,11 +280,22 @@ describe('liveness beacon', () => {
     fw.emit({ type: 'inference:tokens', agentName: 'kr' });
     expect(r.beacon.failing()).toEqual([]);
 
+    // In `ready` it has its tool results already and waits on nobody: no credit there either.
+    fw.agent.state.status = 'ready';
+    for (let i = 0; i < 2; i++) { r.clock.t += 30_000; others(); }
+    expect(r.beacon.failing()).toEqual(['stalled']);
+
     // Waiting on a tool, it may be waiting on that very agent: the helper's work counts for it.
+    fw.emit({ type: 'inference:tokens', agentName: 'kr' });
     fw.agent.state.status = 'waiting_for_tools';
     for (let i = 0; i < 4; i++) { r.clock.t += 30_000; others(); }
     expect(r.beacon.failing()).toEqual([]);
-    r.clock.t += 60_000;                                        // and when nobody moves at all, it is stalled
+    // But not another agent's retry wait, nor a result that was dropped: neither is anyone's tool moving.
+    for (let i = 0; i < 2; i++) {
+      r.clock.t += 30_000;
+      fw.emit({ type: 'inference:waiting', agentName: 'helper' });
+      fw.emit({ type: 'tool:result_dropped' });
+    }
     expect(r.beacon.failing()).toEqual(['stalled']);
   });
 
@@ -300,8 +311,34 @@ describe('liveness beacon', () => {
     for (let i = 0; i < 3; i++) {
       r.clock.t += 30_000;
       fw.emit({ type: 'process:received', processEvent: { type: 'external-message' } });
+      fw.emit({ type: 'inference:waiting', agentName: 'helper' });   // nor does another agent's activity
+      fw.emit({ type: 'inference:started', agentName: 'helper' });
       expect(r.beacon.failing()).toEqual(['stalled']);
     }
+  });
+
+  test('a backlog of events that each complete is not stalled, however long the queue lasts', () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    const queue = Array.from({ length: 6 }, () => ({ type: 'timer-fired' }));
+    for (const event of queue) fw.emit({ type: 'process:received', processEvent: event });
+    for (const event of queue) {
+      r.clock.t += 45_000;                                      // each takes a while, and no inference runs
+      expect(r.beacon.failing()).toEqual([]);
+      fw.emit({ type: 'process:completed', processEvent: event });
+    }
+    r.clock.t += 3_600_000;
+    expect(r.beacon.failing()).toEqual([]);
+    // One that then stops completing is stalled, counted from the last completion.
+    const stuck = [{ type: 'timer-fired' }, { type: 'timer-fired' }];
+    for (const event of stuck) fw.emit({ type: 'process:received', processEvent: event });
+    r.clock.t += 45_000;
+    fw.emit({ type: 'process:completed', processEvent: stuck[0] });
+    r.clock.t += 59_000;
+    expect(r.beacon.failing()).toEqual([]);
+    r.clock.t += 1_000;
+    expect(r.beacon.failing()).toEqual(['stalled']);
   });
 
   test('an agent that reads idle and still holds its turn is mid-turn; one kept waiting on purpose is not', () => {
@@ -313,7 +350,7 @@ describe('liveness beacon', () => {
     fw.emit({ type: 'inference:completed', agentName: 'kr' });
     r.clock.t += 60_000;
     expect(r.beacon.failing()).toEqual(['stalled']);
-    const admission = (over: Record<string, unknown>) => ({ providerAdmission: { cooldownUntil: null, hostHold: false, heldRequests: 0, providerWaits: [], ...over } });
+    const admission = (over: Record<string, unknown>) => ({ providerAdmission: { primaryActive: false, cooldownUntil: null, hostHold: false, heldRequests: 0, providerWaits: [], ...over } });
     const after = (over: Record<string, unknown>) => {
       const held = rig({ stallMs: 60_000 });
       const fw2 = fakeFramework();
@@ -322,17 +359,24 @@ describe('liveness beacon', () => {
       held.clock.t += 3_600_000;
       return held.beacon.failing();
     };
-    // Kept on purpose: a retry's wait, a budget hold, a provider hold with this agent's request in it, a wait on its own model.
+    // Kept on purpose: a retry's wait, a budget hold, and, with the agent's own call not under way,
+    // a provider hold with its request in it or a wait on its own model.
     for (const waiting of [
       { retrying: { until: 1 } }, { budgetHold: { since: 1 } },
       admission({ cooldownUntil: 1, heldRequests: 1 }), admission({ hostHold: true, heldRequests: 2 }),
       admission({ providerWaits: [{ model: 'main-model' }] }), admission({ providerWaits: [{ model: '*' }] }),
     ]) expect(after(waiting)).toEqual([]);
-    // Not this turn's: a wait on another model (a summarizer's, or one the agent left), a hold with no request of its own in it.
+    // Not this turn's: a wait on another model, a hold with no request of its own in it.
     for (const elsewhere of [
       admission({ providerWaits: [{ model: 'summary-model' }] }),
       admission({ cooldownUntil: 1 }), admission({ hostHold: true }),
     ]) expect(after(elsewhere)).toEqual(['stalled']);
+    // Nor anything at all while its own call is under way: a hold takes in a wake that arrives for a
+    // busy agent, and a summarizer's failed call can leave a wait on the agent's own model.
+    for (const running of [
+      admission({ primaryActive: true, hostHold: true, heldRequests: 1 }),
+      admission({ primaryActive: true, providerWaits: [{ model: 'main-model' }] }),
+    ]) expect(after(running)).toEqual(['stalled']);
   });
 
   test("a session switch follows the new framework; the credential's condition is the process's and carries over", async () => {
@@ -492,6 +536,26 @@ describe('liveness beacon', () => {
     expect(third.raised.map((a) => a.kind)).toEqual(['beacon-refused', 'beacon-refused-clear']);
     expect(first.raised).toEqual([]);
     expect(r.logs.length).toBe(2);
+  });
+
+  test('a refusal that ends between sessions owes its clear to the next one', async () => {
+    let status = 401;
+    const r = rig({}, () => new Response('', { status }));
+    const first = fakeFramework();
+    r.beacon.setFramework(first as never);
+    r.beacon.start();
+    await r.settle();
+    expect(first.raised.map((a) => a.kind)).toEqual(['beacon-refused']);
+    r.beacon.detach();
+    status = 200;
+    await r.tick();                                             // taken again, with nobody to tell
+    const second = fakeFramework();
+    r.beacon.setFramework(second as never);
+    expect(second.raised.map((a) => a.kind)).toEqual(['beacon-refused-clear']);
+    const third = fakeFramework();
+    r.beacon.detach();
+    r.beacon.setFramework(third as never);
+    expect(third.raised).toEqual([]);                           // owed once
   });
 
   test('the process\'s beacon does not come back after it has reported the stop', async () => {

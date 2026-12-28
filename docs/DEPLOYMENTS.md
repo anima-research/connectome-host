@@ -500,21 +500,10 @@ the host it watches.
   credential. A subagent's alert is not counted: it is that subagent's
   condition, and the host goes on working. The credential's condition belongs
   to the process, so it is still reported after a session switch.
-- An agent has held a turn for `stallMs` (default 30 minutes) with nothing to
-  show the turn moving. This is reported as `stalled`: a provider stream that
-  hangs without a byte, a tool call that never returns, a turn stuck while it
-  is put together or while what it said is delivered, an event a module never
-  finishes handling. Each agent's turn has its own clock, moved by that
-  agent's own inference traces, so neither another agent's work nor people
-  writing to a stuck resident hides the stall. An agent waiting on a tool is
-  the exception: it may be waiting on a subagent, so anyone's inference or
-  tool activity counts for it. A resident with nothing to do is not stalled,
-  however long it is quiet, and neither is one kept waiting on purpose (a
-  retry, a budget hold, a provider hold on its own request). A single tool
-  call that runs longer than `stallMs` in silence is: raise `stallMs` for a
-  resident that makes such calls, or set it to `0` to turn the check off. One
-  known false alarm: a turn parked behind a summarizer call that itself runs
-  longer than `stallMs`.
+- An agent has held a turn for `stallMs` (default 45 minutes) with nothing to
+  show the turn moving, reported as `stalled`. See "What `stalled` sees"
+  below. A resident with nothing to do is not stalled, however long it is
+  quiet. `0` turns the check off.
 - A session switch stopped the old session and no new one has been running
   for a minute, reported as `no-session`: the switch failed, and the host is
   up with nothing in it. Until the new session runs, the host goes on
@@ -529,6 +518,40 @@ what carries over is the credential's main condition, and this is a
 separate flag.
 
 A wedged event loop needs no check of its own: the timer stops with it.
+
+#### What `stalled` sees
+
+`stalled` is a heuristic, and the silence of a dead host is the signal to
+rely on. It catches a provider stream that hangs without a byte, a turn
+stuck while it is put together or while what it said is delivered, a tool
+call that never returns, and an event a module never finishes handling.
+
+Each agent's turn has its own clock, moved by that agent's own inference
+traces. Another agent's work does not move it, and neither do people writing
+to a stuck resident. An event not yet handled has a clock that moves only
+when an event completes. A turn kept waiting on purpose is not stalled: a
+retry's wait, a budget hold, or a provider hold or stated wait that keeps the
+agent's call from starting.
+
+What it does not see:
+
+- A tool that never returns, on a host where other agents are busy. An agent
+  waiting on a tool may be waiting on a subagent, so while it waits, tool
+  activity and other agents' inference count as its progress.
+- A module hung on a tool's result, until another event arrives.
+
+What it may report falsely:
+
+- A single tool call that runs longer than `stallMs` in silence. Raise
+  `stallMs` for a resident that makes such calls.
+- A provider call that streams nothing visible for longer than `stallMs`
+  (tool input sent natively, thinking with no visible deltas). The framework
+  itself ends a call that says nothing after about 31 minutes, so keep
+  `stallMs` above that; the default is.
+- A turn parked behind a summarizer call that itself runs longer than
+  `stallMs`.
+- A subagent run synchronously by an operator's command, which leaves the
+  parent holding a turn with no inference of its own.
 
 The body is JSON with `everyMs`, `version` (the host's), `instance` when the
 recipe sets one, and `alerts`, the kinds that make it unable to work. No alert

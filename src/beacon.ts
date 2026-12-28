@@ -46,7 +46,7 @@ export interface BeaconConfig {
   instance?: string;
   /** Alert kinds that mean "cannot work". Default: the kinds outage notices reply to. */
   failOn?: string[];
-  /** Report `stalled` once an agent has held a turn this long with nothing to show the turn moving. Default 1800000; 0 turns it off. */
+  /** Report `stalled` once an agent has held a turn this long with nothing to show the turn moving. Default 2700000; 0 turns it off. */
   stallMs?: number;
 }
 
@@ -54,7 +54,8 @@ export const DEFAULT_EVERY_MS = 60_000;
 export const MIN_EVERY_MS = 10_000;
 /** A watcher has to wait a few intervals before it calls a host silent; past a day that is no watch at all. */
 export const MAX_EVERY_MS = 24 * 3_600_000;
-export const DEFAULT_STALL_MS = 30 * 60_000;
+/** Above the framework's own limit on a provider call that says nothing (about 31 minutes), which ends such a call first. */
+export const DEFAULT_STALL_MS = 45 * 60_000;
 /** Under the shortest interval, so a watcher that hangs costs no report its turn. */
 const SEND_TIMEOUT_MS = 8_000;
 /** A clean stop spends this long on its report, no longer: the watcher works without it. */
@@ -247,7 +248,7 @@ export class Beacon {
       clearTimeout(limit);
       for (const giveUp of this.inFlight.values()) giveUp.abort();
     }
-    await this.send('stop', Math.max(STOP_TIMEOUT_MS - (Date.now() - began), 250));
+    await this.send('stop', Math.max(STOP_TIMEOUT_MS - (Date.now() - began), 1));
   }
 
   /** The kinds that make this host unable to work now, `stalled` among them. */
@@ -275,12 +276,14 @@ export class Beacon {
    * inference traces: another agent's turn, a subagent's, says nothing of a
    * turn that hangs. The one exception is an agent waiting on a tool, which
    * may be waiting on exactly that other agent, and tool traces mostly do not
-   * name theirs: while it waits, anyone's inference or tool trace moves its
-   * clock. Time an agent spent holding no turn is not counted.
+   * name theirs: while it waits, a tool trace or another agent's inference
+   * trace moves its clock. (So on a host with several busy agents a tool that
+   * never returns can go unseen; the docs say so.) Time an agent spent
+   * holding no turn is not counted.
    *
    * An event that arrived and is not dispatched yet has no agent: its clock
-   * starts when it arrived with nothing outstanding before it, and anyone's
-   * progress moves it.
+   * starts when it arrived with nothing outstanding before it, and moves
+   * only when an event completes.
    */
   private stalled(): boolean {
     const now = this.now();
@@ -290,7 +293,7 @@ export class Beacon {
       if (now - at >= this.stallMs) return true;
     }
     if (this.processing?.blocker() === 'processing') {
-      return now - Math.max(this.sinceAt, this.pendingAt ?? 0, this.anyMovedAt) >= this.stallMs;
+      return now - Math.max(this.sinceAt, this.pendingAt ?? 0) >= this.stallMs;
     }
     this.outstanding = false;
     this.pendingAt = null;
@@ -303,10 +306,9 @@ export class Beacon {
    * waits on a tool. It reads `idle` while the turn is put together and while
    * what it said is delivered, where the framework's health snapshot still
    * shows the turn alive. A turn kept on purpose is not held in this sense: a
-   * retry's wait, a budget hold, or a provider hold that holds this agent's
-   * own request (a hold with a request of its in it, or a stated wait on its
-   * own model; a wait on another model, a summarizer's say, does not hold
-   * the turn). Process events do not say: the framework closes one at
+   * retry's wait, a budget hold, or a provider hold or stated wait that keeps
+   * the agent's own call from starting (see `heldAlive`). Process events do
+   * not say: the framework closes one at
    * dispatch, before the inference or the tool it started has run.
    */
   private sampleHolders(now: number): Array<{ name: string; onTool: boolean }> {
@@ -323,13 +325,19 @@ export class Beacon {
           if (typeof name === 'string') health.set(name, each as Record<string, unknown>);
         }
       }
+      const names = new Set<string>();
       agents.forEach((agent, index) => {
         const name = typeof agent.name === 'string' ? agent.name : `#${index}`;
+        names.add(name);
         const status = agent.state.status;
         const holds = status !== 'idle' || heldAlive(health.get(name), agent.model);
-        if (holds) holders.push({ name, onTool: status === 'waiting_for_tools' || status === 'ready' });
+        // `ready` has its tool results already: only `waiting_for_tools` can be a wait on someone else.
+        if (holds) holders.push({ name, onTool: status === 'waiting_for_tools' });
         else this.free.set(name, now);
       });
+      // An agent that is gone (a subagent that ended) leaves no clock behind.
+      for (const name of this.moved.keys()) if (!names.has(name)) this.moved.delete(name);
+      for (const name of this.free.keys()) if (!names.has(name)) this.free.delete(name);
     } catch {
       return [];
     }
@@ -348,7 +356,8 @@ export class Beacon {
     const agent = typeof event.agentName === 'string' ? event.agentName : '';
     if ((type.startsWith('inference:') || type.startsWith('tool:')) && !NOT_PROGRESS.has(type)) {
       const now = this.now();
-      this.anyMovedAt = now;
+      // A retry's wait is its own agent's affair: it says nothing of a tool another agent waits on.
+      if (type !== 'inference:waiting') this.anyMovedAt = now;
       if (agent && type.startsWith('inference:')) this.moved.set(agent, now);
     } else if (type === 'process:received') {
       // New work: whoever holds no turn now starts from here, and so does the event if none was outstanding.
@@ -358,8 +367,9 @@ export class Beacon {
       this.outstanding = this.processing?.blocker() === 'processing';
       if (this.outstanding && !was) this.pendingAt = now;
     } else if (type === 'process:completed') {
+      // One event done: what is still outstanding starts from here.
       this.outstanding = this.processing?.blocker() === 'processing';
-      if (!this.outstanding) this.pendingAt = null;
+      this.pendingAt = this.outstanding ? this.now() : null;
     }
     if (event.type === 'ops:alert') {
       const kind = typeof event.kind === 'string' ? event.kind : '';
@@ -493,11 +503,19 @@ export class Beacon {
   }
 }
 
-/** Whether a health snapshot's agent holds a live turn that nothing is holding back on purpose. */
+/**
+ * Whether a health snapshot's agent holds a live turn that nothing is holding
+ * back on purpose. A provider hold or stated wait excuses the turn only while
+ * the agent's own call is not under way (`primaryActive` false): a hold also
+ * takes in a wake that arrives for a busy agent, and a summarizer's failed
+ * call can leave a wait on the agent's own model, neither of which holds a
+ * turn that is already running.
+ */
 function heldAlive(health: Record<string, unknown> | undefined, model: string | undefined): boolean {
   if (!health || health.turnAlive !== true) return false;
   if (health.retrying != null || health.budgetHold != null) return false;
-  const admission = (health.providerAdmission ?? {}) as { heldRequests?: unknown; providerWaits?: unknown };
+  const admission = (health.providerAdmission ?? {}) as { primaryActive?: unknown; heldRequests?: unknown; providerWaits?: unknown };
+  if (admission.primaryActive !== false) return true;
   if (typeof admission.heldRequests === 'number' && admission.heldRequests > 0) return false;
   const waits = Array.isArray(admission.providerWaits) ? admission.providerWaits as Array<{ model?: unknown } | null> : [];
   return !waits.some((wait) => wait?.model === '*' || (model !== undefined && wait?.model === model));
