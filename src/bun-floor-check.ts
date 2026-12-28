@@ -1,3 +1,4 @@
+import './headless-stamp-early.js';
 import { readFileSync } from 'node:fs';
 import { bunFloorWarning } from './bun-floor.js';
 

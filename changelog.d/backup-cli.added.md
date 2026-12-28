@@ -1,0 +1,1 @@
+- Added `connectome backup --to NEW` for stopped single-owner Linux hosts and documented a supervised stop-if-idle sequence.

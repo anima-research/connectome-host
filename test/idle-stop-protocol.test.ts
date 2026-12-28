@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fleetChildEnv } from '../src/modules/fleet-module.js';
-import { IDLE_STOP_ENV, followProcessing, frameworkIdleStopBlocker, readIdleStopRequest, type IdleStopFramework, type ProcessingTraceSource } from '../src/idle-stop.js';
+import { IDLE_STOP_ENV, followProcessing, frameworkIdleStopBlocker, readIdleStopRequest, serveIdleStopRequests, type IdleStopFramework, type ProcessingTraceSource } from '../src/idle-stop.js';
 import { holdBootTraces } from '../src/boot-traces.js';
 
 test('a request is exactly {v: 1, id, op: "stop-if-idle"}; anything else is refused, with its id only when that is valid', () => {
@@ -26,12 +30,12 @@ const quiet = (): IdleStopFramework => ({
     pendingRequests: 0,
     activeStreams: [],
     agents: [{
-      turnAlive: false, retrying: null, budgetHold: null,
+      name: 'a', turnAlive: false, retrying: null, budgetHold: null,
       providerAdmission: { primaryActive: false, primaryPending: false, auxiliaryInFlight: 0, auxiliaryDeferred: 0, heldRequests: 0 },
       upcomingWakes: [],
     }],
   }),
-  eventGate: { policiesInForce: () => [{ name: 'quiet', match: {}, behavior: { debounce: 1000 } }] },
+  eventGate: { policiesInForce: () => [{ name: 'quiet', match: {}, behavior: { debounce: 1000 } }], upcomingWakes: () => [] },
   getContextMaintenanceSnapshot: () => ({ intervalMs: 1, ticksPerPass: 1, current: null, history: [], agents: [{ agentName: 'a', ready: true }] }),
 });
 
@@ -49,7 +53,7 @@ test('the framework reads quiet only when each count it reads is there and zero;
   expect(frameworkIdleStopBlocker(health({ agents: [{ ...agent, retrying: { attempt: 2 } }] }))).toBe('retry');
 });
 
-test('a wake the gate holds, an upcoming-wake list that can\'t say, and a judge rule read busy, gate; a sleep\'s end doesn\'t', () => {
+test('a wake the gate holds, in the health snapshot or in its own list, and a judge rule read busy, gate; a sleep\'s end and a snapshot without wakes don\'t', () => {
   const [agent] = quiet().healthSnapshot().agents as Array<Record<string, unknown>>;
   const wakes = (upcomingWakes: unknown): IdleStopFramework => ({
     ...quiet(), healthSnapshot: () => ({ ...quiet().healthSnapshot(), agents: [{ ...agent, upcomingWakes }] }),
@@ -60,11 +64,20 @@ test('a wake the gate holds, an upcoming-wake list that can\'t say, and a judge 
     expect(frameworkIdleStopBlocker(wakes([wake('heartbeat'), wake(kind)])), kind).toBe('gate');
   }
   expect(frameworkIdleStopBlocker(wakes([{ certain: false, what: 'no kind' }]))).toBe('gate');
-  expect(frameworkIdleStopBlocker(wakes(undefined))).toBe('gate');
-  expect(frameworkIdleStopBlocker(wakes(Array.from({ length: 7 }, () => wake('reminder'))))).toBeNull();
-  expect(frameworkIdleStopBlocker(wakes(Array.from({ length: 8 }, () => wake('reminder'))))).toBe('gate');
+  expect(frameworkIdleStopBlocker(wakes(undefined))).toBeNull();
+  expect(frameworkIdleStopBlocker(wakes(Array.from({ length: 8 }, () => wake('reminder'))))).toBeNull();
   expect(() => frameworkIdleStopBlocker(wakes('soon'))).toThrow('upcomingWakes isn\'t a list');
-  const rules = (policies: unknown[]): IdleStopFramework => ({ ...quiet(), eventGate: { policiesInForce: () => policies } });
+  const gate = (patch: Record<string, unknown>): IdleStopFramework => ({
+    ...wakes(undefined), eventGate: { policiesInForce: () => [], upcomingWakes: () => [], ...patch },
+  });
+  for (const kind of ['debounce', 'judge-batch', 'self-wake', 'a-kind-from-a-later-release']) {
+    expect(frameworkIdleStopBlocker(gate({ upcomingWakes: (names: string[]) => names.join() === 'a' ? [wake('sleep-end'), wake(kind)] : [] })), kind).toBe('gate');
+  }
+  expect(frameworkIdleStopBlocker(gate({ upcomingWakes: () => [wake('sleep-end')] }))).toBeNull();
+  expect(() => frameworkIdleStopBlocker(gate({ upcomingWakes: undefined }))).toThrow('the gate\'s wakes can\'t be read');
+  expect(() => frameworkIdleStopBlocker(gate({ upcomingWakes: () => undefined }))).toThrow('the gate\'s wakes isn\'t a list');
+  expect(() => frameworkIdleStopBlocker(gate({ upcomingWakes: () => { throw new Error('the gate is gone'); } }))).toThrow('the gate is gone');
+  const rules = (policies: unknown[]): IdleStopFramework => gate({ policiesInForce: () => policies });
   expect(frameworkIdleStopBlocker(rules([{ name: 'j', match: {}, behavior: { judge: { debounceMs: 1000 } } }]))).toBe('gate');
   expect(frameworkIdleStopBlocker(rules([{ name: 'a', match: {}, behavior: 'always' }]))).toBeNull();
   expect(() => frameworkIdleStopBlocker({ ...quiet(), eventGate: undefined })).toThrow('the event gate isn\'t an object');
@@ -76,6 +89,62 @@ test('a fleet child never inherits the opt-in, from the parent\'s environment or
   const env = fleetChildEnv({ [IDLE_STOP_ENV]: '1', PATH: '/bin' }, { [IDLE_STOP_ENV]: '1' }, 'UTC', '/data');
   expect(env[IDLE_STOP_ENV]).toBeUndefined();
   expect(env.PATH).toBe('/bin');
+});
+
+async function claimedServer(flushLimitMs?: number) {
+  const dir = mkdtempSync(join(tmpdir(), 'idle-stop-'));
+  const path = join(dir, 's.sock');
+  const lines: string[] = [];
+  const listening = Promise.withResolvers<void>();
+  const claimed = Promise.withResolvers<void>();
+  let claims = 0;
+  const server = serveIdleStopRequests(path, () => {
+    if (claims++ > 0) return { result: 'refused', reason: 'stopping' };
+    claimed.resolve();
+    return 'claimed';
+  }, (line) => {
+    lines.push(line);
+    if (line.includes('listening at')) listening.resolve();
+  }, { flushLimitMs });
+  const ask = (id: string) => {
+    const socket = connect(path);
+    socket.on('connect', () => socket.write(`${JSON.stringify({ v: 1, id, op: 'stop-if-idle' })}\n`));
+    return socket;
+  };
+  await listening.promise;
+  const client = ask('req1');
+  await claimed.promise;
+  const finish = async (boot = 'b'): Promise<string[]> => {
+    lines.length = 0;
+    await server.finish({ result: 'closed', pid: 1, boot, session: null });
+    await new Promise((resolve) => setImmediate(resolve));
+    return lines;
+  };
+  return { client, ask, finish, end: () => { client.destroy(); server.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+for (const seen of [false, true]) {
+  test(`a claimant that goes ${seen ? 'and whose close the host has read' : 'before the host has read its close'} is logged once, with its request and outcome`, async () => {
+    const host = await claimedServer();
+    try {
+      host.client.destroy();
+      if (seen) await new Promise((resolve) => host.ask('req2').once('close', resolve).resume());
+      const lines = await host.finish();
+      expect(lines.filter((line) => line.startsWith('stop-if-idle'))).toEqual(['stop-if-idle req1: closed, but its client had gone']);
+      expect(lines.filter((line) => line.includes('EPIPE'))).toHaveLength(seen ? 0 : 1);
+    } finally {
+      host.end();
+    }
+  });
+}
+
+test('a claimant still there that doesn\'t take its answer is logged as that, not as gone', async () => {
+  const host = await claimedServer(50);
+  try {
+    expect(await host.finish('b'.repeat(5_000_000))).toEqual(['idle-stop socket: the closed answer wasn\'t taken within 0.05 s; closed']);
+  } finally {
+    host.end();
+  }
 });
 
 function traced(early: Array<Record<string, unknown>> = [], queued: number | null = 0) {

@@ -361,6 +361,22 @@ describe.skipIf(ladderUnrunnable)('where the ladder reads a unit\'s output', () 
     expect(out).toMatch(/x routeSpeech delivery .*NOT delivered/);
   });
 
+  test('the last delivery in logs/agent.log is at the time its line opens with, and at the file\'s time for a line from before lines had one (#836)', async () => {
+    const at = await install({ listens: true, mainPidNow: '0' });
+    const log = join(at.work, 'logs', 'agent.log');
+    const iso = (ts: number) => new Date(ts * 1000).toISOString();
+    writeFileSync(log, [
+      `[${iso(at.now - 40)}] [routeSpeech] discord:1/2: routed 12 chars -> discord:1/2 (server=discord, delivered=true)`,
+      `[${iso(at.now - 2)}] an ordinary line`,
+      '',
+    ].join('\n'));
+    utimesSync(log, at.now - 2, at.now - 2);
+    expect(ladder(at).out).toMatch(new RegExp(`o routeSpeech delivery +${stamp(at.now - 40)} .*routed 12ch -> discord:1/2`));
+    writeFileSync(log, '[routeSpeech] discord:1/2: routed 12 chars -> discord:1/2 (server=discord, delivered=true)\n');
+    utimesSync(log, at.now - 15, at.now - 15);
+    expect(ladder(at).out).toMatch(new RegExp(`o routeSpeech delivery +${stamp(at.now - 15)} .*routed 12ch -> discord:1/2`));
+  });
+
   test('a logs/agent.log written since the unit started is read', async () => {
     const at = await install({ listens: true, mainPidNow: '0' });
     writeFileSync(join(at.work, 'logs', 'agent.log'), failing('from agent.log'));

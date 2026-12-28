@@ -32,6 +32,7 @@ import type {
   WorkspaceModule,
 } from '@animalabs/agent-framework';
 import type { ContentBlock, Membrane, NormalizedMessage, NormalizedRequest, ToolDefinition as ModelTool } from '@animalabs/membrane';
+import { zeroTemperature } from '../logging-adapter.js';
 import type { RecipeModules } from '../recipe.js';
 import { decodeText, htmlToMarkdown, htmlToPage, isHtmlPath, isHtmlType, looksBinary, looksLikeScriptShell, mediaType, type PageImage } from './fetch-convert.js';
 import { FetchRefusal, httpGet, shownAddress, type HttpGetOptions } from './fetch-http.js';
@@ -606,7 +607,7 @@ export class FetchModule implements Module {
       const request: NormalizedRequest = {
         messages,
         system: ANSWER_SYSTEM(nonce, looking),
-        config: { model: this.model, maxTokens: ANSWER_MAX_TOKENS, temperature: 0 },
+        config: { model: this.model, maxTokens: ANSWER_MAX_TOKENS, ...zeroTemperature(this.model) },
         // Native tool calls whatever the recipe's formatter: one that writes tools as XML returns the call as
         // text, with whatever the model wrote after it, and has no plain way to hand an image back.
         ...(looking ? { tools: [VIEW_IMAGE], toolMode: 'native' as const, assistantParticipant: ANSWERER } : {}),

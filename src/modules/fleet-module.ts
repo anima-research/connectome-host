@@ -31,7 +31,7 @@ import { CHILD_AGENT_OVERLAY_FILE_NAME, seedChildAgentOverlay } from '../child-a
 import { unknownToolResult } from './unknown-tool.js';
 import { INSTALL_ROOT_ENV, isChildEntry, readRecord, writeJsonAtomic, type ChildrenFile } from '../update/contract.js';
 import { PRIVATE_DIR_MODE } from '../update/data-swap.js';
-import { FLEET_BEGIN_ENV } from '../fleet-begin.js';
+import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV } from '../fleet-begin.js';
 import { IDLE_STOP_ENV } from '../idle-stop.js';
 import { socketRefusesConnection } from './fleet-socket-probe.js';
 
@@ -222,6 +222,7 @@ export function fleetChildEnv(
 ): NodeJS.ProcessEnv {
   const childsEnv: NodeJS.ProcessEnv = {
     ...env, ...childEnv, AGENT_TIMEZONE: timeZone, DATA_DIR: dataDir, CONNECTOME_UPDATE_CHECK: '0',
+    [FLEET_CHILD_ENV]: '1',
     [AGENT_OVERLAY_FILE_ENV]: join(dataDir, CHILD_AGENT_OVERLAY_FILE_NAME),
   };
   delete childsEnv[INSTALL_ROOT_ENV];
@@ -1391,8 +1392,8 @@ export class FleetModule implements Module {
     // The child's stdout and stderr go to startup.log for its whole life, or
     // nowhere if the parent can't open it as a regular file. headless.ts
     // redirects process.stdout.write and process.stderr.write to headless.log
-    // until its shutdown ends that log, but Bun's console.* writes to the
-    // file descriptors directly (Bun 1.3.14 and 1.4.3), so every console line
+    // until its shutdown ends that log, but its console.*, the host's own in
+    // headless mode, writes to the file descriptors directly, so every console line
     // the child prints lands here: a recipe error, a missing API key, an
     // import crash, and a fatal error after the redirect, such as a failed
     // listen.

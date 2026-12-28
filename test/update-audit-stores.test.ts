@@ -29,6 +29,7 @@ import {
   writeJsonAtomic,
 } from '../src/update/contract.js';
 import { processEnded, waitForEnd } from './process-ended.js';
+import { unstamped } from './unstamped.js';
 
 const MODEL = { complete: async () => ({ stopReason: 'end_turn', content: [{ type: 'text', text: 'x' }] }) } as never;
 const INDEX_PATH = join(import.meta.dir, '..', 'src', 'index.ts');
@@ -2889,7 +2890,7 @@ describe('a host on trial, before its commit', () => {
       new Response(host.stderr).text(),
       Promise.race([host.exited, Bun.sleep(60_000).then(() => { host.kill('SIGKILL'); return null; })]),
     ]);
-    return { status, stderr };
+    return { status, stderr: unstamped(stderr) };
   }
 
   test('through the host\'s entry, on a trial the launcher left: a crossed store in another session ends the start before its commit', async () => {

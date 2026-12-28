@@ -520,7 +520,7 @@ describe('connectome doctor: check 4, the model calls', () => {
     })] } });
     expect(r.lines.slice(4, 6)).toEqual([
       '✗ ember\'s last 3 turns failed at the model call, the latest at 2026-11-14T10:05:00.000Z.',
-      '  Next: each failure\'s reason is in the host\'s log, in a line that starts `[inference-failed] agent=ember`. Those lines can ' +
+      '  Next: each failure\'s reason is in the host\'s log, in a line with `[inference-failed] agent=ember` after its time. Those lines can ' +
         `quote the model provider, so doctor doesn't print them: \`journalctl --user -u ${HOST} --no-pager | grep -F -- '[inference-failed] agent=ember '\` lists them.`,
     ]);
   });
@@ -610,8 +610,8 @@ describe('connectome doctor: check 4, the model calls', () => {
     })] } });
     const at4 = r.lines.indexOf('✗ ember\'s last 2 turns failed at the model call.');
     expect(at4).toBeGreaterThan(0);
-    expect(r.lines[at4 + 1]).toBe('  Next: each failure\'s reason is in the host\'s log, in a line that starts ' +
-      '`[inference-failed] agent=ember`. Those lines can quote the model provider, so doctor doesn\'t print them.');
+    expect(r.lines[at4 + 1]).toBe('  Next: each failure\'s reason is in the host\'s log, in a line with ' +
+      '`[inference-failed] agent=ember` after its time. Those lines can quote the model provider, so doctor doesn\'t print them.');
   });
 });
 

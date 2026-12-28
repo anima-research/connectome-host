@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ExtensionHold } from './web/update-text.js';
 
 /** EX_TEMPFAIL: nonzero, so `Restart=on-failure` and a fleet parent's
  *  autoRestart (which retries nonzero exits only) restart it too. */
@@ -43,6 +44,7 @@ export class SelfRestartState {
   readonly bootId: string;
   private headless = false;
   private armed: { dataDir: string; request: SelfRestartRequest } | null = null;
+  private holds: () => ExtensionHold[] = () => [];
 
   constructor(bootId: string = randomUUID()) {
     this.bootId = bootId;
@@ -54,6 +56,14 @@ export class SelfRestartState {
 
   isHeadless(): boolean {
     return this.headless;
+  }
+
+  attachHolds(holds: () => ExtensionHold[]): void {
+    this.holds = holds;
+  }
+
+  heldBy(): ExtensionHold[] {
+    return this.armed ? this.holds() : [];
   }
 
   isArmed(): boolean {

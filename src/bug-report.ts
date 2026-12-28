@@ -39,6 +39,7 @@ import { createHash } from 'node:crypto';
 import { applyAgentOverlay, loadMcplServers, mergeRecipeServers } from './mcpl-config.js';
 import { CALL_LOG_READ_BUDGET, readLinesFromEnd } from './call-log-tail.js';
 import { SESSION_MARKER, ROLLOVER_NOTICE, reopenedLive } from './session-marker.js';
+import { LINE_STAMP } from './headless-stamp.js';
 
 export const BUG_REPORT_REPO = 'anima-research/connectome-host';
 /** The issue form the link fills (.github/ISSUE_TEMPLATE/bug_report.yml). */
@@ -554,6 +555,7 @@ export function currentSession(text: string): string {
 export function parseErrorLog(
   text: string,
   scope: FrameScope,
+  opts: { everyLineStamped?: boolean } = {},
 ): { tags: Map<string, number>; otherTags: number; errors: HostErrorShape[] } {
   const tags = new Map<string, number>();
   let otherTags = 0;
@@ -569,7 +571,8 @@ export function parseErrorLog(
     }
     current = null;
   };
-  for (const raw of text.split('\n')) {
+  for (const written of text.split('\n')) {
+    const raw = opts.everyLineStamped ? written.replace(LINE_STAMP, '') : written;
     const frame = frameLocation(raw);
     if (frame) {
       if (!current) current = { className: '', frames: [], framed: true };
@@ -790,9 +793,9 @@ function dependencyVersion(name: string, from: string): string | null {
 
 const STACK_PACKAGES = ['@animalabs/agent-framework', '@animalabs/membrane', '@animalabs/context-manager', '@animalabs/chronicle'];
 
-export function readHostVersions(root: string = ROOT): HostVersions {
+export function readHostVersions(root: string = ROOT, git = true): HostVersions {
   return {
-    host: { version: version(readJson(join(root, 'package.json'))?.version), commit: hostCommit(root) },
+    host: { version: version(readJson(join(root, 'package.json'))?.version), commit: git ? hostCommit(root) : null },
     packages: STACK_PACKAGES.map((name) => ({ name, version: dependencyVersion(name, root) })),
   };
 }
@@ -907,7 +910,7 @@ export function gatherBugReportFacts(opts: GatherOptions): BugReportFacts {
       // file holds the part after the reopen alone, and the report says so (R5-4).
       truncated = true;
     }
-    const parsed = parseErrorLog(session, frameScope(root));
+    const parsed = parseErrorLog(session, frameScope(root), { everyLineStamped: errorLogName === 'headless.log' });
     hostErrors = {
       log,
       readable: read ? read.readable : true,

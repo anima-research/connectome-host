@@ -531,6 +531,25 @@ describe('the mode', () => {
     }
   });
 
+  test('headless.log, where every line opens with its time, is read record by record from what its lines say, an error written over several milliseconds whole (#836)', () => {
+    const dir = canaryDataDir();
+    const code = join(import.meta.dir, '..', 'src', 'headless.ts');
+    try {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'headless.log'), [
+        '', '--- session 2026-10-11T23:30:00.000Z ---',
+        '[2026-10-11T23:30:00.100Z] TypeError: bad',
+        '[2026-10-11T23:30:00.101Z] second line of the message',
+        `[2026-10-11T23:30:00.102Z]     at run (${code}:100:5)`,
+        '',
+      ].join('\n'));
+      const facts = gatherBugReportFacts({ now: NOW, mode: 'headless', dataDir: dir, recipe: {}, liveServers: [], serverConfig: () => undefined });
+      expect(facts.hostErrors?.errors.map((e) => [e.className, e.frames])).toEqual([['TypeError', ['connectome-host/src/headless.ts:100']]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('a headless.log that rolled over live is read with headless.log.1 back to that file\'s marker, so the run\'s earlier lines count', () => {
     const dir = canaryDataDir();
     try {

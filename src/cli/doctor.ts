@@ -364,7 +364,7 @@ async function checkCalls(report: Report, parts: DoctorParts, host: HostClient |
       report.check('✗', agent.failures === 1
         ? `${agent.name}'s last turn failed at the model call${at}.`
         : `${agent.name}'s last ${agent.failures} turns failed at the model call${at}.`,
-        `each failure's reason is in the host's log, in a line that starts \`[inference-failed] agent=${agent.name}\`. ` +
+        `each failure's reason is in the host's log, in a line with \`[inference-failed] agent=${agent.name}\` after its time. ` +
         'Those lines can quote the model provider, so doctor doesn\'t print them' + failureSearch(units, commands, agent.name));
     } else if (agent.lastCall === null) {
       report.check('–', `${agent.name} has made no model call since this host started or last switched session.`);

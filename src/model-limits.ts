@@ -29,6 +29,11 @@ const TWO_HUNDRED_K: ModelLimits = { maxContextTokens: 200_000, maxOutputTokens:
 // (https://platform.claude.com/docs/en/models/mythos-5-2/overview), since the
 // models API didn't list it for the key it was read with; the page says it
 // requires verification. Both read 2026-11-09.
+//
+// Claude Opus 5.6's and Claude Sonnet 5.6's rows are from their docs pages
+// (https://platform.claude.com/docs/en/models/opus-5-6/overview and
+// https://platform.claude.com/docs/en/models/sonnet-5-6/overview), read
+// 2026-12-24.
 export const LIMITS_TABLE: readonly LimitsRow[] = [
   { id: 'claude-fable-5-2', ...ONE_M },
   { id: 'claude-fable-5-1', ...ONE_M },
@@ -37,8 +42,10 @@ export const LIMITS_TABLE: readonly LimitsRow[] = [
   { id: 'claude-mythos-5-1', ...ONE_M },
   { id: 'claude-mythos-5', ...ONE_M },
   { id: 'claude-mythos-preview', ...ONE_M },
+  { id: 'claude-opus-5-6', ...ONE_M },
   { id: 'claude-opus-5-5', ...ONE_M },
   { id: 'claude-opus-5', ...ONE_M },
+  { id: 'claude-sonnet-5-6', ...ONE_M },
   { id: 'claude-sonnet-5-5', ...ONE_M },
   { id: 'claude-sonnet-5', ...ONE_M },
   { id: 'claude-haiku-5-5', ...ONE_M },

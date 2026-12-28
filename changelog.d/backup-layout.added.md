@@ -1,0 +1,1 @@
+- The first offline backup requests layout recording. After opt-in, Linux starts expire the prior layout before startup writes and refresh it at framework initialization.

@@ -1,6 +1,7 @@
+import { checkPending, GuardRefusal, lockExisting } from '../backup/guard.js';
 import {
   accessSync, chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
-  renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync,
+  renameSync, rmdirSync, rmSync, statfsSync, statSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
@@ -178,9 +179,9 @@ export function takeLock(root: string, ops: LauncherOps): void {
       }
       if (ops.pidAlive(holder.pid) && (holder.bootId === null || bootId === null || holder.bootId === bootId)) {
         throw new LockHeld(
-          `Another start of this install holds its lock (${lock}): process ${holder.pid}, since ${holder.at}. ` +
-          'An install runs one host at a time. If that process is this install\'s host, stop it first; if it\'s ' +
-          'something else that reused the number, remove the lock file.',
+          `Another start or maintenance job for this install holds its lock (${lock}): process ${holder.pid}, since ${holder.at}. ` +
+          'Wait for maintenance to finish or stop the running host. Do not remove a live lock. ' +
+          `If you confirm that process ${holder.pid} is neither this install's host nor a maintenance job, the lock is stale and you may remove the lock file.`,
         );
       }
       if (attempt > 0) {
@@ -544,7 +545,10 @@ function copyTargets(copy: string, label: CopyLabel): Array<Place & { target: Ki
   ];
 }
 
-function restorePlace(root: string, from: string, place: Place, target: Kind, markId: string, ops: LauncherOps): void {
+type Recovery = InstallRecord & { lockDataIfPresent(): void };
+
+function restorePlace(root: string, from: string, place: Place, target: Kind, markId: string, ops: LauncherOps,
+  recovery: Recovery): void {
   const now = kindOf(place.path);
   if (now !== 'none' && target !== 'none' && now !== target) {
     throw new ContractError(`${place.path} is a ${kindWord(now)}, and what's restored there is a ${kindWord(target)}, so ` +
@@ -565,8 +569,10 @@ function restorePlace(root: string, from: string, place: Place, target: Kind, ma
     makeDirs(dirname(place.path));
     const mode = (lstatSync(join(from, place.name)).mode & 0o7777) | 0o700;
     mkdirSync(place.path, { mode });
+    recovery.lockDataIfPresent();
     if ((lstatSync(place.path).mode & 0o7777) !== mode) chmodSync(place.path, mode);
   } else {
+    recovery.lockDataIfPresent();
     stopForMounts(place.path, ops);
   }
   const { setAside, staging, any } = areas(place.path, markId);
@@ -600,7 +606,18 @@ function clearGoBack(root: string, markId: string, ops: LauncherOps): void {
     for (const place of places.filter((p) => kindOf(p.path) === 'dir')) {
       for (const area of [itemSetAsideDir(place.path, markId), itemStagingDir(place.path, markId)]) {
         for (const suffix of ['', '.tmp', '.filling', '.emptying']) removeTree(area + suffix);
-        if (existsSync(dirname(area))) syncPath(dirname(area));
+        const parent = dirname(area);
+        if (!existsSync(parent)) continue;
+        syncPath(parent);
+        if (!readdirSync(parent).length) {
+          rmdirSync(parent);
+          syncPath(dirname(parent));
+        }
+      }
+      const scratch = join(place.path, ITEM_UPDATE_DIR);
+      if (existsSync(scratch) && !readdirSync(scratch).length) {
+        rmdirSync(scratch);
+        syncPath(place.path);
       }
     }
     removeTree(setAsideDir(root, markId));
@@ -892,7 +909,7 @@ async function checkGoBack(root: string, record: InstallRecord, mark: Mark, ops:
   return { places, source };
 }
 
-async function goBack(root: string, record: InstallRecord, mark: Mark, current: string, ops: LauncherOps): Promise<Start> {
+async function goBack(root: string, record: Recovery, mark: Mark, current: string, ops: LauncherOps): Promise<Start> {
   let checked: Refusal | { places: GoBackList['places']; source: string | null };
   try {
     checked = await checkGoBack(root, record, mark, ops);
@@ -925,7 +942,7 @@ async function goBack(root: string, record: InstallRecord, mark: Mark, current: 
   return finishGoBack(root, record, { v: 1, ...goBackLine }, current, ops);
 }
 
-async function finishGoBack(root: string, record: InstallRecord, goBackLine: JournalLine, current: string,
+async function finishGoBack(root: string, record: Recovery, goBackLine: JournalLine, current: string,
   ops: LauncherOps): Promise<Start> {
   const markId = goBackLine.mark;
   if (typeof markId !== 'string') {
@@ -938,10 +955,12 @@ async function finishGoBack(root: string, record: InstallRecord, goBackLine: Jou
   try {
     if (!goBackLine.keptData) {
       const { copy } = installPaths(root);
-      for (const place of readGoBackList(root, markId)) restorePlace(root, copy, place, place.target, markId, ops);
+      for (const place of readGoBackList(root, markId)) restorePlace(root, copy, place, place.target, markId, ops, record);
     }
     await checkRelease(root, goBackLine.to, ops);
   } catch (error) {
+    if (error instanceof GuardRefusal) throw error;
+    record.lockDataIfPresent();
     appendJournal(root, line(ops, {
       step: 'trial-start', from: current, to: goBackLine.to, outcome: 'refused', reason: errorText(error), mark: markId, ...askedBy(goBackLine.by),
     }));
@@ -977,7 +996,7 @@ function fallBackGoBack(root: string, goBackLine: JournalLine, current: string, 
   return { release: current, trial: false };
 }
 
-function fallBackTrial(root: string, record: InstallRecord, trial: JournalLine, current: string, lines: JournalLine[],
+function fallBackTrial(root: string, record: Recovery, trial: JournalLine, current: string, lines: JournalLine[],
   ops: LauncherOps): Start {
   const markId = trial.mark;
   const why = `${trial.to} ended before its commit`;
@@ -996,7 +1015,7 @@ function fallBackTrial(root: string, record: InstallRecord, trial: JournalLine, 
         throw new ContractError(`the copy at ${copy} holds ${label.from}'s data for mark ${label.mark}, ` +
           `not ${current}'s for this switch's mark ${markId}`);
       }
-      for (const place of copyTargets(copy, label)) restorePlace(root, copy, place, place.target, markId, ops);
+      for (const place of copyTargets(copy, label)) restorePlace(root, copy, place, place.target, markId, ops, record);
     }
   } catch (error) {
     appendJournal(root, line(ops, {
@@ -1041,10 +1060,20 @@ function clearLeftovers(root: string, lines: JournalLine[], ops: LauncherOps): v
   }
 }
 
-export async function decide(root: string, ops: LauncherOps): Promise<Start> {
+export async function decide(root: string, ops: LauncherOps, untilExec = false): Promise<Start> {
   takeLock(root, ops);
-  settleCopy(root, ops);
   const record = readInstall(root, ops);
+  let release = lockExisting(record.dataDir);
+  const lockDataIfPresent = () => { release ??= lockExisting(record.dataDir); };
+  try {
+    return await decideLocked(root, ops, { ...record, lockDataIfPresent });
+  } finally {
+    if (!untilExec) release?.();
+  }
+}
+
+async function decideLocked(root: string, ops: LauncherOps, record: Recovery): Promise<Start> {
+  settleCopy(root, ops);
   // A start cut between a line's write and its sync leaves it in the page
   // cache, where this start would read it and a power cut could still take
   // it: synced first, nothing acts on a line that can be lost after.
@@ -1169,6 +1198,7 @@ export function goBackFromShell(root: string, args: string[], ops: LauncherOps, 
     }
   }
   try {
+    checkPending(readInstallRecord(root).dataDir);
     const current = readCurrent(root);
     if (current === null) throw new ContractError(`this install has no ${installPaths(root).current}; run setup again`);
     const lines = readJournal(root);
@@ -1207,7 +1237,7 @@ export function goBackFromShell(root: string, args: string[], ops: LauncherOps, 
   }
 }
 
-function releaseLock(root: string): void {
+export function releaseLock(root: string): void {
   const { lock } = installPaths(root);
   try {
     if (readRecord<LockRecord>(lock, 'lock')?.pid === process.pid) rmSync(lock, { force: true });
@@ -1290,7 +1320,7 @@ export async function launch(root: string, argv: string[]): Promise<never> {
   }
   let start: Start;
   try {
-    start = await decide(root, ops);
+    start = await decide(root, ops, true);
   } catch (error) {
     ops.report(`[update] Nothing started: ${errorText(error)}`);
     process.exit(1);

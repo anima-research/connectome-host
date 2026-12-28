@@ -1,0 +1,2 @@
+- Where directory locking works, Linux hosts and manual audits refuse a busy data directory. Pending restores block both even without locking.
+- Installed recovery locks the data directory when recreating it. Manual audits reject missing or non-directory arguments up front.

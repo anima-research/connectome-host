@@ -4,6 +4,7 @@
  *  no child of such a host acts in its data directory where the file
  *  doesn't name it. */
 export const FLEET_BEGIN_ENV = 'CONNECTOME_FLEET_BEGIN';
+export const FLEET_CHILD_ENV = 'CONNECTOME_FLEET_CHILD';
 
 /**
  * In a child whose fleet set FLEET_BEGIN_ENV, wait for the line that says

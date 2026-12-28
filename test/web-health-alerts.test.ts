@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
-import { LatestReleases, releasesUnreadableRecordsHold, RELEASE_PENDING, RELEASE_UNANSWERED, planHealthAlerts, providerWaitRelease, releaseAnswer, releaseConfirmation, withReleaseGated } from '../web/src/health-alerts';
+import { LatestReleases, alertProblem, applyHealthRead, markAlert, writeAlert, staysDismissed, releasesUnreadableRecordsHold, RELEASE_PENDING, RELEASE_UNANSWERED, planHealthAlerts, providerWaitRelease, releaseAnswer, releaseConfirmation, withReleaseGated } from '../web/src/health-alerts';
 import { quarantineAlarm } from '../src/web/quarantine-alert.js';
-import type { HealthSnapshot } from '../web/src/Health';
+import type { HealthSnapshot, OpsAlert } from '../web/src/Health';
 
 type Alerts = Map<string, { message: string }>;
 
@@ -565,4 +565,191 @@ test("a Release's answer is known as an earlier session's once another session i
   expect(latest.answersEarlierSession(inB)).toBe(false);
   latest.forget();
   expect(latest.answersEarlierSession(inB)).toBe(true);
+});
+
+describe('a dismissed alert', () => {
+  const after = (kind: string, message: string, more: { since?: number } = {}) => {
+    const row = { kind, message, ...more };
+    const dismissed = { ...row, dismissed: alertProblem(row) };
+    return (next: string, opts: { since?: number; fired?: boolean } = {}) =>
+      staysDismissed(dismissed, { kind, message: next, since: opts.since }, opts.fired ?? false);
+  };
+
+  test('stays away while only a count, a time or a request id changes', () => {
+    expect(after('auth-expiring', 'anthropic credential expires in ~28 min (2026-10-22T06:00:00.000Z)')(
+      'anthropic credential expires in ~3 min (2026-10-22T06:00:00.412Z)')).toBe(true);
+    expect(after('quota-spent', 'anthropic subscription quota spent (5h) — resets 2026-10-22T06:00:00.000Z')(
+      'anthropic subscription quota spent (5h) — resets 2026-10-22T06:00:01.000Z')).toBe(true);
+    expect(after('auth-rejected', 'anthropic rejected the credential (401 {"request_id":"req_011CTx9"})')(
+      'anthropic rejected the credential (401 {"request_id":"req_011CTy2"})')).toBe(true);
+    expect(after('hard-down', '3 consecutive inference failures. Last reason: retry in 27s')(
+      '14 consecutive inference failures. Last reason: retry in 9s', { fired: true })).toBe(true);
+    expect(after('compression-quarantine', '3 quarantine record(s) in compression quarantine')(
+      '2 span(s) in compression quarantine (4 record(s))', { fired: true })).toBe(true);
+  });
+
+  test('returns when the problem is another one', () => {
+    expect(after('quota-spent', 'anthropic subscription quota spent (5h) — resets 2026-10-22T06:00:00.000Z')(
+      'anthropic subscription quota spent (5h, weekly) — resets 2026-10-22T06:00:00.000Z')).toBe(false);
+    expect(after('quota-unreadable', 'anthropic quota cannot be read (HTTP 500)')(
+      'anthropic quota cannot be read (HTTP 403)')).toBe(false);
+    expect(after('provider-wait', 'provider wait on model-5-6 holds until 2026-10-22T06:00:00.000Z')(
+      'provider wait on model-5-7 holds until 2026-10-22T06:00:00.000Z', { fired: true })).toBe(false);
+    expect(after('auth-login-required', 'openai login required — open https://x.test and enter code 123456')(
+      'openai login required — open https://x.test and enter code 654321')).toBe(false);
+  });
+
+  test('returns when only the HTTP status in front of the reason, or the date in a model name, differs', () => {
+    expect(after('hard-down', '3 consecutive inference failures. Last reason: 401 status code (no body)')(
+      '4 consecutive inference failures. Last reason: 500 status code (no body)', { fired: true })).toBe(false);
+    expect(after('auth-rejected', 'anthropic rejected the credential (401 {"type":"error"})')(
+      'anthropic rejected the credential (403 {"type":"error"})')).toBe(false);
+    expect(after('provider-wait', 'Held by a provider wait: gpt-4o-2024-08-06 until released (set 2026-10-22T06:00:00.000Z)')(
+      'Held by a provider wait: gpt-4o-2024-05-13 until released (set 2026-10-22T06:00:00.000Z)')).toBe(false);
+  });
+
+  test('of an agent in a turn returns when the agent is down, and not the other way', () => {
+    const [turn, down] = ['3 consecutive inference failures — a turn is under way.', '3 consecutive inference failures — agent is down.'];
+    expect(after('inference-exhausted', turn)(down)).toBe(false);
+    expect(after('inference-exhausted', down)(turn)).toBe(true);
+  });
+
+  test('returns when the problem ended and came back', () => {
+    expect(after('quota-unreadable', 'anthropic quota cannot be read', { since: 1 })('anthropic quota cannot be read', { since: 1 })).toBe(true);
+    expect(after('quota-unreadable', 'anthropic quota cannot be read', { since: 1 })('anthropic quota cannot be read', { since: 2 })).toBe(false);
+    expect(after('refusal', 'refusal streak 2, category=x')('refusal streak 2, category=x', { fired: true })).toBe(false);
+    expect(after('mcpl-down', 'MCPL server unreachable (attempt 9): refused')('MCPL server unreachable (attempt 5): refused', { fired: true })).toBe(false);
+    expect(after('inference-exhausted', '9 consecutive inference failures — agent is down.')('3 consecutive inference failures — agent is down.')).toBe(false);
+  });
+
+  test('of a kind that reports an event returns with the next one', () => {
+    expect(after('store-held-lost', '2 messages were lost')('2 messages were lost', { fired: true })).toBe(false);
+  });
+
+  test('the host sends no clear for ends with the health read that shows it over', () => {
+    const rows = (dismissed?: string) => new Map(['hard-down', 'context-refusal', 'provider-wait'].map((kind) => [`main:${kind}`, { message: 'm', dismissed }]));
+    const agent = (streak: number, budgetHold: { since: number } | null = null, waits: Array<{ model: string; until: null; setAt: string }> = []): HealthSnapshot => ({
+      sessionId: 's1', agents: [{ name: 'main', consecutiveInferenceFailures: streak, budgetHold, providerAdmission: { providerWaits: waits } } as NonNullable<HealthSnapshot['agents']>[number]],
+    });
+    const removed = (h: HealthSnapshot, dismissed?: string) => planHealthAlerts(h, rows(dismissed), { shownSession: 's1' }).remove
+      .filter((key) => !key.endsWith('inference-exhausted'));
+    expect(removed(agent(0), 'm')).toEqual(['main:hard-down', 'main:context-refusal', 'main:provider-wait']);
+    expect(removed(agent(0))).toEqual([]);
+    expect(removed(agent(1, null, [{ model: 'a', until: null, setAt: '2026-10-22T06:00:00.000Z' }]), 'm')).toEqual([]);
+    expect(removed(agent(0, { since: 1 }), 'm')).toEqual(['main:provider-wait']);
+  });
+});
+
+describe('the alert rows as the page writes them', () => {
+  const AGENT = 'main';
+  type Rows = ReadonlyMap<string, OpsAlert>;
+  const page = () => {
+    let rows: Rows = new Map();
+    const row = (kind: string) => rows.get(`${AGENT}:${kind}`);
+    return {
+      row,
+      fire: (kind: string, message: string, more: { model?: string; since?: number } = {}) => {
+        rows = writeAlert(rows, { kind, agent: AGENT, message, ...more }, true);
+      },
+      read: (h: HealthSnapshot) => { rows = applyHealthRead(rows, { sessionId: 's1', ...h }, { shownSession: 's1', canRelease: true }); },
+      dismiss: (kind: string) => { rows = markAlert(rows, `${AGENT}:${kind}`, true); },
+      show: (kind: string) => { rows = markAlert(rows, `${AGENT}:${kind}`, false); },
+      hidden: (kind: string) => row(kind) !== undefined && row(kind)!.dismissed !== undefined,
+      shown: (kind: string) => row(kind) !== undefined && row(kind)!.dismissed === undefined,
+    };
+  };
+  const failing = (streak: number, lastError = 'overloaded'): HealthSnapshot =>
+    ({ agents: [{ name: AGENT, consecutiveInferenceFailures: streak, lastInference: { lastError } }] });
+  const held = (count: number): HealthSnapshot => ({ agents: [{ name: AGENT }], compressionQuarantine: { [AGENT]: { count } } });
+
+  test('a dismissed row stays hidden over health reads, returns with a new problem, and goes when the problem ends', () => {
+    const p = page();
+    p.read(failing(3));
+    p.dismiss('inference-exhausted');
+    p.read(failing(3));
+    p.read(failing(9));
+    expect(p.hidden('inference-exhausted')).toBe(true);
+    expect(p.row('inference-exhausted')!.message).toStartWith('9 consecutive');
+    p.read(failing(10, 'invalid request'));
+    expect(p.shown('inference-exhausted')).toBe(true);
+    p.dismiss('inference-exhausted');
+    p.read(failing(0));
+    expect(p.row('inference-exhausted')).toBeUndefined();
+    p.read(failing(3, 'invalid request'));
+    expect(p.shown('inference-exhausted')).toBe(true);
+  });
+
+  test('a repeat counts while hidden, and a row that returns counts from one', () => {
+    const p = page();
+    p.fire('refusal', 'refusal streak 2, category=x');
+    p.dismiss('refusal');
+    p.fire('refusal', 'refusal streak 3, category=x');
+    expect(p.hidden('refusal')).toBe(true);
+    expect(p.row('refusal')!.count).toBe(2);
+    p.fire('refusal', 'refusal streak 2, category=x');
+    expect(p.shown('refusal')).toBe(true);
+    expect(p.row('refusal')!.count).toBe(1);
+    p.dismiss('refusal');
+    p.show('refusal');
+    expect(p.shown('refusal')).toBe(true);
+  });
+
+  test('a credential row stays hidden until the host enters the state anew', () => {
+    const p = page();
+    p.fire('quota-unreadable', 'quota cannot be read', { since: 1 });
+    p.dismiss('quota-unreadable');
+    p.fire('quota-unreadable', 'quota cannot be read', { since: 1 });
+    expect(p.hidden('quota-unreadable')).toBe(true);
+    p.fire('quota-unreadable', 'quota cannot be read', { since: 2 });
+    expect(p.shown('quota-unreadable')).toBe(true);
+  });
+
+  test('a provider wait stays hidden over health reads, and returns each time agent-framework fires it', () => {
+    const p = page();
+    const waiting = (until: string): HealthSnapshot => ({ agents: [{
+      name: AGENT, providerAdmission: { providerWaits: [{ model: 'm', until, setAt: '2026-10-22T06:00:00.000Z', reason: 'slow down' }] },
+    }] });
+    p.fire('provider-wait', 'provider wait on m holds until 2026-10-22T07:05:00.000Z (slow down)', { model: 'm' });
+    p.dismiss('provider-wait');
+    p.read(waiting('2026-10-22T07:05:00.000Z'));
+    p.read(waiting('2026-10-22T07:05:00.000Z'));
+    expect(p.hidden('provider-wait')).toBe(true);
+    // The read gave the hidden row its Release button.
+    expect(p.row('provider-wait')!.actions).toHaveLength(1);
+    p.fire('provider-wait', 'provider wait on m holds until 2026-10-28T07:05:00.000Z (slow down)', { model: 'm' });
+    expect(p.shown('provider-wait')).toBe(true);
+  });
+
+  test('a quarantine returns once it holds twice the records it was dismissed at, by alert or by health read', () => {
+    for (const by of ['alert', 'read'] as const) {
+      const p = page();
+      const grow = (count: number) => {
+        if (by === 'read') p.read(held(count));
+        else p.fire('compression-quarantine', quarantineAlarm({ count, keys: [], spans: [{}] }).message);
+      };
+      grow(2);
+      // The row shown is current when it is dismissed: at 5, not at 2.
+      grow(5);
+      p.dismiss('compression-quarantine');
+      // Slow growth, each step under double the one before, adds up against 5.
+      for (const count of [6, 8, 9]) grow(count);
+      expect(p.hidden('compression-quarantine')).toBe(true);
+      grow(10);
+      expect(p.shown('compression-quarantine')).toBe(true);
+      p.dismiss('compression-quarantine');
+      grow(3);
+      grow(19);
+      expect(p.hidden('compression-quarantine')).toBe(true);
+      grow(20);
+      expect(p.shown('compression-quarantine')).toBe(true);
+    }
+  });
+
+  test('a health read brings a shown quarantine row up to date without moving it', () => {
+    const p = page();
+    p.fire('compression-quarantine', quarantineAlarm({ count: 1, keys: [] }).message);
+    const { at, count } = p.row('compression-quarantine')!;
+    p.read(held(4));
+    expect(p.row('compression-quarantine')).toMatchObject({ at, count, message: quarantineAlarm({ count: 4, keys: [] }).message });
+  });
 });

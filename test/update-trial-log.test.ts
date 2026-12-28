@@ -8,6 +8,8 @@ import { appendJournal, installPaths, moveCurrent, readRecord, writeJsonAtomic }
 import { TRIAL_LOG_CHARS, readTrialLog, type TrialLog } from '../src/update/trial-log.js';
 
 const TRIAL_LOG = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'update', 'trial-log.ts');
+const STAMP = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'headless-stamp.ts');
+const STAMPED = /^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] /;
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -23,9 +25,10 @@ function install(trial = true): string {
   return root;
 }
 
-function run(root: string, body: string): { status: number | null; stdout: string; stderr: string } {
+function run(root: string, body: string, headless = false): { status: number | null; stdout: string; stderr: string } {
   const script = join(root, 'run.ts');
   writeFileSync(script, [
+    ...(headless ? [`import { stampHeadlessOutput } from ${JSON.stringify(STAMP)};`, 'stampHeadlessOutput();'] : []),
     `import { armTrialLog, disarmTrialLog } from ${JSON.stringify(TRIAL_LOG)};`,
     `armTrialLog({ root: ${JSON.stringify(root)}, release: '0.13.0' });`,
     body,
@@ -119,6 +122,73 @@ describe('a release on trial', () => {
     expect(stdout).toContain('after the commit\nwritten after it\n');
     expect(stderr).toContain('{"inspected":1,"read":0}');
     expect(existsSync(installPaths(root).trialLog)).toBe(false);
+  });
+});
+
+describe('a headless release on trial', () => {
+  test('keeps each console call as the console printed it, rendered once, with the time it was printed at, console.write as a write that continues a line, its writes with their times, and a line still open at exit last (R1-4)', () => {
+    const root = install();
+    const { status, stdout, stderr } = run(root, [
+      'let renders = 0;',
+      "console.log('one', { [Symbol.for('nodejs.util.inspect.custom')]() { return 'render ' + ++renders; } });",
+      "console.table([{ a: 1 }]);",
+      "console.dir({ deep: { deeper: 1 } }, { depth: 0 });",
+      "console.write('by console.write, ');",
+      "process.stdout.write('continued by a write\\n');",
+      "process.stdout.write('a write, ');",
+      "console.write('continued by console.write\\n');",
+      "process.stdout.write('partial ');",
+      "process.stdout.write('continued\\n');",
+      "process.stdout.write('cut off ');",
+      "console.error('a console line ends it');",
+      "process.stderr.write(JSON.stringify({ renders }) + '\\n');",
+      'process.exit(1);',
+    ].join('\n'), true);
+    expect(status).toBe(1);
+    expect(stderr).toContain('{"renders":1}');
+    const lines = kept(root)!.lines;
+    for (const line of lines) expect(line).toMatch(STAMPED);
+    expect(lines.map((line) => line.replace(STAMPED, ''))).toEqual([
+      'one render 1',
+      '┌───┬───┐', '│   │ a │', '├───┼───┤', '│ 0 │ 1 │', '└───┴───┘',
+      '{ deep: [Object] }',
+      'by console.write, continued by a write',
+      'a write, continued by console.write',
+      'partial continued',
+      'a console line ends it',
+      '{"renders":1}',
+      'cut off ',
+    ]);
+    const printedAt = stdout.split('\n').find((line) => line.endsWith('] one render 1'))!.slice(0, 26);
+    expect(lines[0]!.slice(0, 26)).toBe(printedAt);
+  });
+
+  test('keeps a character split across writes whole, as the descriptor got it', () => {
+    const root = install();
+    const { status, stdout, stderr } = run(root, [
+      'console.write(new Uint8Array([0xe2]));',
+      'console.write(new Uint8Array([0x82, 0xac, 0x0a]));',
+      "process.stderr.write(new Uint8Array([0x70, 0xe2, 0x82]));",
+      "process.stderr.write(new Uint8Array([0xac, 0x0a]));",
+      'process.exit(1);',
+    ].join('\n'), true);
+    expect(status).toBe(1);
+    const printed = [...stdout.split('\n'), ...stderr.split('\n')].filter((line) => line !== '');
+    expect(printed.map((line) => line.replace(STAMPED, ''))).toEqual(['\u20ac', 'p\u20ac']);
+    expect(kept(root)!.lines).toEqual(printed);
+  });
+
+  test('keeps a line whose held opening the descriptor printed before the rest came with the time it was printed with', () => {
+    const root = install();
+    const { status, stdout } = run(root, [
+      "console.write('[2026-');",
+      "setTimeout(() => { console.write('12-18T13:00:00.000Z] delayed\\n'); process.exit(1); }, 350);",
+    ].join('\n'), true);
+    expect(status).toBe(1);
+    const printed = stdout.split('\n').filter((line) => line !== '');
+    expect(printed).toEqual([expect.stringMatching(/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[2026-12-18T13:00:00\.000Z\] delayed$/)]);
+    expect(printed[0]).not.toStartWith('[2026-12-18T13:00:00.000Z]');
+    expect(kept(root)!.lines).toEqual(printed);
   });
 });
 

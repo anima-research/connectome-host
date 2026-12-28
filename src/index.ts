@@ -27,6 +27,9 @@
 
 // First, so its warning about an old Bun prints before the modules below run.
 import './bun-floor-check.js';
+import { lockData } from './backup/guard.js';
+import { SafetyError } from './backup/files.js';
+import { expireLayout, recordLayout } from './backup/layout.js';
 import { hostMembraneRetry } from './membrane-retry.js';
 import { captureBootConsole } from './headless-boot-console.js';
 import { frameworkErrorPolicy } from './framework-error-policy.js';
@@ -48,7 +51,7 @@ import { LoggingProviderAdapter } from './logging-provider-wrapper.js';
 import { mockAdapterConfig } from './mock-provider.js';
 import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-telemetry.js';
 import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
-import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin } from './codex-subscription-adapter.js';
+import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin, resolveCodexHome } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
 import { SettingsModule } from './modules/settings-module.js';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
@@ -64,7 +67,7 @@ import { FetchModule, fetchModuleConfig } from './modules/fetch-module.js';
 import { TuiModule } from './modules/tui-module.js';
 import { TimeModule } from './modules/time-module.js';
 import { AboutModule } from './modules/about-module.js';
-import { waitToBeListed } from './fleet-begin.js';
+import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV, waitToBeListed } from './fleet-begin.js';
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
@@ -136,7 +139,7 @@ import { changesSettings } from './own-settings-table.js';
 import { quarantineAlarm, type QuarantineStatus } from './web/quarantine-alert.js';
 import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
-import { freshStrategies, loadExtensions, type ExtensionRegistry } from './extensions.js';
+import { freshStrategies, loadExtensions, newExtensionWork, type ExtensionRegistry, type ExtensionWork } from './extensions.js';
 import { tokenCommandProvider } from './token-command.js';
 import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
@@ -162,6 +165,7 @@ const config = {
   // used in its place, since the recipe names the endpoint.
   openaiCompatibleApiKey: process.env.OPENAI_COMPATIBLE_API_KEY,
   codexBinary: process.env.CODEX_BINARY,
+  codexHome: resolveCodexHome(),
   codexRequireExistingLogin: parseCodexRequireExistingLogin(process.env.CODEX_REQUIRE_EXISTING_LOGIN),
   model: process.env.MODEL,
   dataDir: process.env.DATA_DIR || './data',
@@ -191,6 +195,7 @@ interface AppContext {
    */
   bootTraces?: BootTraceHold;
   stopping?: boolean;
+  extensionWork?: ExtensionWork;
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;
   onFrameworkReplaced?: () => void;
@@ -286,15 +291,13 @@ async function createFramework(
   callLedger: CallLedger | null,
   quotaMeter: QuotaMeter | null,
   credentials: CredentialMonitor | null,
-  subscriptionUnmetered = false,
-  extensions?: ExtensionRegistry,
+  subscriptionUnmetered: boolean,
+  extensionRegistry: ExtensionRegistry,
   onCleanupStopFailed?: () => void,
 ): Promise<AgentFramework> {
   const model = resolveModel(recipe);
   const modules = recipe.modules ?? {};
   const timeZone = resolveTimeZone(recipe.agent.timezone);
-
-  const extensionRegistry = extensions ?? await loadExtensions(recipe);
 
   const aboutModule = new AboutModule(startedWith ??= readHostVersions());
   const moduleInstances: Module[] = [new TuiModule(), new TimeModule(timeZone), settingsModule, aboutModule];
@@ -958,6 +961,7 @@ async function main() {
     process.exit(await auditStoresFromEntry(process.argv.slice(3)));
   }
   startedWith = readHostVersions();
+  const child = process.env[FLEET_CHILD_ENV] === '1' || process.env[FLEET_BEGIN_ENV] !== undefined;
   await waitToBeListed();
   installHere = releaseHere();
   if (installHere !== null) armTrialLog(installHere);
@@ -969,6 +973,19 @@ async function main() {
     console.error(`The host can't make its data directory ${resolve(config.dataDir)}, so it stops: ${err instanceof Error ? err.message : String(err)}`);
     console.error('Set DATA_DIR to a path where this user has or can make a directory, or fix what the error names.');
     process.exit(1);
+  }
+  try {
+    lockData(config.dataDir);
+  } catch (error) {
+    throw new StartRefusal(`Cannot start with ${resolve(config.dataDir)}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let backupLayout = null;
+  if (process.platform === 'linux') {
+    try {
+      backupLayout = expireLayout(config.dataDir);
+    } catch {
+      throw new StartRefusal(`Cannot expire the backup layout in ${resolve(config.dataDir)}. Check .host-backup ownership, mode (0700) and free space before retrying.`);
+    }
   }
   // From here to runHeadless, console.error and console.warn lines (an MCPL
   // server that fails to connect, an update audit) would reach the
@@ -1095,6 +1112,7 @@ async function main() {
   const codexAdapter = provider === 'openai-codex'
     ? new CodexSubscriptionAdapter({
         codexBinary: config.codexBinary,
+        codexHome: config.codexHome,
         requireExistingLogin: config.codexRequireExistingLogin,
         fastMode: recipe.agent.codex?.fastMode ?? false,
         onLoginRequired: ({ verificationUrl, userCode }) => {
@@ -1331,7 +1349,8 @@ async function main() {
   }
 
   if (noTui && !batch && recipe.modules?.setup === true) earlyTerminal = openReadlineTerminal(config.dataDir, shownPrompt);
-  const extensions = await loadExtensions(recipe);
+  const extensionWork = newExtensionWork();
+  const extensions = await loadExtensions(recipe, extensionWork);
   // Before any agent config is built: what this account does with thinking
   // whose earlier conversation changed decides whether agents leave it out.
   await probeAccountBinding(membrane, {
@@ -1358,6 +1377,7 @@ async function main() {
     quotaMeter,
     credentials,
     subscriptionUnmetered: !!codexGate,
+    extensionWork,
 
     async switchSession(id: string) {
       const newStorePath = sessionManager.getStorePath(id);
@@ -1366,10 +1386,11 @@ async function main() {
           handleExport(this);
           await stopForSessionSwitch(this.framework, id);
         },
-        make: (onCleanupStopFailed) => {
+        make: async (onCleanupStopFailed) => {
           sessionManager.setActiveSession(id);
+          const reloaded = await loadExtensions(recipe, extensionWork);
           return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
-            credentials, !!codexGate, undefined, onCleanupStopFailed);
+            credentials, !!codexGate, reloaded, onCleanupStopFailed);
         },
         install: async (next) => {
           this.framework = next;
@@ -1404,6 +1425,19 @@ async function main() {
     extensions,
     places: () => placesForTrial ?? (installHere === null ? null : trialPlaces(installHere.root)),
   });
+  if (backupLayout) {
+    try {
+      recordLayout({
+        data: config.dataDir, root: installHere?.root ?? null, recipe, agent: agentName, store: storePath, child,
+        codexHome: config.codexHome,
+        source: parseRecipeArg(process.argv).source ?? undefined,
+        socket: headless ? (await import('./headless.js')).parseHeadlessArgs(process.argv.slice(2)).socketPath : undefined,
+      });
+    } catch (error) {
+      const reason = error instanceof SafetyError ? error.message : 'layout read or write failed';
+      if (!backupLayout.retry) console.warn(`Offline backup unavailable: ${reason}. See docs/OFFLINE.md.`);
+    }
+  }
   const moved = own.moveFile();
   if (moved !== null) console.log(moved);
   setupSynesthete(app);

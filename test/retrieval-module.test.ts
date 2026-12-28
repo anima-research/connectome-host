@@ -85,6 +85,17 @@ describe('RetrievalModule provider-specific reasoning', () => {
     expect(h.calls[0].providerParams).toBeUndefined();
   });
 
+  test.each([
+    ['claude-opus-5-6', undefined], ['claude-sonnet-5-6', undefined], ['claude-haiku-4-5-20251001', 0], ['gpt-5.4-mini', 0],
+  ])('both calls to %s carry temperature %p: a model that always thinks refuses one', async (retrievalModel, temperature) => {
+    const h = harness(['["memory"]', '["l1"]'], [1, 2, 3, 4].map(n => lesson(`l${n}`, `memory detail ${n}`)));
+    const mod = new RetrievalModule({ membrane: h.membrane, retrievalModel });
+    h.installContext(mod);
+
+    await mod.gatherContext(TEST_AGENT);
+    expect(h.calls.map((request) => request.config.temperature)).toEqual([temperature, temperature]);
+  });
+
   test('skips relevance validation for three or fewer candidates and caches non-empty results', async () => {
     const h = harness(['["memory"]'], [lesson('l1', 'memory alpha'), lesson('l2', 'memory beta')]);
     const mod = new RetrievalModule({

@@ -20,6 +20,7 @@ import { serviceUnits } from './service-unit.js';
 import { ROOT_IN_WORKDIR, SETUP_RECIPE, SETUP_SUMMARY, SETUP_USAGE, firstLine, setup, setupDirectory } from './setup.js';
 import { shellCommand } from './shell.js';
 import { QUARANTINE_USAGE, quarantine } from './quarantine.js';
+import { backup, BACKUP_USAGE, restore, RESTORE_USAGE } from './maintenance.js';
 import { STOP_IF_IDLE_USAGE, stopIfIdle } from './stop-if-idle.js';
 
 export interface CliContext {
@@ -117,6 +118,18 @@ export const COMMANDS: CliCommand[] = [
     run: quarantine,
   },
   {
+    name: 'backup',
+    usage: BACKUP_USAGE,
+    summary: 'Copies a stopped host into a new private generation. See docs/OFFLINE.md before use.',
+    run: backup,
+  },
+  {
+    name: 'restore',
+    usage: RESTORE_USAGE,
+    summary: 'Previews changes including deletions. --apply restores in place; --adopt-layout accepts identity drift. --rollback undoes pending work; --rollback --adopt-layout writes unless given --preview; --abandon clears the guard without repair. Keep stopped.',
+    run: restore,
+  },
+  {
     name: 'stop-if-idle',
     usage: STOP_IF_IDLE_USAGE,
     summary: 'Asks the running headless host to stop if it is idle at that moment, and to keep serving otherwise. The ' +
@@ -178,6 +191,8 @@ function usage(print: (line: string) => void): void {
 
 async function fromPackage(argv: string[]): Promise<number> {
   const [word] = argv;
+  if (word === 'restore' && argv.includes('--data-dir')) return restore({ root: null, argv: argv.slice(1), ...io });
+  if (word === 'backup' && argv.includes('--data-dir')) return backup({ root: null, argv: argv.slice(1), ...io });
   if (word === 'stop-if-idle') return stopIfIdle({ root: null, argv: argv.slice(1), ...io });
   const root = word === 'setup' ? join(setupDirectory(process.cwd(), process.env.HOME), ROOT_IN_WORKDIR)
     : resolve(ROOT_IN_WORKDIR);
@@ -195,6 +210,8 @@ async function fromPackage(argv: string[]): Promise<number> {
     }
     return ran.status ?? 1;
   }
+  if (word === 'restore') return restore({ root: null, argv: argv.slice(1), ...io });
+  if (word === 'backup') return backup({ root: null, argv: argv.slice(1), ...io });
   if (word === 'setup') return setup({ root, argv: argv.slice(1), ...io });
   if (isHelp(word)) {
     usage(io.out);

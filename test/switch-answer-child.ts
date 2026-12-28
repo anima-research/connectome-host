@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,11 +13,23 @@ async function until(check: () => boolean, label: string): Promise<void> {
   }
 }
 
-export async function answerToQuiesce(mode: string, before: Array<Record<string, unknown>> = []): Promise<Record<string, unknown>> {
+export interface AskedChild {
+  ask(request: Record<string, unknown>): Promise<Record<string, unknown>>;
+  send(message: Record<string, unknown>): void;
+  log(): string;
+  extensionIdle(idle: boolean): void;
+  end(): void;
+}
+
+export async function askedChild(mode: string, env: Record<string, string> = {}): Promise<AskedChild> {
   const dir = mkdtempSync(join(tmpdir(), 'headless-switch-answer-'));
   const child = spawn(process.execPath, [fileURLToPath(new URL('./mock-headless-switch-answer-child.ts', import.meta.url))], {
-    env: { ...process.env, DATA_DIR: dir, ANSWER_MODE: mode }, stdio: 'ignore',
+    env: { ...process.env, ...env, DATA_DIR: dir, ANSWER_MODE: mode }, stdio: 'ignore',
   });
+  const end = (): void => {
+    child.kill('SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  };
   try {
     await until(() => existsSync(join(dir, 'ipc.sock')), 'socket');
     const socket = await connectWhenAccepting(join(dir, 'ipc.sock'));
@@ -34,16 +46,36 @@ export async function answerToQuiesce(mode: string, before: Array<Record<string,
       }
     });
     await until(() => events.some((event) => event.type === 'lifecycle' && event.phase === 'ready'), 'ready');
-    socket.write(JSON.stringify({ type: 'subscribe', events: [] }) + '\n');
-    for (const message of before) socket.write(JSON.stringify(message) + '\n');
-    socket.write(JSON.stringify({
-      type: 'update-request', corrId: 'look', request: { op: 'quiesce', to: '9.9.9', waitMs: 0 },
-    }) + '\n');
-    await until(() => events.some((event) => event.corrId === 'look'), 'the answer');
-    socket.destroy();
-    return events.find((event) => event.corrId === 'look')!;
+    const send = (message: Record<string, unknown>): void => { socket.write(JSON.stringify(message) + '\n'); };
+    send({ type: 'subscribe', events: [] });
+    let asks = 0;
+    return {
+      send,
+      ask: async (request) => {
+        const corrId = `look-${++asks}`;
+        send({ type: 'update-request', corrId, request });
+        await until(() => events.some((event) => event.corrId === corrId), 'the answer');
+        return events.find((event) => event.corrId === corrId)!;
+      },
+      log: () => readFileSync(join(dir, 'headless.log'), 'utf8'),
+      extensionIdle: (idle) => {
+        if (idle) writeFileSync(join(dir, 'extension-idle'), '');
+        else rmSync(join(dir, 'extension-idle'));
+      },
+      end: () => { socket.destroy(); end(); },
+    };
+  } catch (error) {
+    end();
+    throw error;
+  }
+}
+
+export async function answerToQuiesce(mode: string, before: Array<Record<string, unknown>> = []): Promise<Record<string, unknown>> {
+  const child = await askedChild(mode);
+  try {
+    for (const message of before) child.send(message);
+    return await child.ask({ op: 'quiesce', to: '9.9.9', waitMs: 0 });
   } finally {
-    child.kill('SIGKILL');
-    rmSync(dir, { recursive: true, force: true });
+    child.end();
   }
 }

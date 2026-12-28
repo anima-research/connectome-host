@@ -11,6 +11,7 @@ import type {
 import { unknownToolResult } from './unknown-tool.js';
 import type { Membrane, NormalizedRequest } from '@animalabs/membrane';
 import { bodyBoundsIn, type BodyShard, type ContextInjection } from '@animalabs/context-manager';
+import { zeroTemperature } from '../logging-adapter.js';
 import type { LessonsModule, Lesson } from './lessons-module.js';
 import { storedInjectionMarkOf } from '@animalabs/agent-framework';
 import {
@@ -362,7 +363,7 @@ export class RetrievalModule implements Module {
         },
       ],
       system: CONCEPT_FLAG_PROMPT,
-      config: { model, maxTokens: 500, temperature: 0 },
+      config: { model, maxTokens: 500, ...zeroTemperature(model) },
       ...(providerParams ? { providerParams } : {}),
     };
 
@@ -458,7 +459,7 @@ export class RetrievalModule implements Module {
         },
       ],
       system: RELEVANCE_VALIDATION_PROMPT,
-      config: { model, maxTokens: 500, temperature: 0 },
+      config: { model, maxTokens: 500, ...zeroTemperature(model) },
       ...(providerParams ? { providerParams } : {}),
     };
 

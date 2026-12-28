@@ -1,0 +1,2 @@
+- Added `connectome restore --from GENERATION` to verify backups and preview additions, replacements and deletions offline.
+- Added `restore --adopt-layout` for recovering trusted generations after losing the layout or recreating directories at their original paths.

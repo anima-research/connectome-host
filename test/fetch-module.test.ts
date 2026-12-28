@@ -134,6 +134,14 @@ const textOf = (result: { data?: unknown }) => result.data as string;
 const bodyOf = (result: { data?: unknown }) => textOf(result).match(/<document-([0-9a-f]{12})>\n([\s\S]*)\n<\/document-\1>/)![2]!;
 const userText = (request: NormalizedRequest) => (request.messages[0]!.content[0] as { text: string }).text;
 
+test.each([
+  ['claude-opus-5-6', undefined], ['claude-sonnet-5-6', undefined], ['claude-haiku-4-5-20251001', 0],
+])('a prompt to %s goes with temperature %p: a model that always thinks refuses one', async (name, temperature) => {
+  const { call, calls } = await started({ model: name });
+  await call({ source: at('/page'), prompt: 'why?' });
+  expect(calls.map((request) => [request.config.model, request.config.temperature])).toEqual([[name, temperature]]);
+});
+
 describe('the tool as an agent sees it', () => {
   test('a web-only tool says nothing of files', async () => {
     const { mod } = await started({ allowPrivateNetwork: false });

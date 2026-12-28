@@ -9,6 +9,7 @@ import { effectiveContextBudgetTokens, recipeFit } from '../src/recipe-fit.js';
 import { LIMITS_TABLE, getDefaultModelLimits } from '../src/model-limits.js';
 import { buildFrameworkAgentConfig } from '../src/framework-agent-config.js';
 import { buildFrameworkStrategy } from '../src/framework-strategy.js';
+import { unstamped } from './unstamped.js';
 
 const HAIKU = 'claude-haiku-4-5';
 const AT_AN_END = 'At an end of a named range, the compile can have no room left for older history, or the prompt can fill the window, ' +
@@ -476,6 +477,13 @@ describe('a recipe load refuses what Anthropic refuses', () => {
     for (const id of ['claude-fable-5-3', 'claude-mythos-5-3']) expect([id, getDefaultModelLimits(id)]).toEqual([id, undefined]);
   });
 
+  test('the Opus 5.6 and Sonnet 5.6 rows give a 1,000,000-token window and 128,000 tokens of output; a later version has none', () => {
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect([id, getDefaultModelLimits(id)]).toEqual([id, { maxContextTokens: 1_000_000, maxOutputTokens: 128_000 }]);
+    }
+    for (const id of ['claude-opus-5-7', 'claude-sonnet-5-7']) expect([id, getDefaultModelLimits(id)]).toEqual([id, undefined]);
+  });
+
   test('the default recipe, which no loader checks, fits every model the table holds', () => {
     for (const { id } of LIMITS_TABLE) expect([id, recipeFit(DEFAULT_RECIPE, id)]).toEqual([id, { checked: true, fits: true }]);
   });
@@ -664,9 +672,10 @@ describe('the start checks the model it runs', () => {
   function start(agent: Record<string, unknown>, env: Record<string, string>) {
     const dataDir = join(dir, 'data');
     const noCredentials = { ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_OAUTH_CREDENTIALS_FILE: '', OPENROUTER_API_KEY: '', MODEL: '' };
-    return spawnSync(process.execPath, [INDEX_PATH, '--headless', recipeFile(agent)], {
+    const r = spawnSync(process.execPath, [INDEX_PATH, '--headless', recipeFile(agent)], {
       cwd: dir, env: { ...process.env, DATA_DIR: dataDir, ...noCredentials, ...env }, encoding: 'utf-8', timeout: START_MS - 5_000,
     });
+    return { ...r, stdout: unstamped(r.stdout), stderr: unstamped(r.stderr) };
   }
 
   test('a recipe file that doesn\'t fit MODEL from the environment stops the start at its load, saying MODEL chose it', () => {
@@ -690,7 +699,7 @@ describe('the start checks the model it runs', () => {
     const r = spawnSync(process.execPath, [INDEX_PATH, '--headless', '--no-recipe'], {
       cwd: dir, env: { ...process.env, DATA_DIR: dataDir, ...noCredentials, MODEL: 'claude-opus-4-1' }, encoding: 'utf-8', timeout: START_MS - 5_000,
     });
-    expect(r.stdout.split('\n').filter((line) => line.startsWith('[fit]'))).toHaveLength(1);
+    expect(unstamped(r.stdout).split('\n').filter((line) => line.startsWith('[fit]'))).toHaveLength(1);
     expect(r.stdout).toContain('claude-opus-4-1');
   }, START_MS);
 });

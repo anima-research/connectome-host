@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
 import type { CallLedgerRow } from '@conhost/web/protocol';
 import { callFailed, callOriginLabel, callOriginTone } from './call-origin';
 import { healthComposition, lastInferenceLine, latestInferenceError } from './composition-text';
@@ -25,6 +25,10 @@ export interface OpsAlert {
   planned?: boolean;
   /** agent-framework's provider-wait row: the model its trace named. */
   model?: string;
+  /** When the host entered the state, where the alert says. */
+  since?: number;
+  /** Dismissed: the problem it was dismissed for (alertProblem). */
+  dismissed?: string;
 }
 
 export interface CredentialAction {
@@ -179,37 +183,79 @@ export function CredentialActionButtons(props: {
   );
 }
 
+/** The kind whose message ends in the login's address and code: never cut. */
+const LOGIN_REQUIRED = 'auth-login-required';
+
 export function OpsAlertStrip(props: {
   alerts: OpsAlert[];
   onDismiss(key: string): void;
   onAction?(alert: OpsAlert, actionId: string): void;
 }) {
+  // An update replaces the alert's object, so the rows go by key: a row, and
+  // whether it is expanded, lasts as long as its alert.
+  const byKey = createMemo(() => new Map(props.alerts.map((a) => [a.key, a])));
   return (
-    <For each={props.alerts}>{(a) => {
-      const tone = alertTone(a.kind);
-      return (
-        <div class={`border-b px-4 py-1.5 text-xs flex items-center gap-2 ${tone.row}`}>
-          <span class={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
-          <span class="font-mono font-semibold shrink-0">{a.agent}</span>
-          <span class="font-mono text-[10px] uppercase tracking-wider opacity-70 shrink-0">{a.kind}</span>
-          <span class="min-w-0 break-words" title={a.message}>{a.message}</span>
-          <Show when={props.onAction}>
-            <CredentialActionButtons actions={a.actions} onAction={(id) => props.onAction!(a, id)} />
-          </Show>
-          <span class="ml-auto shrink-0 opacity-60 font-mono text-[10px]">
-            {a.count > 1 ? `×${a.count} · ` : ''}{fmtAgo(a.at)}
-          </span>
+    <div class="shrink-0 max-h-[40vh] max-md:max-h-[25vh] overflow-y-auto">
+      <For each={[...byKey().keys()]}>{(key) => {
+        const a = () => byKey().get(key)!;
+        const tone = () => alertTone(a().kind);
+        const [expanded, setExpanded] = createSignal(false);
+        // Only a message that is cut opens, so only such a one is a tab stop.
+        const [cut, setCut] = createSignal(false);
+        const opens = () => cut() || expanded();
+        const toggle = () => { if (opens()) setExpanded((open) => !open); };
+        let text!: HTMLSpanElement;
+        const measure = () => { if (!expanded()) setCut(text.scrollHeight > text.clientHeight + 1); };
+        const resized = new ResizeObserver(measure);
+        onMount(() => resized.observe(text));
+        onCleanup(() => resized.disconnect());
+        createEffect(on([() => a().message, expanded], measure, { defer: true }));
+        const dismiss = (where: string) => (
           <button
             type="button"
-            class="shrink-0 px-1 opacity-60 hover:opacity-100"
-            title="Dismiss (reappears if the alert re-fires)"
-            onClick={() => props.onDismiss(a.key)}
+            class={`shrink-0 opacity-60 hover:opacity-100 ${where}`}
+            title="Dismiss (stays in the Health panel; back here if the problem changes, or ends and comes back)"
+            onClick={() => props.onDismiss(key)}
           >
             ✕
           </button>
-        </div>
-      );
-    }}</For>
+        );
+        return (
+          <div class={`border-b px-4 py-1.5 text-xs flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-1 ${tone().row}`}>
+            <span class={`w-2 h-2 rounded-full shrink-0 ${tone().dot}`} />
+            <span class="font-mono font-semibold min-w-0 break-words lg:shrink-0">{a().agent}</span>
+            <span class="font-mono text-[10px] uppercase tracking-wider opacity-70 min-w-0 break-words lg:shrink-0">{a().kind}</span>
+            {/* Drawn above the message when stacked and last in one row: Tab follows in both. */}
+            {dismiss('order-1 lg:hidden px-3 py-1.5 -my-1.5 -mr-3')}
+            <span
+              ref={text}
+              role={opens() ? 'button' : undefined}
+              tabIndex={opens() ? 0 : undefined}
+              aria-expanded={opens() ? expanded() : undefined}
+              class={`order-2 basis-full lg:order-none lg:basis-auto min-w-0 break-words ${opens() ? 'cursor-pointer' : ''} ${expanded() || a().kind === LOGIN_REQUIRED ? '' : 'line-clamp-2'}`}
+              title={a().message}
+              onClick={() => { if (window.getSelection()?.isCollapsed !== false) toggle(); }}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                toggle();
+              }}
+            >
+              {a().message}
+            </span>
+            <Show when={props.onAction && a().actions?.length}>
+              <span class="order-3 basis-full lg:order-none lg:basis-auto lg:shrink-0 lg:max-w-1/2">
+                <CredentialActionButtons actions={a().actions} onAction={(id) => props.onAction!(a(), id)} />
+              </span>
+            </Show>
+            <span class="ml-auto shrink-0 opacity-60 font-mono text-[10px]">
+              {a().count > 1 ? `×${a().count} · ` : ''}{fmtAgo(a().at)}
+            </span>
+            {dismiss('hidden lg:block px-1')}
+          </div>
+        );
+      }}</For>
+    </div>
   );
 }
 
@@ -416,6 +462,8 @@ export function HealthPanel(props: {
   onCredentialAction?(actionId: string): void;
   update?: UpdateStatus | null;
   onUpdateWay?(way: UpdateWay): void;
+  dismissedAlerts: OpsAlert[];
+  onShowAlert(key: string): void;
 }) {
   const agents = () => props.health?.agents ?? [];
   const quarantine = (name: string) => healthEntry(props.health?.compressionQuarantine, name);
@@ -467,6 +515,27 @@ export function HealthPanel(props: {
             ? "healthz denied — your observer grant lacks the 'health' scope."
             : `healthz: ${props.error}`}
         </div>
+      </Show>
+
+      <Show when={props.dismissedAlerts.length > 0}>
+        <section class="border border-neutral-800 rounded px-2.5 py-2 space-y-1.5">
+          <div class="text-neutral-500">dismissed alerts</div>
+          <For each={props.dismissedAlerts}>{(a) => (
+            <div class="flex items-start gap-2">
+              <span class="min-w-0 flex-1 break-words">
+                {a.agent} <span class="text-amber-300">{a.kind}</span> <span class="text-neutral-400">{a.message}</span>
+              </span>
+              <button
+                type="button"
+                class="shrink-0 px-1.5 py-0.5 text-neutral-400 hover:text-neutral-100 border border-neutral-700 rounded"
+                title="Show this alert above the chat again"
+                onClick={() => props.onShowAlert(a.key)}
+              >
+                show
+              </button>
+            </div>
+          )}</For>
+        </section>
       </Show>
 
       <Show when={props.health}>

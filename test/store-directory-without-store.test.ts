@@ -8,6 +8,7 @@ import { JsStore } from '@animalabs/chronicle';
 import { handleCommand } from '../src/commands.js';
 import { SessionManager } from '../src/session-manager.js';
 import { trackOperatorWork } from '../src/session-switch.js';
+import { unstamped } from './unstamped.js';
 
 type App = Parameters<typeof handleCommand>[1];
 
@@ -119,7 +120,7 @@ async function start(data: string): Promise<{ exitCode: number; stderr: string; 
     }
     await Bun.sleep(20);
   }
-  return { exitCode: await child.exited, stderr: await stderr, reachedSocket };
+  return { exitCode: await child.exited, stderr: unstamped(await stderr), reachedSocket };
 }
 
 describe('a start', () => {

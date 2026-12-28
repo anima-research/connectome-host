@@ -1,0 +1,1 @@
+- Added an internal full-generation writer with SHA-256 verification and disposable Chronicle checks.

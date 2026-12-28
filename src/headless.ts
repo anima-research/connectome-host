@@ -11,9 +11,10 @@
  *
  * process.stdout.write and process.stderr.write are redirected to
  * {DATA_DIR}/headless.log so the IPC channel is the only structured output
- * path (parent uses the socket, not pipes).  Bun's console.* writes to file
- * descriptors 1 and 2 directly, not through those methods, so console lines
- * go wherever those descriptors point: for a fleet child, the startup.log
+ * path (parent uses the socket, not pipes).  console.*, which in headless
+ * mode is the host's own (headless-console.ts), writes to file descriptors 1
+ * and 2 itself, not through those methods, so console lines go wherever
+ * those descriptors point: for a fleet child, the startup.log
  * its parent opened.  console.error and console.warn lines are written to
  * headless.log as well, from the moment the data directory is set up (main() buffers them until the log is
  * open), since /bug reads a headless host's errors from that file; log,
@@ -33,11 +34,14 @@
 import { createServer, type Socket, type Server } from 'node:net';
 import { createWriteStream, mkdirSync, existsSync, unlinkSync, writeFileSync, renameSync, statSync, fstatSync, openSync, type WriteStream } from 'node:fs';
 import { takeBootConsole } from './headless-boot-console.js';
+import { HOLD_MS, LineStamper, stampHeadlessOutput, stampedWrite, toBytes } from './headless-stamp.js';
+import { watchConsole } from './headless-console.js';
 import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
 import { join, resolve } from 'node:path';
-import { format } from 'node:util';
 import type { AppContext } from './index.js';
+import { ExtensionHolds, extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
+import { TOOL_CANCEL, holdNames, type ExtensionHold } from './web/update-text.js';
 import type { TraceEvent } from '@animalabs/agent-framework';
 import { type IncomingCommand, matchesSubscription } from './modules/fleet-types.js';
 import { AgentTreeReducer } from './state/agent-tree-reducer.js';
@@ -61,6 +65,7 @@ import {
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
 import { NoticesModule } from './modules/notices-module.js';
+import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
 import { StartRefusal } from './update/host.js';
 
@@ -69,7 +74,7 @@ interface HeadlessOptions {
   exitWhenIdle?: boolean;
 }
 
-function parseHeadlessArgs(argv: string[]): HeadlessOptions {
+export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
   const opts: HeadlessOptions = {};
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--socket-path' && i + 1 < argv.length) {
@@ -84,6 +89,8 @@ function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 
 const LOG_FLUSH_LIMIT_MS = 2_000;
 const EXITING_FLUSH_MS = 50;
+const EXTENSION_WAIT_LOG_MS = 60_000;
+const EXTENSION_WAIT_REPEAT_MS = 3_600_000;
 
 const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
   'subscribe', 'describe', 'request-lessons', 'request-workspace-mounts', 'request-workspace-tree', 'request-workspace-file',
@@ -91,6 +98,7 @@ const READS_THAT_LEAVE_THE_HOST_QUIET = new Set<unknown>([
 const ADMITTED_WHILE_IDLE_STOPPING = new Set<unknown>(['subscribe', 'describe']);
 
 let activeLog: WriteStream | null = null;
+let releaseHeldLog: (() => void) | null = null;
 
 /** headless.log is rolled over to headless.log.1 past this, at a start and
  *  live: nothing else rotates it, and /bug reads the last 4 MiB of it and,
@@ -130,21 +138,19 @@ function settled(stream: WriteStream, limitMs: number): Promise<boolean> {
 /** process.exit drops a stream's pending writes, so the exits made while
  *  headless.log is open wait for this first. */
 export async function endHeadlessLog(): Promise<void> {
+  releaseHeldLog?.();
   const stream = activeLog;
   if (!stream && retiring.size === 0) return;
   const limit = new Promise<false>((r) => setTimeout(() => r(false), LOG_FLUSH_LIMIT_MS));
   // The active stream and any a live rollover retired, all under one limit.
   const all = Promise.all([...retiring, ...(stream ? [settled(stream, LOG_FLUSH_LIMIT_MS)] : [])]).then(() => true as const);
   if (!(await Promise.race([all, limit]))) {
-    // This reaches the process's own stderr: under Bun console.error
-    // writes there directly, and under Node through the redirect, which
-    // sends what's written once the log has ended there.
     console.error(`[host] headless.log hadn't taken its last lines after ${LOG_FLUSH_LIMIT_MS / 1000} s, so this exit goes ahead without them`);
   }
 }
 
 export async function runHeadless(
-  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number } = {},
+  app: AppContext, argv: string[] = [], testing: { stoppedReadingMs?: number; releaseStopWaitMs?: number; idleStopReadLimitMs?: number; extensionWaitLogMs?: number; extensionWaitRepeatMs?: number } = {},
 ): Promise<void> {
   const opts = parseHeadlessArgs(argv);
   const dataDir = resolve(process.env.DATA_DIR || './data');
@@ -155,7 +161,7 @@ export async function runHeadless(
   mkdirSync(dataDir, { recursive: true });
   selfRestart.attachHeadless();
 
-  // Bun's console.* bypasses these methods and writes to descriptors 1 and 2,
+  // The host's console.* bypasses these methods and writes to descriptors 1 and 2,
   // which for a fleet child are its startup.log; console.error and
   // console.warn are routed here as well, below.
   //
@@ -185,14 +191,15 @@ export async function runHeadless(
   // stream it was written to: writing it to the ended stream would make the
   // stream error, drop the lines still pending and, with nothing listening,
   // end the process.
+  stampHeadlessOutput();
   const toStderr = process.stderr.write.bind(process.stderr) as (...args: unknown[]) => boolean;
   // Set while writeLog takes a line the console already printed (the wrapper
   // below, and the boot replay): with no file open, such a line is counted
   // toward the reopen and not mirrored to stderr a second time (R5-2).
   let alreadyPrinted = false;
-  const writeLogPrinted = (text: string): void => {
+  const writeLogPrinted = (text: string, at: string, printed: number): void => {
     alreadyPrinted = true;
-    try { writeLog(text); } finally { alreadyPrinted = false; }
+    try { writeLogAt(Buffer.from(text), { at, whole: true, printed }); } finally { alreadyPrinted = false; }
   };
   const RETRY_STEP = 1024 * 1024;
   // The file the lines go to, or null while there is none: a start whose
@@ -202,12 +209,40 @@ export async function runHeadless(
   let logStream: WriteStream | null = null;
   let logFd = -1;
   let logBytes = 0;
+  const logLine = new LineStamper();
+  let logHold: ReturnType<typeof setTimeout> | null = null;
+  const releaseHeld = (): void => {
+    if (logHold) { clearTimeout(logHold); logHold = null; }
+    const held = logLine.flush();
+    if (held.length === 0) return;
+    logBytes += held.length;
+    if (logStream && !logStream.writableEnded) logStream.write(held); else toStderr(held);
+  };
+  releaseHeldLog = releaseHeld;
+  const stamped = (raw: Buffer, at: string | undefined, whole: boolean): Buffer => {
+    if (logHold) { clearTimeout(logHold); logHold = null; }
+    const chunk = whole ? logLine.takeLines(raw, at) : logLine.take(raw, at);
+    if (logLine.holding) {
+      logHold = setTimeout(releaseHeld, HOLD_MS);
+      logHold.unref?.();
+    }
+    return chunk;
+  };
   // Lines the log takes, counted toward the cap: the marker and notices too.
   const put = (text: string): void => {
-    logBytes += Buffer.byteLength(text);
-    if (logStream) logStream.write(text); else toStderr(text);
+    if (!logStream) { logBytes += stampedWrite('stderr', Buffer.from(text), true).length; return; }
+    const chunk = stamped(Buffer.from(text), undefined, true);
+    logBytes += chunk.length;
+    logStream.write(chunk);
   };
-  const openSession = (): void => { put(`\n${sessionMarker(new Date())}\n`); };
+  const openSession = (): void => {
+    const marker = Buffer.from(`\n${sessionMarker(new Date())}\n`);
+    if (!logStream) { logBytes += stampedWrite('stderr', marker, false).length; return; }
+    logBytes += marker.length;
+    releaseHeld();
+    logLine.passed(marker);
+    logStream.write(marker);
+  };
   // A reopen the log owes (R4-3): the path was moved aside at the cap, or
   // is no longer the open file (deleted, or moved by something else), or
   // the start's open failed. Its own state, apart from the rename's
@@ -267,13 +302,14 @@ export async function runHeadless(
       if (!owed.said) {
         owed.said = true;
         const after = owed.cause === 'moved' ? 'it was moved to headless.log.1' : owed.cause === 'gone' ? 'it was deleted or moved' : 'this start';
-        put(`[${new Date().toISOString()}] headless.log couldn't be opened after ${after} (${next.message}); ${logStream ? 'still writing to the old file' : 'writing to stderr'}, trying again every ${RETRY_STEP} bytes\n`);
+        put(`headless.log couldn't be opened after ${after} (${next.message}); ${logStream ? 'still writing to the old file' : 'writing to stderr'}, trying again every ${RETRY_STEP} bytes\n`);
       }
       return;
     }
     // What this run wrote while the reopen was owed: on stderr for a start
     // that never opened the file, which the notice says (R5-3).
     const before = logBytes - firstBytes;
+    releaseHeld();
     if (logStream) retire(logStream);
     logStream = next.stream;
     logFd = next.fd;
@@ -288,11 +324,11 @@ export async function runHeadless(
     const notice = owed.cause === 'moved' ? rolloverNotice(owed.crossedAt)
       : owed.cause === 'gone' ? 'headless.log was gone (deleted, or moved by something other than the host) and was opened anew'
       : `headless.log is open from here; the ${before} bytes of lines before this went to stderr`;
-    put(`[${new Date().toISOString()}] ${notice}\n`);
+    put(`${notice}\n`);
   };
   const first = openLog();
   if (first instanceof Error) {
-    toStderr(`[host] headless.log couldn't be opened (${first.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`);
+    stampedWrite('stderr', Buffer.from(`[host] headless.log couldn't be opened (${first.message}); the host runs with its log lines on stderr and tries the file again every ${RETRY_STEP} bytes\n`), true);
     reopen = { cause: 'unopened', crossedAt: 0, said: true };
     retryAt = RETRY_STEP;
   } else {
@@ -305,13 +341,14 @@ export async function runHeadless(
   }
   openSession();
   type StdWrite = typeof process.stdout.write;
-  const writeLog = (
-    chunk: string | Uint8Array,
+  const writeLogAt = (
+    raw: Buffer,
+    { at, whole = false, printed }: { at?: string; whole?: boolean; printed?: number } = {},
     encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
     cb?: (err?: Error | null) => void,
   ): boolean => {
-    if (logStream?.writableEnded) return toStderr(chunk, encodingOrCb, cb);
-    const length = typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength;
+    if (logStream?.writableEnded) return stampedWrite('stderr', raw, whole, at, encodingOrCb, cb).ok;
+    const length = raw.byteLength;
     logBytes += length;
     if (reopen) {
       if (logBytes >= retryAt) tryReopen(length);
@@ -334,7 +371,7 @@ export async function runHeadless(
           tryReopen(length);
         } else if (rolled instanceof Error) {
           retryRolloverAt = logBytes + RETRY_STEP;
-          put(`[${new Date().toISOString()}] headless.log is past ${HEADLESS_LOG_MAX_BYTES} bytes and couldn't be moved to headless.log.1 (${rolled.message}); trying again in ${RETRY_STEP} bytes\n`);
+          put(`headless.log is past ${HEADLESS_LOG_MAX_BYTES} bytes and couldn't be moved to headless.log.1 (${rolled.message}); trying again in ${RETRY_STEP} bytes\n`);
         }
       }
     } else if (logBytes >= checkPathAt) {
@@ -346,11 +383,21 @@ export async function runHeadless(
         resyncCount();
       }
     }
-    if (!logStream) return alreadyPrinted ? true : toStderr(chunk, encodingOrCb, cb);
-    return typeof encodingOrCb === 'function'
-      ? logStream.write(chunk, encodingOrCb)
-      : logStream.write(chunk, encodingOrCb as BufferEncoding, cb);
+    if (!logStream) {
+      if (alreadyPrinted) { logBytes += (printed ?? length) - length; return true; }
+      const wrote = stampedWrite('stderr', raw, whole, at, encodingOrCb, cb);
+      logBytes += wrote.length - length;
+      return wrote.ok;
+    }
+    const chunk = stamped(raw, at, whole);
+    logBytes += chunk.byteLength - length;
+    return typeof encodingOrCb === 'function' ? logStream.write(chunk, encodingOrCb) : logStream.write(chunk, cb);
   };
+  const writeLog = (
+    said: string | Uint8Array,
+    encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
+    cb?: (err?: Error | null) => void,
+  ): boolean => writeLogAt(toBytes(said, typeof encodingOrCb === 'string' ? encodingOrCb : undefined), {}, encodingOrCb, cb);
   const makeRedirect = (): StdWrite => function (
     this: unknown,
     chunk: string | Uint8Array,
@@ -362,7 +409,7 @@ export async function runHeadless(
   process.stdout.write = makeRedirect();
   process.stderr.write = makeRedirect();
   const log = (msg: string): void => {
-    writeLog(`[${new Date().toISOString()}] ${msg}\n`);
+    writeLogAt(Buffer.from(`${msg}\n`), { whole: true });
   };
 
   log(`headless start pid=${process.pid} dataDir=${dataDir} socket=${socketPath}`);
@@ -370,18 +417,16 @@ export async function runHeadless(
   else if (atStart instanceof Error) log(`headless.log is over ${HEADLESS_LOG_MAX_BYTES} bytes and couldn't be moved to headless.log.1: ${atStart.message}`);
   const recipeWarnings = takeRecipeWarnings();
 
-  // Bun's console writes to the descriptors itself (above), so what the host
-  // and agent-framework say through console.error and console.warn never
-  // reached this log, and /bug, which reads this log in headless mode for
-  // its host-error tags and shapes, saw none of it. What was said while the
+  // The console writes to the descriptors itself (above), so what the host
+  // and agent-framework say through console.error and console.warn would not
+  // reach this log, and /bug, which reads this log in headless mode for its
+  // host-error tags and shapes, would see none of it. What was said while the
   // host booted, which main() buffered (headless-boot-console.ts: an MCPL
   // server that failed to connect, an update audit), is written first, after
   // the session marker, so /bug counts it as this run's; from here each line
   // is written as it is said. Each still prints where it went: the
   // supervisor's stderr, or a fleet child's startup.log, which its parent
-  // quotes on a failed launch. Taking the buffer puts the console methods
-  // back as they were, so `print` here is what they were before the capture.
-  // Once the log has ended, the print alone: writeLog would print it again.
+  // quotes on a failed launch.
   const boot = takeBootConsole();
   // A recipe warning is noted for this log (noteRecipeWarning) and, by most
   // producers, said through console.warn as the same text, so it is in the
@@ -392,19 +437,16 @@ export async function runHeadless(
   // is written after the boot lines.
   const noted = new Map<string, number>();
   for (const warning of recipeWarnings) noted.set(warning, (noted.get(warning) ?? 0) + 1);
-  for (const line of boot.lines) {
-    const left = noted.get(line) ?? 0;
-    if (left > 0) { noted.set(line, left - 1); log(`warning: ${line}`); } else writeLogPrinted(`${line}\n`);
+  for (const { text, at, printed } of boot.lines) {
+    const left = noted.get(text) ?? 0;
+    if (left > 0) { noted.set(text, left - 1); writeLogAt(Buffer.from(`warning: ${text}\n`), { at, whole: true }); }
+    else writeLogPrinted(`${text}\n`, at, printed);
   }
   for (const [warning, left] of noted) for (let i = 0; i < left; i++) log(`warning: ${warning}`);
   if (boot.dropped > 0) log(`${boot.dropped} more console lines were said while the host booted than the ${boot.lines.length} kept above`);
-  for (const level of ['error', 'warn'] as const) {
-    const print = console[level];
-    console[level] = (...args: unknown[]) => {
-      if (!logStream?.writableEnded) writeLogPrinted(`${format(...args)}\n`);
-      print(...args);
-    };
-  }
+  watchConsole(({ method, text, at, printed }) => {
+    if ((method === 'error' || method === 'warn') && !logStream?.writableEnded) writeLogPrinted(text, at, printed);
+  });
 
   const idleStopEnabled = idleStopOptedIn();
   if (idleStopEnabled && resolve(socketPath) === resolve(idleStopSocketOf(dataDir))) {
@@ -464,6 +506,7 @@ export async function runHeadless(
   let idleStopQuietSince = 0;
   let idleStopSampledAt = 0;
   let idleStopClaimed = false;
+  const extensionWork = app.extensionWork ?? newExtensionWork();
   let storeHeldLostWhileStopping = false;
   let commandsInFlight = 0;
   const unreadInbound = new WeakMap<Socket, () => string>();
@@ -875,7 +918,7 @@ export async function runHeadless(
         try {
           const data = await (asked === 'quiesce' ? trackOperatorWork(app, "the release switch's quiesce", answering) : answering);
           const turnWork = data.drained === true && turnWorkInFlight() ? ['turn work'] : [];
-          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns()] : [];
+          const inFlight = asked === 'quiesce' ? [...turnWork, ...workBesideTurns(), ...extensionWorkForSwitch(cmd.request)] : [];
           reply({ type: 'update-response', corrId: cmd.corrId, ok: true, data: inFlight.length > 0 ? { ...data, inFlight } : data });
         } catch (error) {
           reply({ type: 'update-response', corrId: cmd.corrId, ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -937,6 +980,59 @@ export async function runHeadless(
     !turnWorkInFlight() && workBesideTurns().length === 0 && app.framework.getHostModeStatus().drained;
   const nothingInFlight = (): boolean =>
     quietButScripts() && app.framework.getHostModeStatus().backgroundScripts === 0;
+
+  const extensionWaitLogMs = testing.extensionWaitLogMs ?? EXTENSION_WAIT_LOG_MS;
+  const extensionWaitRepeatMs = testing.extensionWaitRepeatMs ?? EXTENSION_WAIT_REPEAT_MS;
+  const followExtensions = () => {
+    const holds = new ExtensionHolds(extensionWork);
+    let logged = { request: '', names: '', at: 0 };
+    const unreadableLogged = new Set<string>();
+    const look = (request: string, what: string, waits: (names: string) => string): ExtensionHold[] => {
+      const { atWork, unreadable, holds: held } = holds.look(request);
+      for (const { extensionName, why } of unreadable) {
+        const key = `${request} ${extensionName}`;
+        if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
+        unreadableLogged.add(key);
+      }
+      if (atWork.length === 0) return [];
+      const working = held.filter(({ extension }) => atWork.includes(extension));
+      const names = holdNames(working);
+      const now = performance.now();
+      if (request !== logged.request || now - logged.at >= (names !== logged.names ? extensionWaitLogMs : extensionWaitRepeatMs)) {
+        logged = { request, names, at: now };
+        log(waits(names));
+      }
+      return working;
+    };
+    return { look, heldBy: (request: string) => holds.look(request).holds };
+  };
+  const exitExtensions = followExtensions();
+  const switchExtensions = followExtensions();
+  const exitRequest = (): { request: string; what: string; past: string } => {
+    const past = (ways: string) => `${ways} doesn't wait for it, and cuts it off`;
+    const stop = 'an ordinary stop of the host';
+    const restart = selfRestart.armedRequest();
+    if (restart !== null) {
+      return { request: `restart ${restart.requestedAt}`, what: 'the armed restart', past: `lifecycle--restart with cancel: true disarms it; ${past(stop)}` };
+    }
+    const update = hostUpdate.armedSwitch();
+    return update !== null
+      ? { request: `update ${update.since}`, what: `[update] the armed restart onto ${update.to}`, past: `${TOOL_CANCEL} disarms it; ${past(`${stop} or a person's own Restart`)}` }
+      : { request: 'exit-when-idle', what: '--exit-when-idle', past: past(stop) };
+  };
+  const extensionsHoldExit = (): boolean => {
+    const { request, what, past } = exitRequest();
+    return exitExtensions.look(request, what, (names) => `${what} waits for work reported by ${names}, with no time limit: ${past}`).length > 0;
+  };
+  const heldByExtensions = (): ExtensionHold[] => exitExtensions.heldBy(exitRequest().request);
+  selfRestart.attachHolds(heldByExtensions);
+  const extensionWorkForSwitch = (request: unknown): string[] => {
+    const { to, since } = request as { to: string; since?: unknown };
+    const what = `[update] the switch to ${to} that this host's parent asks about`;
+    const armed = typeof since === 'string' ? `${what} ${since}` : what;
+    return switchExtensions.look(armed, what, (names) => `${what} hears of work reported by ${names}`)
+      .map((hold) => `work reported by ${holdNames([hold])}`);
+  };
 
   const server: Server = createServer((socket) => {
     if (currentClient) {
@@ -1066,14 +1162,16 @@ export async function runHeadless(
     try { if (existsSync(pidPath)) unlinkSync(pidPath); } catch (err) { log(`pid unlink failed: ${String(err)}`); }
   };
 
+  const extensionsUnreported = (): string[] => extensionsWithoutReport(Object.keys(app.recipe.extensions ?? {}), extensionWork);
+
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
     if (app.framework.getModule('fleet') !== null) return 'fleet';
-    if (app.framework.getModule('webui') !== null) return 'web-ui';
-    const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.homeState() !== null) return 'notices-home';
-    if (Object.keys(app.recipe.extensions ?? {}).length > 0) return 'extensions';
     if (app.recipe.conversations !== undefined) return 'conversations';
+    if (app.switching) return null;
+    if (extensionsUnreported().length > 0) return 'extensions';
+    const notices = app.framework.getModule('notices');
+    if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
     return null;
   };
 
@@ -1096,13 +1194,21 @@ export async function runHeadless(
     const unfinished = processing?.blocker() ?? null;
     if (unfinished !== null) return busy(unfinished);
     const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && notices.postsUnderWay() > 0) return busy('notices');
+    if (notices instanceof NoticesModule && (notices.postsUnderWay() > 0 || (notices.homeState()?.queued ?? 0) > 0)) return busy('notices');
     const ttsRelay = app.framework.getModule('tts-relay');
     if (ttsRelay instanceof TtsRelayModule && ttsRelay.interruptionsUnderWay() > 0) return busy('tts-relay');
+    const webUi = app.framework.getModule('webui') as WebUiModule | null;
+    if (webUi !== null && webUi.clientWorkUnderWay() > 0) return busy('web-ui');
+    const extension = extensionAtWork(extensionWork);
+    if (extension !== null) {
+      log(`stop-if-idle: extension "${extension}" reports work under way`);
+      return busy('extension');
+    }
     const inFramework = frameworkIdleStopBlocker(app.framework as unknown as IdleStopFramework);
     if (inFramework !== null) return busy(inFramework);
     const now = performance.now();
-    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS) {
+    if (idleStopQuietSince === 0 || now - idleStopQuietSince < IDLE_STOP_QUIET_MS || now - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS ||
+      (webUi !== null && now - webUi.clientAskedAt() < IDLE_STOP_QUIET_MS)) {
       return busy('not-yet-quiet');
     }
     return null;
@@ -1112,7 +1218,7 @@ export async function runHeadless(
     try {
       const agents = app.framework.getAllAgents();
       return agents.some((agent) => agent.name === primaryAgentName) && agents.every((agent) => agent.state.status === 'idle') &&
-        nothingInFlight();
+        nothingInFlight() && idleStopUnsupported() === null && extensionAtWork(extensionWork) === null;
     } catch {
       return false;
     }
@@ -1161,9 +1267,13 @@ export async function runHeadless(
 
   const decideIdleStop = (): IdleStopDecision => {
     if (app.stopping) return { result: 'refused', reason: 'stopping' };
+    if (!idleStopQuietNow()) idleStopQuietSince = 0;
     let notNow: IdleStopNotNow | null;
     try {
       const unsupported = idleStopUnsupported();
+      if (unsupported === 'extensions') {
+        log(`stop-if-idle: the host can't tell whether ${extensionsUnreported().map((name) => `extension "${name}"`).join(', ')} is busy: no api.reportWork`);
+      }
       notNow = unsupported !== null ? { result: 'refused', reason: unsupported } : idleStopBlocker();
     } catch (err) {
       log(`stop-if-idle: the host's state couldn't be read, so nothing was stopped: ${String(err)}`);
@@ -1172,10 +1282,14 @@ export async function runHeadless(
     if (notNow !== null) return notNow;
     app.stopping = true;
     idleStopClaimed = true;
+    extensionWork.stopClaimed = true;
     const framework = app.framework;
     const session = sessionNow();
     let stopping: Promise<void>;
     try {
+      const notices = framework.getModule('notices');
+      if (notices instanceof NoticesModule) void notices.drainHome();
+      (framework.getModule('webui') as WebUiModule | null)?.refuseFromNowOn();
       stopping = framework.stop();
     } catch (err) {
       stopping = Promise.reject(err);
@@ -1256,8 +1370,13 @@ export async function runHeadless(
   process.on('SIGINT', () => { void gracefulShutdown('SIGINT'); });
   hostUpdate.attachStop({
     supervised: true,
-    stop: (reason, farewell) => { log(farewell); void gracefulShutdown(reason, RESTART_EXIT_CODE); },
+    stop: (reason, farewell, armed) => {
+      log(farewell);
+      if (armed) extensionWork.stopClaimed = true;
+      void gracefulShutdown(reason, RESTART_EXIT_CODE);
+    },
     stopping: () => app.stopping === true,
+    heldBy: heldByExtensions,
   });
 
   // `lifecycle:idle` fires once quiet follows an inference:started or a text, so the
@@ -1278,7 +1397,7 @@ export async function runHeadless(
 
     const idlePoll = setInterval(() => {
       if (app.stopping) { clearInterval(idlePoll); return; }
-      if (idleStopEnabled) {
+      if (idleStopServer?.listening() === true) {
         const sampledAt = performance.now();
         const gap = idleStopSampledAt !== 0 && sampledAt - idleStopSampledAt > IDLE_STOP_SAMPLE_GAP_MS;
         idleStopSampledAt = sampledAt;
@@ -1294,7 +1413,7 @@ export async function runHeadless(
       if (armed !== windowArmed) { windowArmed = armed; idleSince = 0; exitSince = 0; }
       const turnWork = turnWorkInFlight();
       const quiet = !turnWork && hadAtLeastOneInference && allIdle && quietButScripts();
-      const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight();
+      const exitQuiet = quiet && (armed || opts.exitWhenIdle) && nothingInFlight() && !extensionsHoldExit();
       // One reading of the clock, after what it times: idleSince is never earlier than turnWorkDoneSince, so an
       // idle due at this poll finds its turn-work-done due too, and comes after it. The monotonic clock: these
       // stamps are only compared with each other, and a wall-clock step back would otherwise hold the
@@ -1329,13 +1448,15 @@ export async function runHeadless(
       if (now - exitSince < IDLE_CONFIRM_MS || !idleEmitted) return;
       if (restartArmed) {
         clearInterval(idlePoll);
+        extensionWork.stopClaimed = true;
         void gracefulShutdown('self-restart', SELF_RESTART_EXIT_CODE);
         return;
       }
       if (updateArmed) {
         const since = hostUpdate.armedSwitch()?.since ?? '';
         if (hostUpdate.armedDue()) {
-          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight();
+          const quietNow = () => app.framework.getAllAgents().every((a) => a.state.status === 'idle') && nothingInFlight() && !extensionsHoldExit() &&
+            exitSince !== 0 && performance.now() - exitSince >= IDLE_CONFIRM_MS;
           void hostUpdate.runArmed(quietNow).then(
             (answer) => { if (!answer.done) logTry(since, answer.lines.join(' ')); },
             (err) => { logTry(since, `The armed update's try failed: ${String(err)}`); },
@@ -1345,6 +1466,7 @@ export async function runHeadless(
       }
       if (opts.exitWhenIdle) {
         clearInterval(idlePoll);
+        extensionWork.stopClaimed = true;
         void gracefulShutdown('exit-when-idle');
       }
     }, 100);
