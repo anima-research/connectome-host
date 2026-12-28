@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { AgentFramework } from '@animalabs/agent-framework';
 import { AutobiographicalStrategy } from '@animalabs/context-manager';
 import type { NormalizedResponse, StreamEvent, YieldingStream } from '@animalabs/membrane';
-import { Beacon, DEFAULT_FAIL_ON, NO_SESSION_GRACE_MS, reportUrls, type BeaconConfig, type BeaconDeps } from '../src/beacon.js';
+import { Beacon, DEFAULT_FAIL_ON, NO_SESSION_GRACE_MS, __resetBeaconForTests, beaconFor, reportUrls, stopBeacon, type BeaconConfig, type BeaconDeps } from '../src/beacon.js';
 import { validateRecipe } from '../src/recipe.js';
 
 type Listener = (event: Record<string, unknown>) => void;
@@ -15,10 +15,14 @@ function fakeFramework(replayed: Array<Record<string, unknown>> = []) {
   const listeners = new Set<Listener>();
   const raised: Array<{ kind: string; agent: string; message: string }> = [];
   const agent = { state: { status: 'idle' } };
+  /** What the health snapshot says of the agent beyond its status. */
+  const health: Record<string, unknown> = { turnAlive: false, retrying: null, budgetHold: null, providerAdmission: { cooldownUntil: null, hostHold: false, providerWaits: [] } };
   return {
     agent,
+    health,
     raised,
     getAllAgents: () => [agent],
+    healthSnapshot: () => ({ agents: [{ name: 'kr', status: agent.state.status, ...health }] }),
     notifyOpsAlert(kind: string, agentName: string, message: string) { raised.push({ kind, agent: agentName, message }); },
     onTrace(listener: Listener, options?: { replay?: boolean }) {
       if (options?.replay) for (const event of replayed) listener(event);
@@ -159,7 +163,9 @@ describe('liveness beacon', () => {
     expect(r.beacon.failing()).toEqual(['mcpl-down']);
     fw.emit({ type: 'mcpl:server-reconnected', serverId: 'zulip' });
     expect(r.beacon.failing()).toEqual(['mcpl-down']);          // gitlab is still down
-    fw.emit({ type: 'module:added', moduleName: 'gitlab' });
+    fw.emit({ type: 'module:added', moduleName: 'gitlab-tools' });  // some other module
+    expect(r.beacon.failing()).toEqual(['mcpl-down']);
+    fw.emit({ type: 'module:added', moduleName: 'mcpl:gitlab' });   // a server's module carries the prefix
     expect(r.beacon.failing()).toEqual([]);
   });
 
@@ -206,9 +212,11 @@ describe('liveness beacon', () => {
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/');                     // the turn is over: quiet again
 
-    // An event received and not yet dispatched counts too: no agent has it yet.
+    // An event received and not yet dispatched counts too: no agent has it yet. Its clock starts when it arrives.
     fw.emit({ type: 'process:received', processEvent: { type: 'external-message' } });
-    r.clock.t += 60_000;
+    r.clock.t += 59_000;
+    expect(r.beacon.failing()).toEqual([]);
+    r.clock.t += 1_000;
     expect(r.beacon.failing()).toEqual(['stalled']);
 
     const off = rig({ stallMs: 0 });
@@ -221,11 +229,58 @@ describe('liveness beacon', () => {
     expect(paths(off.sent).at(-1)).toBe('/');
   });
 
+  test('a hung turn stays stalled whatever else the framework traces: only the turn\'s own traces show it moving', () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    fw.agent.state.status = 'streaming';
+    fw.emit({ type: 'inference:started', agentName: 'kr' });
+    // Someone writes to the stuck resident; the framework puts each request off and says so.
+    for (let i = 0; i < 4; i++) {
+      r.clock.t += 30_000;
+      const wake = { type: 'external-message' };
+      fw.emit({ type: 'process:received', processEvent: wake });
+      fw.emit({ type: 'message:added', source: 'external-message' });
+      fw.emit({ type: 'process:completed', processEvent: wake });
+      fw.emit({ type: 'inference:request_stale', agentName: 'kr' });
+      fw.emit({ type: 'mcpl:stderr', serverId: 'zulip' });
+      fw.emit(alert('beacon-refused'));
+    }
+    expect(r.beacon.failing()).toEqual(['stalled']);
+    fw.emit({ type: 'tool:completed', agentName: 'kr' });
+    expect(r.beacon.failing()).toEqual([]);
+  });
+
+  test('an agent that reads idle and still holds its turn is mid-turn; one kept waiting on purpose is not', () => {
+    const r = rig({ stallMs: 60_000 });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    // The turn is being put together, or what it said is being delivered: status idle, turn alive.
+    fw.health.turnAlive = true;
+    fw.emit({ type: 'inference:completed', agentName: 'kr' });
+    r.clock.t += 60_000;
+    expect(r.beacon.failing()).toEqual(['stalled']);
+    for (const waiting of [
+      { retrying: { until: 1 } }, { budgetHold: { since: 1 } },
+      { providerAdmission: { cooldownUntil: 1, hostHold: false, providerWaits: [] } },
+      { providerAdmission: { cooldownUntil: null, hostHold: true, providerWaits: [] } },
+      { providerAdmission: { cooldownUntil: null, hostHold: false, providerWaits: [{ model: 'm' }] } },
+    ]) {
+      const held = rig({ stallMs: 60_000 });
+      const fw2 = fakeFramework();
+      held.beacon.setFramework(fw2 as never);
+      Object.assign(fw2.health, { turnAlive: true }, waiting);
+      held.clock.t += 3_600_000;
+      expect(held.beacon.failing()).toEqual([]);
+    }
+  });
+
   test("a session switch follows the new framework; the credential's condition is the process's and carries over", async () => {
     let credential: string | null = null;
     const r = rig({}, undefined, { credential: () => credential });
     const first = fakeFramework();
     r.beacon.setFramework(first as never);
+    r.beacon.sessionStarted();
     r.beacon.start();
     first.emit(alert('hard-down'));
     credential = 'auth-expired';                                // the monitor said so once, on the first framework
@@ -233,8 +288,11 @@ describe('liveness beacon', () => {
     expect(r.beacon.failing()).toEqual(['auth-expired', 'hard-down']);
     const second = fakeFramework();
     r.beacon.detach();
-    r.beacon.setFramework(second as never);
     expect(first.listeners.size).toBe(0);
+    expect(r.beacon.failing()).toEqual(['auth-expired', 'hard-down']);  // a switch is not a recovery
+    r.beacon.setFramework(second as never);
+    expect(r.beacon.failing()).toEqual(['auth-expired', 'hard-down']);  // nor is a session that has not started
+    r.beacon.sessionStarted();
     expect(r.beacon.failing()).toEqual(['auth-expired']);       // nothing on the new framework would close the old hard-down
     first.emit(alert('quota-spent'));
     expect(r.beacon.failing()).toEqual(['auth-expired']);
@@ -247,23 +305,28 @@ describe('liveness beacon', () => {
     expect(paths(r.sent)).toEqual(['/start']);                  // one start per process, not per session
   });
 
-  test('a switch that never brings up its session is reported as no-session, after a grace a working switch fits in', async () => {
+  test('a switch that never brings up its session is reported as no-session, after a grace no retry starts again', async () => {
     const r = rig();
     const first = fakeFramework();
     r.beacon.setFramework(first as never);
+    r.beacon.sessionStarted();
     r.beacon.start();
-    first.emit(alert('hard-down'));
     r.beacon.detach();
     expect(first.listeners.size).toBe(0);
     await r.tick();
-    expect(paths(r.sent).at(-1)).toBe('/');                     // between sessions, and the old one's alerts went with it
-    r.clock.t += NO_SESSION_GRACE_MS;
+    expect(paths(r.sent).at(-1)).toBe('/');                     // a healthy host between its sessions
+    r.clock.t += NO_SESSION_GRACE_MS - 1_000;
+    // The switch is tried again and fails again, after its framework was made and before it started.
+    r.beacon.setFramework(fakeFramework() as never);
+    r.beacon.detach();
+    expect(r.beacon.failing()).toEqual([]);
+    r.clock.t += 1_000;
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/fail');
     expect(r.sent.at(-1)!.body.alerts).toEqual(['no-session']);
-    r.beacon.detach();                                          // a second failure does not restart the grace
-    expect(r.beacon.failing()).toEqual(['no-session']);
     r.beacon.setFramework(fakeFramework() as never);
+    expect(r.beacon.failing()).toEqual(['no-session']);         // made is not started
+    r.beacon.sessionStarted();
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/');
   });
@@ -313,12 +376,59 @@ describe('liveness beacon', () => {
     expect(fw.raised.map((a) => a.kind)).toEqual(['beacon-refused', 'beacon-refused-clear']);
     expect(r.logs.at(-1)).toBe('[beacon] the watcher takes reports again');
 
+    // "Later" is not "no": a watcher that throttles or times out has not refused the host.
+    for (const later of [408, 429]) {
+      const busy = rig({}, () => new Response('', { status: later }));
+      const fw3 = fakeFramework();
+      busy.beacon.setFramework(fw3 as never);
+      busy.beacon.start();
+      await busy.settle();
+      expect(fw3.raised).toEqual([]);
+      expect(busy.logs[0]).toContain(`did not take a report (HTTP ${later})`);
+    }
+
     for (const [code, why] of [[404, 'it has nothing at that URL'], [409, 'it will not enrol this instance'], [400, 'it finds the report wrong']] as const) {
       const other = rig({}, () => new Response('', { status: code }));
       other.beacon.start();
       await other.settle();
       expect(other.logs[0]).toContain(`HTTP ${code}: ${why}`);
     }
+  });
+
+  test('a refusal met between sessions is raised on the session that follows, and cleared there', async () => {
+    let status = 401;
+    const r = rig({}, () => new Response('', { status }));
+    const first = fakeFramework();
+    r.beacon.setFramework(first as never);
+    r.beacon.detach();
+    r.beacon.start();                                           // refused with no framework to tell
+    await r.settle();
+    expect(r.logs.length).toBe(1);
+    const second = fakeFramework();
+    r.beacon.setFramework(second as never);
+    expect(second.raised.map((a) => a.kind)).toEqual(['beacon-refused']);
+    const third = fakeFramework();                              // and a later session hears of it too
+    r.beacon.detach();
+    r.beacon.setFramework(third as never);
+    expect(third.raised.map((a) => a.kind)).toEqual(['beacon-refused']);
+    status = 200;
+    await r.tick();
+    expect(third.raised.map((a) => a.kind)).toEqual(['beacon-refused', 'beacon-refused-clear']);
+    expect(first.raised).toEqual([]);
+    expect(r.logs.length).toBe(2);
+  });
+
+  test('the process\'s beacon does not come back after it has reported the stop', async () => {
+    __resetBeaconForTests();
+    const quiet = { fetch: (async () => new Response('ok')) as unknown as typeof fetch, log: () => {}, every: () => () => {} };
+    const config = { url: 'https://gate.example/gate/beacon' };
+    const beacon = beaconFor(config, null, quiet);
+    expect(beacon).toBeDefined();
+    expect(beaconFor(config, null, quiet)).toBe(beacon!);
+    beacon!.start();
+    await stopBeacon();
+    expect(beaconFor(config, null, quiet)).toBeUndefined();     // a session a switch makes during the stop
+    __resetBeaconForTests();
   });
 
   test('an error that quotes the token back is logged without it', async () => {

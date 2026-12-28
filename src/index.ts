@@ -71,7 +71,7 @@ import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV, waitToBeListed } from './fleet-begin.
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
-import { beaconFor, detachBeacon, stopBeacon } from './beacon.js';
+import { beaconFor, beaconSessionStarted, detachBeacon, stopBeacon } from './beacon.js';
 import { noticeHomeDirectory } from './modules/notice-home.js';
 import { randomUUID } from 'node:crypto';
 import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
@@ -871,8 +871,10 @@ async function runPiped(app: AppContext) {
       await mkdir(dir, { recursive: true }).catch(() => {});
       await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
     }
-    await stopBeacon();
+    // The watcher is told while the framework stops: the report costs the stop no time.
+    const told = stopBeacon();
     await stopFramework(app.framework);
+    await told;
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
     return;
@@ -936,8 +938,9 @@ async function runPiped(app: AppContext) {
     await new Promise<void>(r => rl.on('close', r));
     app.stopping = true;
     console.log('\nShutting down...');
-    await stopBeacon();
+    const told = stopBeacon();
     await stopFramework(app.framework);
+    await told;
     if (restarting) {
       await stopWebUiServer().catch((error: unknown) => {
         terminal.say(`[webui] closing the Web UI's server for the restart failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -1418,6 +1421,7 @@ async function main() {
             detachBeacon();
             throw error;
           }
+          beaconSessionStarted();
           this.userMessageCount = 0;
           resetBranchState(this.branchState);
           setupSynesthete(this);
@@ -1446,6 +1450,7 @@ async function main() {
     extensions,
     places: () => placesForTrial ?? (installHere === null ? null : trialPlaces(installHere.root)),
   });
+  beaconSessionStarted();
   if (backupLayout) {
     try {
       recordLayout({

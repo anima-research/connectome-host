@@ -25,9 +25,9 @@
  *
  * "Cannot work" is three things. The open `ops:alert` kinds of this host's
  * agent, its components and its credential, limited to those in `failOn`.
- * `stalled`: an agent is mid-turn (inferring, streaming or waiting on a tool)
- * and the framework has traced nothing at all for `stallMs`. `no-session`:
- * a session switch stopped the old session and no new one has started. A
+ * `stalled`: an agent holds a turn and no inference or tool trace has shown
+ * it moving for `stallMs`. `no-session`: a session switch stopped the old
+ * session and no new one has started. A
  * wedged event loop needs no detecting: the timer stops with it, and the
  * watcher hears silence.
  */
@@ -55,9 +55,14 @@ export const MIN_EVERY_MS = 10_000;
 /** A watcher has to wait a few intervals before it calls a host silent; past a day that is no watch at all. */
 export const MAX_EVERY_MS = 24 * 3_600_000;
 export const DEFAULT_STALL_MS = 30 * 60_000;
-const SEND_TIMEOUT_MS = 10_000;
-/** A clean stop waits this long for its report, no longer: the watcher works without it. */
+/** Under the shortest interval, so a watcher that hangs costs no report its turn. */
+const SEND_TIMEOUT_MS = 8_000;
+/** A clean stop spends this long on its report, no longer: the watcher works without it. */
 const STOP_TIMEOUT_MS = 2_000;
+/** Of which a report still on its way gets this much to land first. */
+const STOP_WAIT_IN_FLIGHT_MS = 1_000;
+/** Traces that say a request was put off, not that a turn moved. */
+const NOT_PROGRESS: ReadonlySet<string> = new Set(['inference:request_stale', 'inference:request_dropped']);
 /** A session switch has this long between its two sessions before the host reports `no-session`. */
 export const NO_SESSION_GRACE_MS = 60_000;
 /** The host's own alert for a watcher that refuses its reports. */
@@ -87,6 +92,7 @@ export interface BeaconDeps {
 
 type TraceSource = Pick<AgentFramework, 'onTrace'> & Partial<Pick<AgentFramework, 'getQueueDepth'>> & {
   getAllAgents?: () => Array<{ state: { status: string } }>;
+  healthSnapshot?: () => Record<string, unknown>;
   notifyOpsAlert?: (kind: string, agentName: string, message: string, data?: Record<string, unknown>) => void;
 };
 
@@ -106,14 +112,20 @@ export class Beacon {
   private framework: TraceSource | null = null;
   /** When the framework was let go, while there is none. */
   private detachedAt: number | null = null;
+  /** What was failing when the session was let go, reported until the next one has started. */
+  private carried: string[] = [];
   private unsubscribe: (() => void) | null = null;
   private processing: ProcessingFollow | null = null;
-  private lastTraceAt: number;
+  /** When a turn was last seen to move, or the host last seen with none. */
+  private movedAt: number;
   private stopTimer: (() => void) | null = null;
   private started = false;
   private stopped = false;
   private unreachable = false;
-  private refused = false;
+  /** The status the watcher refuses reports with, while it does. */
+  private refused: number | null = null;
+  /** Whether the framework followed now has been told. */
+  private refusalRaised = false;
   /** Reports sent and not yet answered, each with what gives it up. */
   private readonly inFlight = new Map<Promise<void>, AbortController>();
 
@@ -132,34 +144,49 @@ export class Beacon {
     this.agentName = deps.agentName;
     this.credential = deps.credential ?? (() => null);
     this.urls = reportUrls(config.url);
-    this.lastTraceAt = this.now();
+    this.movedAt = this.now();
   }
 
   /**
    * Follow `framework`'s traces for open alerts and for a turn that has
    * stopped moving. Called again after a session switch, with the new
-   * framework. What the old one's traces had opened is dropped, since nothing
-   * would ever close it; the credential's condition is the process's and is
-   * asked for at each report, so it carries over.
+   * framework, and followed by `sessionStarted` once that session runs.
+   * What the old one's traces had opened is dropped then, since nothing would
+   * ever close it; the credential's condition is the process's and is asked
+   * for at each report, so it carries over.
    */
   setFramework(framework: TraceSource): void {
     this.letGo();
     this.framework = framework;
-    this.detachedAt = null;
-    this.lastTraceAt = this.now();
+    this.movedAt = this.now();
     this.processing = followProcessing(framework);
     this.unsubscribe = framework.onTrace((event: TraceEvent) => this.onTrace(event as unknown as Record<string, unknown>), { replay: true });
+    // A framework has only its own traces: one that came after the watcher began to refuse is told now.
+    this.refusalRaised = false;
+    if (this.refused !== null) this.raiseRefusal();
+  }
+
+  /** The session `setFramework` gave is running: the gap a switch opened is over. */
+  sessionStarted(): void {
+    if (this.framework === null) return;
+    this.detachedAt = null;
+    this.carried = [];
   }
 
   /**
    * The session this followed is stopping or failed to start, and there is
-   * no other yet. Reports go on; `NO_SESSION_GRACE_MS` later they say
-   * `no-session`, until `setFramework` gives a new one.
+   * no other yet. Reports go on and say what they last said, so that a host
+   * that was failing is not announced as recovered by its switch;
+   * `NO_SESSION_GRACE_MS` after the first such call they also say
+   * `no-session`, until a new session has started.
    */
   detach(): void {
     if (this.framework === null) return;
+    if (this.detachedAt === null) {
+      this.carried = this.failing();
+      this.detachedAt = this.now();
+    }
     this.letGo();
-    this.detachedAt = this.now();
   }
 
   private letGo(): void {
@@ -181,27 +208,27 @@ export class Beacon {
   }
 
   /**
-   * Say "stopping" and end the reports. An earlier report still on its way
-   * is given a moment to land and then given up, so that it cannot arrive
-   * after the stop and undo it; then the stop is sent and waited for, briefly.
+   * Say "stopping" and end the reports, within `STOP_TIMEOUT_MS` in all. An
+   * earlier report still on its way is given a moment to land and then given
+   * up, so that it is not sent after the stop; then the stop is sent.
    */
   async stop(): Promise<void> {
     if (!this.started || this.stopped) return;
     this.stopped = true;
     this.stopTimer?.();
     this.stopTimer = null;
-    const framework = this.framework;
     this.letGo();
+    const began = Date.now();
     if (this.inFlight.size > 0) {
       let limit: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         Promise.allSettled([...this.inFlight.keys()]),
-        new Promise<void>((done) => { limit = setTimeout(done, STOP_TIMEOUT_MS); }),
+        new Promise<void>((done) => { limit = setTimeout(done, STOP_WAIT_IN_FLIGHT_MS); }),
       ]);
       clearTimeout(limit);
       for (const giveUp of this.inFlight.values()) giveUp.abort();
     }
-    await this.send('stop', STOP_TIMEOUT_MS, framework);
+    await this.send('stop', Math.max(STOP_TIMEOUT_MS - (Date.now() - began), STOP_TIMEOUT_MS - STOP_WAIT_IN_FLIGHT_MS));
   }
 
   /** The kinds that make this host unable to work now, `stalled` among them. */
@@ -214,21 +241,47 @@ export class Beacon {
     let credential: string | null = null;
     try { credential = this.credential(); } catch { /* a monitor that cannot say is not a failure of the host */ }
     if (credential !== null && this.failOn.has(credential)) kinds.add(credential);
-    if (this.stallMs > 0 && this.midTurn() && this.now() - this.lastTraceAt >= this.stallMs) kinds.add('stalled');
-    if (this.detachedAt !== null && this.now() - this.detachedAt >= NO_SESSION_GRACE_MS) kinds.add('no-session');
+    if (this.stallMs > 0) {
+      // With no turn, time does not count toward a stall: the next turn starts its own clock.
+      if (!this.midTurn()) this.movedAt = this.now();
+      else if (this.now() - this.movedAt >= this.stallMs) kinds.add('stalled');
+    }
+    if (this.detachedAt !== null) {
+      for (const kind of this.carried) if (kind !== 'stalled') kinds.add(kind);
+      if (this.now() - this.detachedAt >= NO_SESSION_GRACE_MS) kinds.add('no-session');
+    }
     return [...kinds].sort();
   }
 
-  /**
-   * Whether a turn is under way. The agents' own state says so for the whole
-   * turn. Process events do not: the framework closes one when it has
-   * dispatched it, before the inference or the tool it started has run. They
-   * cover the time before an agent has taken the event up.
-   */
+  /** Whether there is work under way: an event not yet dispatched, or an agent holding a turn. */
   private midTurn(): boolean {
-    if (this.processing?.blocker() === 'processing') return true;
+    return this.processing?.blocker() === 'processing' || this.agentHoldsTurn();
+  }
+
+  /**
+   * Whether an agent holds a turn. Its state says so while it infers, streams
+   * or waits on a tool. It reads `idle` while the turn is put together and
+   * while what it said is delivered, where the framework's health snapshot
+   * still shows the turn alive. A turn kept for a retry, a budget hold or a
+   * provider's stated wait is waiting on purpose and is not counted. Process
+   * events do not say: the framework closes one at dispatch, before the
+   * inference or the tool it started has run.
+   */
+  private agentHoldsTurn(): boolean {
+    const framework = this.framework;
+    if (!framework) return false;
     try {
-      return this.framework?.getAllAgents?.().some((agent) => agent.state.status !== 'idle') ?? false;
+      if (framework.getAllAgents?.().some((agent) => agent.state.status !== 'idle')) return true;
+      const agents = framework.healthSnapshot?.().agents;
+      if (!Array.isArray(agents)) return false;
+      return agents.some((each: unknown) => {
+        const agent = (each ?? {}) as { turnAlive?: unknown; retrying?: unknown; budgetHold?: unknown; providerAdmission?: unknown };
+        if (agent.turnAlive !== true) return false;
+        if (agent.retrying != null || agent.budgetHold != null) return false;
+        const admission = (agent.providerAdmission ?? {}) as { cooldownUntil?: unknown; hostHold?: unknown; providerWaits?: unknown };
+        return admission.cooldownUntil == null && admission.hostHold !== true &&
+          !(Array.isArray(admission.providerWaits) && admission.providerWaits.length > 0);
+      });
     } catch {
       return false;
     }
@@ -239,7 +292,12 @@ export class Beacon {
   }
 
   private onTrace(event: Record<string, unknown>): void {
-    this.lastTraceAt = this.now();
+    const type = typeof event.type === 'string' ? event.type : '';
+    // Only a turn's own traces show it moving. Anything else (a message that arrived for a
+    // stuck agent, the framework putting its request off again, a server's chatter) would keep
+    // a hung turn from ever reading as stalled. New work marks the start when no turn was held.
+    if ((type.startsWith('inference:') || type.startsWith('tool:')) && !NOT_PROGRESS.has(type)) this.movedAt = this.now();
+    else if (type === 'process:received' && !this.agentHoldsTurn()) this.movedAt = this.now();
     const agent = typeof event.agentName === 'string' ? event.agentName : '';
     if (event.type === 'ops:alert') {
       const kind = typeof event.kind === 'string' ? event.kind : '';
@@ -256,7 +314,9 @@ export class Beacon {
       for (const kind of CLOSES_ON_SUCCESS) this.open.delete(`${kind}\0${agent}`);
     } else if (event.type === 'mcpl:server-reconnected' || event.type === 'module:added') {
       // nor for a component that came back
-      const id = typeof event.serverId === 'string' ? event.serverId : typeof event.moduleName === 'string' ? event.moduleName : '';
+      // a server's module is named `mcpl:<id>`; its alert is open under the id
+      const id = typeof event.serverId === 'string' ? event.serverId
+        : typeof event.moduleName === 'string' ? event.moduleName.replace(/^mcpl:/, '') : '';
       if (id) for (const kind of COMPONENT_KINDS) this.open.delete(`${kind}\0${id}`);
     }
   }
@@ -265,7 +325,7 @@ export class Beacon {
    * One report. Never throws, and the timer never waits for it: a watcher
    * that is down costs the host nothing.
    */
-  private send(state: BeatState, timeoutMs = SEND_TIMEOUT_MS, framework: TraceSource | null = this.framework): Promise<void> {
+  private send(state: BeatState, timeoutMs = SEND_TIMEOUT_MS): Promise<void> {
     const failing = state === 'fail' ? this.failing() : [];
     const body = JSON.stringify({
       everyMs: this.everyMs,
@@ -286,17 +346,23 @@ export class Beacon {
           signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), giveUp.signal]),
         });
         await res.arrayBuffer().catch(() => undefined);
-        if (res.status >= 400 && res.status < 500) {
-          this.refusedWith(res.status, framework);
+        // 408 and 429 say "later", as a 5xx does; any other 4xx says "no".
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          this.refusedWith(res.status);
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        if (this.unreachable || this.refused) this.log('[beacon] the watcher takes reports again');
-        if (this.refused) this.alert(framework, `${REFUSED_KIND}-clear`, 'the watcher takes this host\'s liveness reports again');
+        if (this.unreachable || this.refused !== null) this.log('[beacon] the watcher takes reports again');
+        if (this.refused !== null && this.refusalRaised) this.alert(`${REFUSED_KIND}-clear`, 'the watcher takes this host\'s liveness reports again');
         this.unreachable = false;
-        this.refused = false;
+        this.refused = null;
+        this.refusalRaised = false;
       } catch (error) {
         if (giveUp.signal.aborted) return;
+        if (state === 'stop') {
+          this.log(`[beacon] the watcher at ${origin(this.config.url)} did not take the report of this stop (${this.sayable(error)}); the host stops all the same.`);
+          return;
+        }
         // Said once per run of failures: the watcher's silence about us is its job, not this log's.
         if (!this.unreachable) {
           this.log(`[beacon] the watcher at ${origin(this.config.url)} did not take a report (${this.sayable(error)}); ` +
@@ -313,26 +379,40 @@ export class Beacon {
    * The watcher answered and said no. Unlike a watcher that is down, this
    * one may never have enrolled the host, so nobody would be told of its
    * silence: the host says so itself, once per run of refusals, in its log
-   * and as an alert of its own.
+   * and as an alert of its own on each framework it follows meanwhile.
    */
-  private refusedWith(status: number, framework: TraceSource | null): void {
-    if (this.refused) return;
-    this.refused = true;
+  private refusedWith(status: number): void {
+    if (this.refused !== null) return;
+    this.refused = status;
+    this.log(`[beacon] ${this.refusalText(status)}`);
+    this.raiseRefusal();
+  }
+
+  private refusalText(status: number): string {
     const why = status === 401 || status === 403 ? 'it does not accept the token (or, with none, the URL)'
       : status === 404 ? 'it has nothing at that URL'
       : status === 409 ? 'it will not enrol this instance'
       : 'it finds the report wrong';
-    const message = `the liveness watcher at ${origin(this.config.url)} refuses this host's reports with HTTP ${status}: ${why}. ` +
+    return `the liveness watcher at ${origin(this.config.url)} refuses this host's reports with HTTP ${status}: ${why}. ` +
       'A watcher that has never taken a report from a host may not know it exists, so it may tell nobody if this host goes down. ' +
       'Check modules.beacon; reports continue.';
-    this.log(`[beacon] ${message}`);
-    this.alert(framework, REFUSED_KIND, message, { status });
   }
 
-  private alert(framework: TraceSource | null, kind: string, message: string, data?: Record<string, unknown>): void {
+  private raiseRefusal(): void {
+    if (this.refused === null || this.refusalRaised) return;
+    this.refusalRaised = this.alert(REFUSED_KIND, this.refusalText(this.refused), { status: this.refused });
+  }
+
+  /** Raise an alert on the framework followed now. False when there is none to raise it on. */
+  private alert(kind: string, message: string, data?: Record<string, unknown>): boolean {
+    const notify = this.framework?.notifyOpsAlert;
+    if (typeof notify !== 'function') return false;
     try {
-      framework?.notifyOpsAlert?.(kind, this.agentName ?? 'host', message, data);
-    } catch { /* the log line stands */ }
+      notify.call(this.framework, kind, this.agentName ?? 'host', message, data);
+      return true;
+    } catch {
+      return false; // the log line stands
+    }
   }
 
   /** An error's text for the log, without the token a fetch may quote back from a header it rejects. */
@@ -369,13 +449,15 @@ function origin(url: string): string {
 
 /** The process's beacon: one, whatever session is open. */
 let current: Beacon | null = null;
+/** Set once the process has reported its stop: a session made after that gets no beacon. */
+let stopReported = false;
 
 /**
  * The beacon for a recipe's `modules.beacon`, made once per process and
  * pointed at each new framework. Undefined when the recipe has none.
  */
 export function beaconFor(config: BeaconConfig | undefined, version: string | null, deps: BeaconDeps = {}): Beacon | undefined {
-  if (!config) return undefined;
+  if (!config || stopReported) return undefined;
   current ??= new Beacon(config, version, deps);
   return current;
 }
@@ -385,9 +467,21 @@ export function detachBeacon(): void {
   current?.detach();
 }
 
+/** The session the beacon was pointed at is running. Does nothing without a beacon. */
+export function beaconSessionStarted(): void {
+  current?.sessionStarted();
+}
+
+/** For tests: a process that has not stopped. */
+export function __resetBeaconForTests(): void {
+  current = null;
+  stopReported = false;
+}
+
 /** Report a clean stop, if a beacon runs. For the host's shutdown paths. */
 export async function stopBeacon(): Promise<void> {
   const beacon = current;
   current = null;
+  stopReported = true;
   try { await beacon?.stop(); } catch { /* a stop that cannot be reported is still a stop */ }
 }

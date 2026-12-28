@@ -3119,7 +3119,9 @@ export async function runTui(app: AppContext): Promise<void> {
     // agent-framework's stop() gives a later call the stop under way, or the
     // one that finished, and after a failed stop whose storage is still open it
     // starts the teardown again.
-    stopBeacon().then(() => stopFramework(app.framework)).then(async () => {
+    const told = stopBeacon();
+    Promise.resolve().then(() => stopFramework(app.framework)).then(async () => {
+      await told;
       await settled();
       resolveExit?.();
     }, async (error) => {

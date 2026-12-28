@@ -1359,11 +1359,12 @@ export async function runHeadless(
           'stopping anyway, so whether it cleared that generation is unknown');
       }
     }
-    await stopBeacon();
+    const told = stopBeacon();
     try { await stopFramework(app.framework); } catch (err) {
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);
     }
+    await told;
     closeHostSockets();
     idleStopServer?.close();
     selfRestart.recordExit(reason, exitCode);
