@@ -73,7 +73,7 @@ export function App() {
   const treesShown = (): boolean => treesShownFor(wire.observerState(), wire.observer()?.scopes ?? null);
 
   const parent = createChat((page) => wire.send({ type: 'request-history', ...page }), { canAsk: () => protoMismatch() === null });
-  const { setRows: setMessages, scroll: queueScroll } = parent;
+  const { setRows: setMessages } = parent;
   const [welcome, setWelcome] = createSignal<WelcomeMessage | null>(null);
   const [protoMismatch, setProtoMismatch] = createSignal<number | null>(null);
   let welcomeKey: string | null = null;
@@ -1107,14 +1107,17 @@ export function App() {
     if (!text) return;
     if (text === '/clear' || text.startsWith('/clear ')) {
       setDraft('');
+      parent.follow();
       setMessages(produce((arr) => { arr.length = 0; }));
       setStreamLines([]);
       return;
     }
     const { frame, row } = operatorFrame(text);
-    if (!sendFromComposer(wire, { setDraft, setUnsent }, text, frame) || row === null) return;
+    if (!sendFromComposer(wire, { setDraft, setUnsent }, text, frame)) return;
+    // Who sends is taken to what they sent and to its answer.
+    parent.follow();
+    if (row === null) return;
     setMessages(produce((arr) => arr.push({ id: nextMessageId(), participant: 'user', text: row, timestamp: Date.now() })));
-    queueScroll();
   };
 
   const submitToChild = (child: ChildChat): void => {
@@ -1123,6 +1126,7 @@ export function App() {
     if (/^\/\s*(q|quit)(\s|$)/.test(text)
       && !window.confirm(`/quit ends ${child.name}: a reply under way is cut. Its chat is kept, and its tab can start it again. End it?`)) return;
     child.setDraft('');
+    child.follow();
     child.say(text);
   };
 

@@ -47,24 +47,57 @@ export function createChat(
   const [unread, setUnread] = createSignal(false);
   let known = new Set<string>();
   let pane: HTMLDivElement | undefined;
+  /** Whether the reader is at the newest row. Only what they do takes them from
+   *  it: scrolling up, or opening or closing a block. What else grows the chat,
+   *  such as a picture that loads late, is followed. */
   let atBottom = true;
+  /** Where the pane was last seen scrolled to. */
+  let top = 0;
+  let following = false;
   let pendingPage: string | null = null;
   let pageTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const change = (run: (rows: Message[]) => void): void => { setRows(produce(run)); };
+  /** Read from where the reader is whether they are at the end. A few px, for
+   *  what a zoomed browser rounds: with more room than that, each token would
+   *  take back a reader who moves up in small steps. */
+  const look = (): void => {
+    if (!pane?.clientHeight) return;
+    top = pane.scrollTop;
+    atBottom = pane.scrollHeight - top - pane.clientHeight < 4;
+  };
+  /** A reader at the end leaves it by moving up: a lower or narrower pane moves
+   *  nothing, a higher one moves the view up to the end itself, and the browser
+   *  moves it down when a picture above loads. */
+  const moved = (): void => {
+    if (!pane?.clientHeight) return;
+    if (!atBottom || pane.scrollTop < top) look();
+    else top = pane.scrollTop;
+  };
+  const toEnd = (): void => {
+    if (!pane?.clientHeight || !atBottom) return;
+    pane.scrollTop = pane.scrollHeight;
+    top = pane.scrollTop;
+  };
   const scroll = (): void => {
+    if (following) return;
+    following = true;
     queueMicrotask(() => {
-      if (pane && atBottom) pane.scrollTop = pane.scrollHeight;
+      following = false;
+      toEnd();
     });
+  };
+  /** Before the rows change: the browser tells of a scroll a frame late. */
+  const change = (run: (rows: Message[]) => void): void => {
+    if (!following) moved();
+    setRows(produce(run));
+    scroll();
   };
   const arrived = (): void => {
     if (!active()) setUnread(true);
-    scroll();
   };
   const append = (row: Omit<Message, 'id'>): void => {
     change((list) => { list.push({ id: nextMessageId(), ...row }); });
-    if (row.participant === 'user') scroll();
-    else arrived();
+    if (row.participant !== 'user') arrived();
   };
 
   const store = (entry: WelcomeMessageEntry): void => {
@@ -72,8 +105,7 @@ export function createChat(
     if (entry.id) known.add(entry.id);
     change((list) => rules.settle(list, entryToMessage(entry)));
     setHistory((prev) => prev ? { ...prev, totalCount: Math.max(prev.totalCount, entry.index + 1) } : prev);
-    if (hostNote(entry)) scroll();
-    else arrived();
+    if (!hostNote(entry)) arrived();
   };
 
   const dropPage = (): void => batch(() => {
@@ -85,6 +117,7 @@ export function createChat(
 
   /** Show `next` and nothing else. `goesOn`: it's what was shown, brought up to date. */
   const show = (next: Message[], info: HistoryInfo, goesOn: boolean): void => batch(() => {
+    if (!following) moved();
     setRows(next);
     known = new Set(rows.flatMap((m) => m.storeId ?? []));
     setHistory(info);
@@ -215,9 +248,25 @@ export function createChat(
       if (on) setUnread(false);
     }),
     attachPane: (el: HTMLDivElement) => { pane = el; },
+    /** The pane or what is in it has another size. */
+    resized: toEnd,
+    /** The reader pressed something that may have opened or closed a block,
+     *  which scrolls nothing. `later`: it does so after the click's handlers,
+     *  as a <details> does. Until then the reader counts as gone, so that a
+     *  token in between reads anew where they are. */
+    pressed: (later: boolean) => {
+      if (!later) return look();
+      atBottom = false;
+      requestAnimationFrame(look);
+    },
+    /** Take the reader to the newest row, and keep them there. */
+    follow: () => {
+      atBottom = true;
+      scroll();
+    },
     onScroll: () => {
-      if (!pane) return;
-      atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+      if (!pane?.clientHeight) return;
+      moved();
       if (pane.scrollTop < 400) requestOlder();
     },
   };

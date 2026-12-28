@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, type JSX } from 'solid-js';
+import { createMemo, createSignal, For, Show, type JSX, onCleanup, onMount } from 'solid-js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { HISTORY_PAGE_MAX } from '@conhost/web/protocol';
@@ -49,11 +49,7 @@ export function ChatPane(props: {
   });
 
   return (
-    <div
-      ref={(el) => props.chat.attachPane(el)}
-      class={`absolute inset-0 overflow-y-auto px-4 py-3 space-y-3 ${props.chat.active() ? '' : 'invisible'}`}
-      onScroll={() => props.chat.onScroll()}
-    >
+    <Scroller chat={props.chat}>
       <OlderBar chat={props.chat} />
       <Show when={props.chat.rows.length === 0}>{props.empty}</Show>
       <For each={props.chat.rows}>{(m) => (
@@ -71,6 +67,33 @@ export function ChatPane(props: {
         </MessageRow>
       )}</For>
       {props.children}
+    </Scroller>
+  );
+}
+
+/** What scrolls: it tells the chat when it, or what is in it, changes size. */
+function Scroller(props: { chat: Chat; children: JSX.Element }) {
+  let pane!: HTMLDivElement;
+  let content!: HTMLDivElement;
+  const sizes = new ResizeObserver(() => props.chat.resized());
+  onMount(() => {
+    sizes.observe(pane);
+    sizes.observe(content);
+  });
+  onCleanup(() => sizes.disconnect());
+  /** Only these open a block: a click on text or a link leaves the reader at the end. */
+  const clicked = (e: MouseEvent): void => {
+    const on = (e.target as Element).closest('button, summary');
+    if (on) props.chat.pressed(on.localName === 'summary');
+  };
+  return (
+    <div
+      ref={(el) => { pane = el; props.chat.attachPane(el); }}
+      class={`absolute inset-0 overflow-y-auto px-4 py-3 ${props.chat.active() ? '' : 'invisible'}`}
+      onScroll={() => props.chat.onScroll()}
+      onClick={clicked}
+    >
+      <div ref={content} class="space-y-3">{props.children}</div>
     </div>
   );
 }

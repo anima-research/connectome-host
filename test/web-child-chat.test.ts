@@ -628,3 +628,212 @@ describe("the parent's chat, whose rows go by the base's rules", () => {
     expect(texts(parent)).toEqual(['user: q', 'assistant: let me look']);
   });
 });
+
+describe('where a chat is scrolled to', () => {
+  /** A pane of the browser's arithmetic: rows of 100 px, and what is opened in them. */
+  const paneOf = (chat: Chat) => {
+    let top = 0;
+    let [tall, wide, opened] = [300, 400, 0];
+    const pane = {
+      get clientHeight() { return tall; },
+      get offsetWidth() { return wide; },
+      get scrollHeight() { return tall === 0 ? 0 : Math.max(tall, chat.rows.length * (wide < 400 ? 200 : 100) + opened); },
+      get scrollTop() { return tall === 0 ? 0 : Math.min(top, pane.scrollHeight - tall); },
+      set scrollTop(to: number) { if (tall > 0) top = Math.max(0, Math.min(to, pane.scrollHeight - tall)); },
+    };
+    chat.attachPane(pane as unknown as HTMLDivElement);
+    chat.resized();
+    return {
+      fromEnd: () => pane.scrollHeight - pane.scrollTop - tall,
+      top: () => pane.scrollTop,
+      scrollTo: (to: number) => { pane.scrollTop = to; chat.onScroll(); },
+      /** A scroll that the chat hasn't been told of yet. */
+      scrolled: (to: number) => { pane.scrollTop = to; },
+      /** A click that opens a block, which the pane reports to the chat. */
+      open: (by: number) => { opened += by; chat.pressed(false); },
+      /** The same for a <details>, which opens once the click's handlers have run. */
+      openLate: (by: number) => { chat.pressed(true); opened += by; },
+      /** What grows with nobody's doing: a picture that loads. */
+      grow: (by: number) => { opened += by; },
+      size: (height: number, width = wide) => { if (tall > 0) top = pane.scrollTop; [tall, wide] = [height, width]; },
+    };
+  };
+  const chatOf = async (rows: number) => {
+    const chat = createChat(() => {});
+    const pane = paneOf(chat);
+    chat.show(Array.from({ length: rows }, (_, i) => entryToMessage(row(i, 'assistant', `m${i}`))), { startIndex: 0, totalCount: rows }, false);
+    await Promise.resolve();
+    chat.resized();
+    return { chat, pane, say: async (text: string) => { chat.append({ participant: 'assistant', text }); await Promise.resolve(); } };
+  };
+
+  test('at the end, it stays there when a row comes and when the pane gets lower or narrower', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    expect(pane.top()).toBe(700);
+    await say('new');
+    expect(pane.fromEnd()).toBe(0);
+    pane.size(120);
+    chat.resized();
+    expect(pane.fromEnd()).toBe(0);
+    pane.size(120, 300);
+    chat.resized();
+    expect(pane.fromEnd()).toBe(0);
+  });
+
+  test('a block opened under the reader keeps its place, whatever the pane or the chat does next', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.open(600);
+    chat.resized();
+    expect(pane.top()).toBe(700);
+    for (const [height, width] of [[120], [300], [0], [300], [300, 385], [300, 400]] as const) {
+      pane.size(height, width);
+      chat.resized();
+    }
+    expect(pane.top()).toBe(700);
+    await say('new');
+    expect(pane.top()).toBe(700);
+  });
+
+  test('nor does a token that comes before the page has drawn the opened block', async () => {
+    const { chat, pane } = await chatOf(10);
+    pane.open(600);
+    chat.live.appendStreamToken('word');
+    await Promise.resolve();
+    expect(pane.top()).toBe(700);
+  });
+
+  test('back at the end, it follows again', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.open(600);
+    chat.resized();
+    pane.scrollTo(1300);
+    await say('new');
+    expect(pane.fromEnd()).toBe(0);
+  });
+
+  test('a picture that loads under a reader at the end is followed, and so is what comes after', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.grow(256);
+    chat.resized();
+    expect(pane.fromEnd()).toBe(0);
+    pane.grow(256);
+    await say('new');
+    expect(pane.fromEnd()).toBe(0);
+  });
+
+  test("the browser's own move down, as a picture above loads, leaves the reader at the end", async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.grow(256);
+    pane.scrollTo(pane.top() + 64);
+    chat.resized();
+    expect(pane.fromEnd()).toBe(0);
+    pane.scrollTo(pane.top() - 100);
+    await say('new');
+    expect(pane.fromEnd()).toBeGreaterThan(80);
+  });
+
+  test('a token between a scroll and its report does not take the reader back', async () => {
+    const { chat, pane } = await chatOf(10);
+    pane.scrolled(200);
+    chat.live.appendStreamToken('word');
+    await Promise.resolve();
+    expect(pane.top()).toBe(200);
+  });
+
+  test('a small step up leaves the end, however long the reader then rests', async () => {
+    const { chat, pane } = await chatOf(10);
+    const token = async (): Promise<void> => { chat.live.appendStreamToken('word'); await Promise.resolve(); };
+    await token();
+    pane.scrollTo(pane.top() - 30);
+    await new Promise((r) => setTimeout(r, 250));
+    await token();
+    expect(pane.fromEnd()).toBe(30);
+    pane.scrollTo(5000);
+    await token();
+    expect(pane.fromEnd()).toBe(0);
+  });
+
+  test('a token between a click on a <details> and the next frame does not take the reader to the end', async () => {
+    const frames: Array<() => void> = [];
+    const real = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((run: () => void) => frames.push(run)) as typeof requestAnimationFrame;
+    try {
+      const { chat, pane, say } = await chatOf(10);
+      const frame = (): void => { for (const run of frames.splice(0)) run(); chat.resized(); };
+      pane.openLate(600);
+      chat.live.appendStreamToken('word');
+      await Promise.resolve();
+      frame();
+      expect(pane.top()).toBe(700);
+
+      pane.scrollTo(5000);
+      pane.openLate(-600);
+      frame();
+      await say('new');
+      expect(pane.fromEnd()).toBe(0);
+    } finally {
+      globalThis.requestAnimationFrame = real;
+    }
+  });
+
+  test('who sends is taken to the end, also from further back or from under an opened block', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.open(600);
+    chat.follow();
+    await say('mine');
+    expect(pane.fromEnd()).toBe(0);
+    pane.scrollTo(200);
+    chat.follow();
+    await say('mine too');
+    expect(pane.fromEnd()).toBe(0);
+    pane.scrolled(200);
+    chat.follow();
+    await say('sent before the scroll was told');
+    expect(pane.fromEnd()).toBe(0);
+  });
+
+  test('rows that came while the pane was hidden are followed if the end was in view', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    pane.size(0);
+    chat.resized();
+    chat.onScroll();
+    for (const text of ['a', 'b', 'c']) await say(text);
+    pane.size(300);
+    chat.resized();
+    expect(pane.fromEnd()).toBe(0);
+
+    pane.scrollTo(200);
+    pane.size(0);
+    chat.resized();
+    chat.onScroll();
+    await say('d');
+    pane.size(300);
+    chat.resized();
+    expect(pane.top()).toBe(200);
+  });
+
+  test('a token between a lower or narrower pane and its report loses nothing', async () => {
+    for (const [height, width] of [[120], [300, 300]] as const) {
+      const { chat, pane } = await chatOf(10);
+      pane.size(height, width);
+      chat.live.appendStreamToken('word');
+      await Promise.resolve();
+      chat.onScroll();
+      chat.resized();
+      expect(pane.fromEnd()).toBe(0);
+    }
+  });
+
+  test('what a row turns into at the end of its stream is followed, with no row or token', async () => {
+    const { chat, pane, say } = await chatOf(10);
+    chat.live.appendStreamToken('word');
+    await Promise.resolve();
+    chat.live.finishStream();
+    pane.grow(200);
+    await Promise.resolve();
+    chat.resized();
+    expect(pane.fromEnd()).toBe(0);
+    await say('next');
+    expect(pane.fromEnd()).toBe(0);
+  });
+});
