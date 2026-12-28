@@ -221,6 +221,7 @@ const framework = {
   getStore: () => ({ isClosed: () => storeClosed }),
   stop(): Promise<void> {
     appendFileSync(at('stop-calls'), 'stop\n');
+    void webUi?.stop();
     mark('stop-entered', String(extensionWork.stopClaimed));
     if (stopMode === 'reentrant') {
       trace({ type: 'inference:started', agentName: 'fixture' });

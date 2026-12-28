@@ -30,7 +30,7 @@ bun src/index.ts <recipe> --headless [--exit-when-idle] [--socket-path <path>]
 | Flag | Effect |
 |---|---|
 | `--headless` | Start the framework as usual, then run the headless runtime instead of the TUI or the piped loop. Takes precedence over `--no-tui`. |
-| `--exit-when-idle` | One-shot: once the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, a running background script included, shut down gracefully with exit code 0. An armed self-restart (`modules.selfRestart`) takes its place and exits 75 instead; if it is cancelled, the host exits 0 once nothing at all has been in flight for 500 ms after the poll, every 100 ms, that sees the cancel. An armed self-update (`modules.selfUpdate`) takes its place too. The host tries the update there, and exits 75 once it switches. While a try can't go ahead, the host stays running, until the update goes ahead or is disarmed. FleetModule never passes this flag. |
+| `--exit-when-idle` | One-shot: once the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, a running background script and work that a recipe extension reports (§1.3) included, shut down gracefully with exit code 0. An armed self-restart (`modules.selfRestart`) takes its place and exits 75 instead; if it is cancelled, the host exits 0 once nothing at all has been in flight for 500 ms after the poll, every 100 ms, that sees the cancel. An armed self-update (`modules.selfUpdate`) takes its place too. The host tries the update there, and exits 75 once it switches. While a try can't go ahead, the host stays running, until the update goes ahead or is disarmed. FleetModule never passes this flag. |
 | `--socket-path <p>` | Override the socket location. FleetModule never passes this either; it always expects `{dataDir}/ipc.sock`. |
 
 **Put the recipe first.** The recipe argument is the *first argument that does
@@ -73,7 +73,7 @@ emitted, the replay ends with `lifecycle` `replay-truncated` saying how many
 were cut. After that, events emitted while no client is connected are
 dropped, not buffered: a later client sends `describe` for a `snapshot`.
 
-**Shutdown.** A shutdown starts on `{"type":"shutdown"}`, on `/quit` sent as a `command`, on SIGTERM or SIGINT, or on `--exit-when-idle`. An agent's armed self-restart (`modules.selfRestart`) starts one too. It waits until the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, including a running background script. An update's switch starts one too, whether a person asked for it or an agent armed it (`modules.selfUpdate`). `connectome stop-if-idle` starts one of its own (§1.2).
+**Shutdown.** A shutdown starts on `{"type":"shutdown"}`, on `/quit` sent as a `command`, on SIGTERM or SIGINT, or on `--exit-when-idle`. An agent's armed self-restart (`modules.selfRestart`) starts one too. It waits until the host has said `lifecycle:idle` (below) and nothing at all has been in flight for ≥500 ms, including a running background script and work that a recipe extension reports (§1.3). An update's switch starts one too, whether a person asked for it or an agent armed it (`modules.selfUpdate`). `connectome stop-if-idle` starts one of its own (§1.2).
 
 The child emits
 `lifecycle:exiting`; from then on it starts no session switch, and one under
@@ -174,7 +174,8 @@ connection carries one request line and gets one answer line, then closes:
   idle and nothing in flight, a background script included) since it last saw
   work: an inference start, a text, a command that isn't a read, work an
   extension reports, a session switch's new framework, or a gap of over
-  300 ms between its samples. Quiet
+  300 ms between its samples. A request looks for the same work as a sample
+  does, so work that only a request saw restarts the quiet too. Quiet
   doesn't need a turn to have happened first. The host keeps serving and
   arms nothing.
 - `command` covers a line the current `ipc.sock` client has begun and not
@@ -220,7 +221,7 @@ connection carries one request line and gets one answer line, then closes:
   500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
   itself, and such a poll is busy while it lasts. From the claim on, the Web UI
   refuses every message with an error and every page, file and data request with a
-  503. A
+  503, until the host has exited. A
   message still arriving at that moment isn't seen, since the server gets it
   only once it is whole: it is refused, or its connection closes unanswered.
   A WebSocket answer the client is slow to take isn't counted once the host has
@@ -237,15 +238,20 @@ connection carries one request line and gets one answer line, then closes:
   just as by a restart, and counting it would keep the host up for as long
   as the agent sleeps. An agent's `healthSnapshot()` `upcomingWakes` is read
   too, where it is there, for the same kinds. It is absent when an MCPL
-  heartbeat server is configured, whose next tick isn't known here, and that
-  isn't busy: what else the field would list is in the gate's list,
-  `pending-requests` or `provider`. When the gate's list can't be read, the
-  host answers `refused`, `unreadable`.
+  heartbeat server is configured, whose next tick isn't known here, or when
+  agent-framework couldn't read it. Neither is busy: what else the field
+  would list is in the gate's list, `pending-requests` or `provider`. When
+  the gate's list can't be read, the host answers `refused`, `unreadable`.
 - With heartbeat-mcpl 0.4.1, a tick that falls due while the host is down is
   skipped, not made up: the server saves its interval but not its next tick,
   and counts a full interval from each start. So a host stopped more often
   than its interval, such as by a nightly job beside a 24-hour heartbeat,
-  never gets a tick. A reminder that falls due while the host is down isn't
+  never gets a tick. Moving the resident to agent-framework's own heartbeat,
+  `modules.heartbeat`, avoids that
+  ([DEPLOYMENTS.md](./DEPLOYMENTS.md), "Moving a resident off heartbeat-mcpl"):
+  it saves when its next tick is due, and one that falls due while the host is
+  down fires once after the next start. With heartbeat-mcpl, a reminder that
+  falls due while the host is down isn't
   lost: it is saved with its time, and fires once the server is running again
   and may send wakes, a recurring one once for all the times it missed.
   One whose push the host hadn't answered when it stopped is sent again, so
@@ -283,6 +289,9 @@ connection carries one request line and gets one answer line, then closes:
   started first), `exit-when-idle`, `fleet`, `extensions`,
   `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
   count the host reads can't be read.
+- While a session switch is under way, `extensions` and `notices-home-failed`
+  aren't answered: the switch loads the extensions again and makes a new
+  notices home, so the host is `busy` until it has finished.
 - `extensions` is a recipe extension that registered no report of its work
   (§1.3), so the host can't tell whether it is busy. `headless.log` names it.
   An extension whose report throws, or isn't a count, is `unreadable`, and the
@@ -291,8 +300,9 @@ connection carries one request line and gets one answer line, then closes:
   restart or a session switch: its journal couldn't be started or written, or
   it met another error while handling a notice. A notice it accepted may then
   be missing from the journal or still `intent` there, and any queued behind it
-  were skipped, so `closed` would hide that. The host answers this whatever it
-  has in flight. Its output has a `[notices:home] delivery disabled`
+  were skipped, so `closed` would hide that. The host answers this whatever
+  else it has in flight but a session switch. Its output has a
+  `[notices:home] delivery disabled`
   line with the cause; keep the journal, then stop the host the ordinary way. A
   send that failed or timed out isn't this, since the journal says so, and nor
   is a notice dropped because the queue was full, which was never accepted.
@@ -322,7 +332,54 @@ connection carries one request line and gets one answer line, then closes:
 ### 1.3 What a recipe extension reports
 
 An extension runs its own code, so the host can't see whether it is busy. It
-says so itself, in its `register(api, config)`:
+says so itself, in its `register(api, config)`. These heed it:
+
+| What stops the host | Work reported | A count that throws or isn't one |
+|---|---|---|
+| `connectome stop-if-idle` | `busy`, `extension` | `refused`, `unreadable` |
+| an agent's armed self-restart (`lifecycle--restart`) | waits | logged, and doesn't hold it |
+| an agent's armed update (`lifecycle--update restart`) | waits, for a fleet child's extensions too | logged, and doesn't hold it |
+| `--exit-when-idle` | waits | logged, and doesn't hold it |
+
+Nothing else waits for that work: not SIGTERM, SIGINT, `shutdown` or `/quit`,
+not a person's own Restart or Go back (`/update restart`, `/update back`), and
+not a session switch. An extension that registers no report holds none of the
+last three. `lifecycle:idle` doesn't wait for this work either.
+
+**How the waiting stops wait.** As for a background script: the work must have
+been over for 500 ms, and there is no time limit. An armed update's last check,
+once its quiesce has ended, asks for the same 500 ms, of a background script
+too: work seen during the quiesce makes it try again later. The 500 ms is this
+host's own: a fleet child reports only what is at work when it is asked, so work
+that ended there just before doesn't hold the update. An extension that hangs, or
+always reports work, holds an armed restart or update until the host is stopped
+the ordinary way, the agent cancels it, or, for an update, a person's own Restart
+takes its place. A fleet child tells an armed update of its own extensions' work, as of
+its other work in flight, each time it is asked; work that starts there after the
+last ask isn't waited for. A parent's armed self-restart doesn't ask its
+children, and stops them as before.
+
+**Where the wait shows.** While an extension holds an armed update, the update's
+status names the extension and says since when, and how to get past it: in
+`/update`, `connectome status`, the Web UI's Health and the agent's
+`lifecycle--update` with `check`. For an armed self-restart, the agent's tools say the
+same when it asks for a restart again, or checks. "Since when" is when the
+host first saw the work hold that restart or update, or, where only a fleet
+child's extension holds it, when the child was first asked and found the work.
+A break of under 500 ms doesn't end a hold, and neither does work that ended and
+began again while the host wasn't asking, as during a turn.
+
+`headless.log` names the extension that a stop waits for, such as `the armed
+restart waits for work reported by extension "memory"`, when the wait begins,
+with since when and the ways past it. It says so again once an hour while the
+wait lasts. When another extension is at work by then, or a wait has ended and
+the next one begins, it says so at once, but at most once a minute.
+A count that can't be read is logged once for each extension and each restart or
+update armed. A fleet child's own `headless.log` names its extension. The
+request says when the update was armed, so an update that is cancelled and armed
+again is a new one to the child too. A request from a host too old to say so is
+known only by its release: "since when" can then date from the cancelled update,
+and the child may not log these lines again.
 
 ```ts
 export function register(api: ExtensionApi) {
@@ -371,13 +428,17 @@ for granted:
   record when the other's succeeds. An extension that retries must keep track of
   each unsaved result, and not clear one shared flag when any save succeeds.
 
-The host asks every function that every extension registered, in the
-synchronous step that decides, unless it has already found other work in
-flight. Above 0 from any of them is `busy`, `extension`. An extension that
+The host asks the functions that every extension registered in the
+synchronous step that decides, and when it shows an armed restart's or update's
+state. It may ask them while other work is in flight,
+and it may answer with that work's reason without asking them. Above 0 from any
+of them is `busy`, `extension`. For stop-if-idle, an extension that
 registered none is `refused`, `extensions`, even if it registers no module or
 strategy, since it still runs code. A function that throws, or returns anything
 but a whole number of 0 or more (a promise included), is `refused`,
-`unreadable`, never taken as idle.
+`unreadable`, never taken as idle. An armed restart or update and
+`--exit-when-idle` leave such a function out and go by the others, so that a
+broken extension can't block an update.
 
 What the author must keep to:
 
@@ -389,25 +450,38 @@ What the author must keep to:
   agent's next turn: that would keep the host up without end.
 - **Cover every instance.** The host makes a strategy for the agent and one
   for each fork, and several can be alive in one agent, so keep the count in
-  `register()`, not in one instance. A session switch calls `register()`
-  again, on a module the runtime has already loaded. The host goes on asking
+  `register()`, not in one instance, and call `api.reportWork` there,
+  before it returns or, if it returns a Promise, as an async one does, before
+  that settles. `api.reportWork` throws once `register()` has returned anything
+  else, another thenable included, or once the host has seen the Promise
+  settle. That can be a few microtasks after it settled, and a call in between
+  is still accepted. A session switch calls
+  `register()` again, on a module the runtime has already loaded. The host goes on asking
   the functions of the loads before it until the process ends, so work that
   outlived the old session's stop still counts, and a count that is never
-  lowered, or a failed save never made good, keeps this path from stopping
-  the host until it is restarted.
+  lowered keeps stop-if-idle, an armed restart or update and `--exit-when-idle`
+  from stopping the host until it is stopped the ordinary way. A failed save never
+  made good does that to stop-if-idle alone.
 - **Answer synchronously and cheaply,** without starting anything: return a
-  counter. While nothing else is in flight, a host that could stop this way also
-  asks about ten times a second, so work it saw end restarts the 500 ms of
-  quiet. Work shorter than that can go unseen by those samples, so the quiet is
+  counter. A host that could stop this way also asks about ten times a second,
+  and so does one with an armed restart or update, or with `--exit-when-idle`,
+  so work it saw end restarts the 500 ms of quiet. It pauses that while an agent
+  isn't idle or a turn, a queued event, a script or a subagent, for example, is
+  under way, but not for a Web UI request, a notice or context maintenance. Work
+  shorter than that can go unseen by those samples, so the quiet is
   no substitute for the count.
 - **Never say 0 after a failed save.** Go on counting while the extension
   retries, and throw once it has given up, until the result is saved after all.
+  A function that throws holds back stop-if-idle only: an armed restart or update
+  goes ahead, and what is only in memory is lost.
 - **Start nothing once `api.stopClaimed` is true.** Check it where work starts,
   a timer's or a child process's callback included. Read it from `api` each
   time: a copy keeps its old value. It turns true in the step that claims the
   stop, before `framework.stop()` is called. A `busy` or `refused` answer never
-  sets it, and nothing sets it back. Only stop-if-idle sets it, no other stop
-  does.
+  sets it, nor does a restart or update that still waits, and nothing sets it
+  back. The four stops in the table above set it, in the step that goes ahead.
+  No other stop does, and a fleet child stopped by its parent's update sees it
+  false.
 
 A module's `stop()` comes too late for that last rule. agent-framework 0.38.0
 first waits for streams, scripts, a maintenance pass, its event loop and
@@ -418,7 +492,7 @@ the promise it returns. A strategy has no `stop()`: its `detach()` comes as the
 store closes, and isn't waited for. An extension with neither module nor
 strategy hears nothing else.
 
-An older host has neither member, and with extensions it never stops this way.
+An older host has neither member, and with extensions stop-if-idle never stops it.
 Call `api.reportWork?.(…)`, with the `?.`, so that the extension
 still loads there; `api.stopClaimed` is then `undefined`, which reads as false.
 
@@ -456,7 +530,7 @@ Types live in `IncomingCommand` (`src/modules/fleet-types.ts`).
 | `request-workspace-file` | `path`, `corrId?` | → `workspace-file-snapshot` (≤5000 lines, with `truncated`, or `error`) |
 | `cancel-subagent` | `name`, `corrId?` | → `cancel-subagent-result`. The only way to stop a subagent that lives inside a child. |
 | `panel-request` | `op`, `params?`, `corrId?` | → `panel-response`, via the same `runPanelOp` the WebUI runs in-process (§3). |
-| `update-request` | `request`, `corrId` | → `update-response`. A switch's request from the install's host (`src/update/quiesce.ts`). `{op: 'quiesce', to, waitMs}` quiesces the child under the switch's reason for `to`. Then it waits up to `waitMs` for the child's turns to end. A `waitMs` under a second still waits up to a second, agent-framework's least. The answer says whether the child drained, which agents hold a turn, and how many scripts run outside a turn. It carries `operatorHold`, with its `reason` if it has one, when the child was already quiesced under another reason. It carries `inFlight` when the child has work in flight beside the framework's drained, and names that work: where the answer reads drained, turn work that the child's own idle check still counts, such as a text the framework refused that it holds for the next; a session switch; an operator's work; a credential action; subagent runs. For a child whose quiesce was ended meanwhile, the answer says that it can't be counted. `{op: 'resume'}` ends the switch's quiesce, and leaves any other. A host also sends `{op: 'resume'}` at its own start to each child that it adopted, since a stop during a switch's try can leave a child holding the switch's quiesce. A request that the child can't read is answered `ok: false`, with why. |
+| `update-request` | `request`, `corrId` | → `update-response`. A switch's request from the install's host (`src/update/quiesce.ts`). `{op: 'quiesce', to, waitMs, since?}` quiesces the child under the switch's reason for `to`. `since` is when the agent armed the update that asks; a person's Restart sends none, and neither does an older host. Then it waits up to `waitMs` for the child's turns to end. A `waitMs` under a second still waits up to a second, agent-framework's least. The answer says whether the child drained, which agents hold a turn, and how many scripts run outside a turn. It carries `operatorHold`, with its `reason` if it has one, when the child was already quiesced under another reason. It carries `inFlight` when the child has work in flight beside the framework's drained, and names that work: where the answer reads drained, turn work that the child's own idle check still counts, such as a text the framework refused that it holds for the next; a session switch; an operator's work; a credential action; subagent runs; work that a recipe extension reports (§1.3), with the extension's name and since when. For a child whose quiesce was ended meanwhile, the answer says that it can't be counted. `{op: 'resume'}` ends the switch's quiesce, and leaves any other. A host also sends `{op: 'resume'}` at its own start to each child that it adopted, since a stop during a switch's try can leave a child holding the switch's quiesce. A request that the child can't read is answered `ok: false`, with why. |
 
 ### 2.2 Child → parent
 

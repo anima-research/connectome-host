@@ -32,7 +32,10 @@ const heldProcessing = {
 const gathering = {
   name: 'gathering',
   async start() {},
-  async stop() {},
+  async stop() {
+    writeFileSync(join(dataDir, 'module-stopping'), '');
+    while (existsSync(join(dataDir, 'hold-module-stop'))) await Bun.sleep(10);
+  },
   getTools: () => [],
   async handleToolCall() { return { success: false, error: 'no tools' }; },
   async onProcess() { return {}; },

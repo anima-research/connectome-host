@@ -142,7 +142,6 @@ export interface WebUiAppRef {
   branchState: BranchState;
   switchSession(id: string): Promise<unknown>;
   switching?: boolean;
-  idleStopping?: boolean;
 }
 
 export interface WebUiModuleConfig {
@@ -451,6 +450,7 @@ interface SharedServerState {
   bindGeneration: number;
   pendingFleetRequests: Map<string, { clientId: number; kind: string; expiresAt: number }>;
   clientWork: { open: number; askedAt: number };
+  refusing: boolean;
 }
 
 let sharedServer: SharedServerState | null = null;
@@ -540,6 +540,7 @@ export class WebUiModule implements Module {
       callLedgerDetacher: null,
       pendingFleetRequests: new Map(),
       clientWork: { open: 0, askedAt: -Infinity },
+      refusing: false,
       childRecipeCache: new Map(),
       autoStartRecords: null,
       bindGeneration: 0,
@@ -614,6 +615,10 @@ export class WebUiModule implements Module {
 
   clientAskedAt(): number { return sharedServer?.clientWork.askedAt ?? -Infinity; }
 
+  refuseFromNowOn(): void {
+    if (sharedServer) sharedServer.refusing = true;
+  }
+
   private underWay<T>(work: Promise<T>): Promise<T> {
     const { clientWork } = sharedServer!;
     clientWork.open += 1;
@@ -634,6 +639,7 @@ export class WebUiModule implements Module {
     if (!sharedServer) return;
     const ss = sharedServer;
     ss.app = app;
+    ss.refusing = false;
     ss.interrupts = new TurnInterrupts((agentName, reason) => app.framework.abortInference(agentName, reason));
 
     ss.fleetEventDetacher?.();
@@ -1103,7 +1109,7 @@ export class WebUiModule implements Module {
     // session it mints; an observer's 'debug' scope isn't enough.
     if (isRetrievalTraceRoute && !operatorAuthenticated) return this.unauthorized(true);
 
-    if (sharedServer!.app?.idleStopping) {
+    if (sharedServer!.refusing) {
       return Response.json({ error: STOPPING }, { status: 503 });
     }
 
@@ -1851,6 +1857,12 @@ export class WebUiModule implements Module {
       return;
     }
 
+    if (sharedServer?.refusing && parsed.type !== 'ping') {
+      const { corrId } = parsed as { corrId?: string };
+      this.send(client, refusalReply(parsed, (what) => `${what} refused: ${STOPPING}`) ??
+        { type: 'error', ...(corrId === undefined ? {} : { corrId }), message: STOPPING });
+      return;
+    }
     if (!sharedServer?.app) {
       // A Release's not-ready is tied to its frame, so its answer row ends on it.
       this.send(client, parsed.type === 'release-provider-wait'
@@ -1860,12 +1872,6 @@ export class WebUiModule implements Module {
     }
     const app = sharedServer.app;
     if (parsed.type === 'ping') return;
-    if (app.idleStopping) {
-      const { corrId } = parsed as { corrId?: string };
-      this.send(client, refusalReply(parsed, (what) => `${what} refused: ${STOPPING}`) ??
-        { type: 'error', ...(corrId === undefined ? {} : { corrId }), message: STOPPING });
-      return;
-    }
     if (!parsed.type.startsWith('request-') && parsed.type !== 'subscribe-peek') sharedServer.clientWork.askedAt = performance.now();
     const refused = switchRefusalFor(app, parsed) ?? sessionRefusalFor(app, parsed) ?? switchQuiesceRefusalFor(app, parsed) ??
       releaseQuiesceRefusalFor(app, parsed);

@@ -195,7 +195,6 @@ interface AppContext {
    */
   bootTraces?: BootTraceHold;
   stopping?: boolean;
-  idleStopping?: boolean;
   extensionWork?: ExtensionWork;
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;

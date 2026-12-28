@@ -1,7 +1,8 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassthroughStrategy } from '@animalabs/context-manager';
 import type { ExtensionApi } from '../../src/extensions.ts';
+import { selfRestart } from '../../src/self-restart.ts';
 
 let loads = 0;
 
@@ -38,6 +39,13 @@ export function register(api: ExtensionApi, config: Record<string, unknown>): vo
       if (due !== null) {
         void work(due);
         due = null;
+      }
+      if (existsSync(at('arm-restart')) && !selfRestart.isArmed()) {
+        selfRestart.arm(String(config.dir), { requestedAt: new Date().toISOString(), reason: 'fixture restart' });
+      }
+      if (existsSync(at('ask-held')) && !existsSync(at('held-by'))) {
+        mark('held-by.tmp', JSON.stringify(selfRestart.heldBy()));
+        renameSync(at('held-by.tmp'), at('held-by'));
       }
       if (existsSync(at(`start-${this.review}`)) && !existsSync(at(`${this.review}-started`))) void work(this.review);
     }, 5);
