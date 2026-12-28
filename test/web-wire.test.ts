@@ -116,6 +116,33 @@ describe("the page's wire", () => {
     expect(wire.fullAuthority()).toBe(false);
   });
 
+  test('a page the host has detached is not full-authority until the next welcome on the same connection', async () => {
+    const { host, wire } = connect(null);
+    await until("the full client's welcome", () => wire.fullAuthority());
+    for (const ws of host.sockets) ws.send(JSON.stringify({ type: 'host-detached' }));
+    await until('the detach', () => !wire.fullAuthority());
+    expect(wire.status()).toBe('open');
+    expect(wire.observerState()).toBe('none');
+    for (const ws of host.sockets) ws.send(JSON.stringify({ type: 'welcome' }));
+    await until('the next welcome', () => wire.fullAuthority());
+  });
+
+  test('send says whether an open socket took the frame', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    cleanups.push(() => warn.mockRestore());
+    const { host, wire } = connect(null);
+    expect(wire.send({ type: 'ping' })).toBe(false);
+    await until('the connection', () => wire.status() === 'open' && host.sockets.size === 1);
+    expect(wire.send({ type: 'ping' })).toBe(true);
+    for (const ws of host.sockets) ws.close();
+    await until('the drop', () => wire.status() === 'reconnecting');
+    expect(wire.send({ type: 'ping' })).toBe(false);
+    await until('the reconnect', () => wire.status() === 'open');
+    expect(wire.send({ type: 'ping' })).toBe(true);
+    wire.close();
+    expect(wire.send({ type: 'ping' })).toBe(false);
+  });
+
   test('a page that closes its wire is no longer full-authority, at once', async () => {
     const { wire } = connect(null);
     await until("the full client's welcome", () => wire.fullAuthority());

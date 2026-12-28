@@ -3,6 +3,7 @@ import { createStore, produce } from 'solid-js/store';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { createWireClient, type WireClient } from './wire';
+import { operatorFrame, sendFromComposer, unsentNote } from './composer-send';
 import { createTreeStore, type StreamSource, type UiNode } from './tree';
 import { TreeSidebar } from './TreeSidebar';
 import { joinNewest, type HistoryInfo } from './transcript';
@@ -150,6 +151,9 @@ export function App() {
   const [perAgentCost, setPerAgentCost] = createSignal<PerAgentCost[]>([]);
   const [callLedger, setCallLedger] = createSignal<CallLedgerSnapshot | null>(null);
   const [draft, setDraft] = createSignal('');
+  const [unsent, setUnsent] = createSignal<string | null>(null);
+  // An edit ends the note for good, also when the same text is typed again.
+  createEffect(() => { if (draft().trim() !== unsent()) setUnsent(null); });
   type PanelMode = 'stream' | 'usage' | 'branches';
   const [focusedId, setFocusedId] = createSignal<string | null>(null);
   const [focusedNode, setFocusedNode] = createSignal<UiNode | null>(null);
@@ -1339,36 +1343,16 @@ export function App() {
   const submit = (): void => {
     const text = draft().trim();
     if (!text) return;
-    setDraft('');
-    if (text.startsWith('/')) {
-      if (text === '/clear' || text.startsWith('/clear ')) {
-        setMessages(produce((arr) => { arr.length = 0; }));
-        setStreamLines([]);
-        return;
-      }
-      wire.send({ type: 'command', command: text });
+    if (text === '/clear' || text.startsWith('/clear ')) {
+      setDraft('');
+      setMessages(produce((arr) => { arr.length = 0; }));
+      setStreamLines([]);
       return;
     }
-    const route = parseRoute(text);
-    if (route) {
-      setMessages(produce((arr) => arr.push({
-        id: nextMessageId(),
-        participant: 'user',
-        text: `→ @${route.childName}: ${route.content}`,
-        timestamp: Date.now(),
-      })));
-      queueScroll();
-      wire.send({ type: 'route-to-child', childName: route.childName, content: route.content });
-      return;
-    }
-    setMessages(produce((arr) => arr.push({
-      id: nextMessageId(),
-      participant: 'user',
-      text,
-      timestamp: Date.now(),
-    })));
+    const { frame, row } = operatorFrame(text);
+    if (!sendFromComposer(wire, { setDraft, setUnsent }, text, frame) || row === null) return;
+    setMessages(produce((arr) => arr.push({ id: nextMessageId(), participant: 'user', text: row, timestamp: Date.now() })));
     queueScroll();
-    wire.send({ type: 'user-message', content: text });
   };
 
   const interrupt = (): void => {
@@ -1585,6 +1569,9 @@ export function App() {
               draft={draft()}
               onPick={(cmd) => setDraft(cmd + ' ')}
             />
+            <Show when={unsentNote(wire, unsent(), draft())}>
+              {(note) => <div role="status" class="mb-2 text-xs text-amber-300">{note()}</div>}
+            </Show>
             <div class="flex gap-2">
               <textarea
                 class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-base md:text-sm"
@@ -1920,6 +1907,7 @@ function handleServerMessage(
       hooks.setBranchesList(msg.branches, msg.currentId);
       return;
     case 'session-changed':
+    case 'host-detached':
       return;
     case 'inbound-trigger': {
       hooks.appendMessage({
@@ -2781,16 +2769,6 @@ function lineStyleClass(style?: string): string {
     case 'system': return 'text-neutral-300';
     default: return 'text-neutral-300';
   }
-}
-
-function parseRoute(input: string): { childName: string; content: string } | null {
-  const trimmed = input.trimStart();
-  if (!trimmed.startsWith('@') || trimmed.startsWith('@@')) return null;
-  const m = /^@([a-zA-Z0-9_.-]+)(?::|\s)\s*([\s\S]+)$/.exec(trimmed);
-  if (!m) return null;
-  const content = m[2]!.trim();
-  if (!content) return null;
-  return { childName: m[1]!, content };
 }
 
 marked.setOptions({ async: false, breaks: false, gfm: true });

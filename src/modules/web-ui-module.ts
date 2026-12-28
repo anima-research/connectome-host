@@ -448,6 +448,9 @@ interface SharedServerState {
   childRecipeCache: Map<string, { name: string; description?: string; version?: string; agentModel?: string }>;
   autoStartRecords: Promise<void> | null;
   bindGeneration: number;
+  /** From announceDetached() until `app` is unbound or bound anew: `app` is
+   *  stopping and takes no message, so no client is welcomed to it. */
+  detaching: boolean;
   pendingFleetRequests: Map<string, { clientId: number; kind: string; expiresAt: number }>;
   clientWork: { open: number; askedAt: number };
   refusing: boolean;
@@ -544,6 +547,7 @@ export class WebUiModule implements Module {
       childRecipeCache: new Map(),
       autoStartRecords: null,
       bindGeneration: 0,
+      detaching: false,
       app: null,
       treeAggregator: null,
       fleetEventDetacher: null,
@@ -593,6 +597,17 @@ export class WebUiModule implements Module {
     console.log(`[webui] listening on ${webUiHttpUrl(host, boundPort)}`);
   }
 
+  /** Tells every full client that its operator frames aren't taken until its
+   *  next welcome, and holds every welcome back until setApp(). A client
+   *  between two welcomes is told too: its page still goes by the first. */
+  announceDetached(): void {
+    if (!sharedServer) return;
+    sharedServer.detaching = true;
+    for (const client of sharedServer.clients.values()) {
+      if (client.auth === 'full') this.send(client, { type: 'host-detached' });
+    }
+  }
+
   async stop(): Promise<void> {
     if (!sharedServer) return;
     sharedServer.fleetEventDetacher?.();
@@ -601,7 +616,10 @@ export class WebUiModule implements Module {
     sharedServer.messageListenerDetacher = null;
     sharedServer.treeAggregator?.dispose();
     sharedServer.treeAggregator = null;
+    // A switch has said so already; any other stop hasn't.
+    this.announceDetached();
     sharedServer.app = null;
+    sharedServer.detaching = false;
   }
 
   listeningUrl(): string | null {
@@ -639,6 +657,7 @@ export class WebUiModule implements Module {
     if (!sharedServer) return;
     const ss = sharedServer;
     ss.app = app;
+    ss.detaching = false;
     ss.refusing = false;
     ss.interrupts = new TurnInterrupts((agentName, reason) => app.framework.abortInference(agentName, reason));
 
@@ -3008,11 +3027,12 @@ export class WebUiModule implements Module {
   }
 
   private async sendWelcome(client: ClientState): Promise<void> {
-    if (!sharedServer?.app) return;
+    if (!sharedServer?.app || sharedServer.detaching) return;
     if (client.auth === 'pending') return;
 
     const generation = sharedServer.bindGeneration;
-    const current = (): boolean => !!sharedServer?.app && sharedServer.bindGeneration === generation;
+    const current = (): boolean =>
+      !!sharedServer?.app && !sharedServer.detaching && sharedServer.bindGeneration === generation;
     const autoStartRecords = sharedServer.autoStartRecords;
     if (autoStartRecords) await autoStartRecords;
     if (!current()) return;
