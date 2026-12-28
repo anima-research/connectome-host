@@ -77,6 +77,7 @@ for (const [hold, what] of [
   ['wake-gap', "a subagent's end, with its wake a loop pass behind,"],
   ['command', "an operator's command still at work, as /update check reading the registry,"],
   ['credential', 'a credential action still at work, as a refresh asked of the credential monitor,'],
+  ['extension', 'work that an extension reports'],
 ] as const) {
   test.concurrent(`${what} holds the restart back, though every agent reads idle`, async () => {
     const { dir, result, output } = await runFixture('held', hold);
