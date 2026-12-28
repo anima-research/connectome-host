@@ -5,8 +5,11 @@ import { join } from 'node:path';
 import { loadRecipe, validateRecipe, type Recipe } from '../src/recipe.js';
 import {
   loadExtensions,
+  extensionAtWork,
+  extensionsWithoutReport,
   freshStrategies,
   emptyExtensionRegistry,
+  newExtensionWork,
   isBuiltinStrategyType,
 } from '../src/extensions.js';
 import { buildFrameworkStrategy } from '../src/framework-strategy.js';
@@ -142,6 +145,52 @@ describe('loadExtensions', () => {
     expect(registry.modules.length).toBe(1);
     expect(registry.modules[0]!.extensionName).toBe('zk');
     expect(registry.modules[0]!.config).toEqual({ marker: 'hello' });
+  });
+
+  test('reportWork collects every function of every load, also from an extension that registers nothing else', async () => {
+    const path = writeExtension('work.mjs', `
+      let loads = 0;
+      export function register(api) {
+        const load = ++loads;
+        api.reportWork(() => 0);
+        api.reportWork(() => (load === 1 ? globalThis.__firstLoadWork ?? 0 : 0));
+      }
+    `);
+    const recipe = validateRecipe(baseRecipe({ extensions: { a: { kind: 'module', path } } }));
+    const work = newExtensionWork();
+    expect(extensionsWithoutReport(['a'], work)).toEqual(['a']);
+    for (let load = 0; load < 2; load++) {
+      const registry = await loadExtensions(recipe, work);
+      expect([registry.strategies.size, registry.modules.length]).toEqual([0, 0]);
+    }
+    expect(extensionsWithoutReport(['a'], work)).toEqual([]);
+    expect(work.loaded.map((each) => each.reporters.length)).toEqual([2, 2]);
+    expect(extensionAtWork(work)).toBeNull();
+    try {
+      (globalThis as { __firstLoadWork?: number }).__firstLoadWork = 1;
+      expect(extensionAtWork(work)).toBe('a');
+    } finally {
+      delete (globalThis as { __firstLoadWork?: number }).__firstLoadWork;
+    }
+  });
+
+  test('stopClaimed follows the host for every load, and reportWork takes only a function', async () => {
+    const path = writeExtension('claim.mjs', `
+      export function register(api, config) {
+        config.apis.push(api);
+        api.reportWork(config.bad ? 0 : () => 0);
+      }
+    `);
+    const apis: Array<{ stopClaimed: boolean }> = [];
+    const work = newExtensionWork();
+    const recipeWith = (config: object) => ({ ...validateRecipe(baseRecipe()), extensions: { a: { kind: 'module', path, config } } }) as unknown as Recipe;
+    await loadExtensions(recipeWith({ apis }), work);
+    await loadExtensions(recipeWith({ apis }), work);
+    expect(apis.map((api) => api.stopClaimed)).toEqual([false, false]);
+    work.stopClaimed = true;
+    expect(apis.map((api) => api.stopClaimed)).toEqual([true, true]);
+    await expect(loadExtensions(recipeWith({ apis, bad: true }), work)).rejects.toThrow(/extension "a": reportWork requires a function/);
+    expect(extensionsWithoutReport(['a'], work)).toEqual(['a']);
   });
 
   test('freshStrategies builds a strategy per call and refuses a registered factory that returns one again', async () => {

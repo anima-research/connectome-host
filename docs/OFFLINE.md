@@ -127,8 +127,8 @@ the job. Keep maintenance exclusive until copying and verification finish.
 
 Check [DEPLOYMENTS](./DEPLOYMENTS.md) and [the idle-stop protocol,
 §1.2](./fleet-protocol.md#12-idle-stop-socket) before scheduling. For
-example, `conversations` is refused; a judge rule or MCPL heartbeat server
-can keep a host busy indefinitely. A clean stop doesn't guarantee delivery
+example, `conversations` is refused; a judge rule
+keeps a host busy indefinitely. A clean stop doesn't guarantee delivery
 of every event. Use an independently supervised clean stop where needed.
 
 Only `stop-if-idle` returns 3 for `busy` (still serving). It returns 2 for

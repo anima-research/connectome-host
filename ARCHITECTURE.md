@@ -100,8 +100,8 @@ three, and in practice is how headless residents are operated.
    logs, and the chosen runtime.
 
 **Switching sessions** (`/session switch`) stops the framework and runs
-`createFramework()` again against the new store, which loads the recipe's
-extensions again once the framework before has stopped, reusing the same Membrane,
+`createFramework()` again against the new store, with the recipe's extensions
+loaded again once the framework before has stopped, reusing the same Membrane,
 adapter, settings, ledger, quota meter and agent name. The WebUI's HTTP/WS
 server is a process-level singleton and survives the switch.
 
@@ -145,7 +145,8 @@ A recipe is JSON; the full key set is typed and validated by one schema in
   runtime paths (data dirs, workspace mounts) resolve against the CWD.
 - **Extensions.** `extensions` maps names to local modules that register
   extra context strategies or framework modules; they run in-process against
-  the host's own `@animalabs/*` copies.
+  the host's own `@animalabs/*` copies. Each can report its own work, for
+  `connectome stop-if-idle` (docs/fleet-protocol.md §1.3).
 
 ## Providers
 

@@ -117,6 +117,27 @@ async function connect(): Promise<{ send: (msg: object) => void; next: (what: st
 }
 
 describe("the web UI's own entry during a session switch", () => {
+  test('a command begun before the switch counts as under way for the module the switched-to framework has', async () => {
+    let settle!: () => void;
+    const app = { ...hostApp({}, false), switchSession: () => new Promise<void>((resolve) => { settle = resolve; }) };
+    Object.assign(app.sessionManager, { createSession: () => ({ id: 's3', name: 'third' }) });
+    webUiModule.setApp(app as never);
+    const client = await connect();
+    try {
+      const next = new WebUiModule({ port: 0, host: '127.0.0.1' });
+      await next.start({} as ModuleContext);
+      expect(next.clientWorkUnderWay()).toBe(0);
+      client.send({ type: 'command', command: '/session new', corrId: 'switch' });
+      await client.next('the command\'s answer', (r) => r.corrId === 'switch');
+      expect(next.clientWorkUnderWay()).toBe(1);
+      settle();
+      await Bun.sleep(20);
+      expect(next.clientWorkUnderWay()).toBe(0);
+    } finally {
+      client.close();
+    }
+  }, TEST_MS);
+
   test("a rollback is refused in its own reply form while the server holds the switching app, gets the not-ready answer once the old module has stopped, and reaches no framework", async () => {
     const rollbacks: unknown[] = [];
     const app = hostApp({ rollbackToMessage: async (...args: unknown[]) => { rollbacks.push(args); return {}; } }, true);
