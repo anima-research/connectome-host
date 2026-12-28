@@ -572,6 +572,33 @@ test.concurrent('a line still arriving on ipc.sock is busy, command; once it is 
   }
 }, 20_000);
 
+test.concurrent('a workspace read over ipc.sock is busy, command, until it is answered, and doesn\'t restart the 500 ms of quiet', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const ipc = await ipcClient(host);
+    await ipc.next((e) => e.phase === 'ready', 'ready');
+    await Bun.sleep(700);
+    host.hold('read');
+    for (const [read, answer] of [
+      ['request-workspace-mounts', 'workspace-mounts-snapshot'], ['request-workspace-tree', 'workspace-tree-snapshot'],
+      ['request-workspace-file', 'workspace-file-snapshot'],
+    ] as const) {
+      ipc.send({ type: read, corrId: read, mount: 'notes', path: 'notes/a.txt' });
+      await host.until(() => host.has('reached-read'), read);
+      expect((await askOnceQuiet(host)).reply, read).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'command' });
+      unlinkSync(join(host.dir, 'reached-read'));
+      host.release('read');
+      await ipc.next((e) => e.type === answer, answer);
+      if (read !== 'request-workspace-file') host.hold('read');
+    }
+    expect((await ask(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
 test.concurrent('an armed self-restart is busy for stop-if-idle, and the restart keeps its own exit', async () => {
   const host = start();
   try {

@@ -179,7 +179,9 @@ connection carries one request line and gets one answer line, then closes:
   doesn't need a turn to have happened first. The host keeps serving and
   arms nothing.
 - `command` covers a line the current `ipc.sock` client has begun and not
-  yet ended with its newline, as well as a command being handled.
+  yet ended with its newline, as well as a command being handled, a workspace
+  read included. A read doesn't restart the 500 ms of quiet, but one that never
+  ends, as on a hung mount, keeps the host busy for as long.
   `processing` is an event queued through `pushEvent` and not yet finished:
   from its `process:received` trace, which agent-framework emits as the event
   is queued, to its `process:completed`, except a `tool-result`, which can end

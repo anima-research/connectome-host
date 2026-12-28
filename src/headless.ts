@@ -1079,15 +1079,12 @@ export async function runHeadless(
           log(`malformed JSON line dropped (${(err as Error).message}): ${line.slice(0, 200)}`);
           continue;
         }
-        const counted = idleStopEnabled && !READS_THAT_LEAVE_THE_HOST_QUIET.has(parsed?.type);
-        if (counted) {
-          commandsInFlight += 1;
-          idleStopQuietSince = 0;
-        }
+        commandsInFlight += 1;
+        if (!READS_THAT_LEAVE_THE_HOST_QUIET.has(parsed?.type)) idleStopQuietSince = 0;
         dispatchCommand(parsed, socket).catch((err: unknown) => {
           log(`dispatchCommand threw: ${String(err)}`);
         }).finally(() => {
-          if (counted) commandsInFlight -= 1;
+          commandsInFlight -= 1;
         });
       }
     });
