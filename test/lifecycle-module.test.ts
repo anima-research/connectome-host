@@ -13,7 +13,7 @@ import {
 
 const T0 = new Date('2026-10-20T12:00:00.000Z');
 
-function setup(opts: { headless?: boolean; cooldownMinutes?: number; now?: () => Date; state?: SelfRestartState; dataDir?: string } = {}) {
+function setup(opts: { headless?: boolean; cooldownMinutes?: number; now?: () => Date; monotonic?: () => number; state?: SelfRestartState; dataDir?: string } = {}) {
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), 'self-restart-'));
   const state = opts.state ?? new SelfRestartState('boot-a');
   if (opts.headless !== false) state.attachHeadless();
@@ -22,6 +22,7 @@ function setup(opts: { headless?: boolean; cooldownMinutes?: number; now?: () =>
     timeZone: 'UTC',
     state,
     now: opts.now ?? (() => T0),
+    ...(opts.monotonic ? { monotonic: opts.monotonic } : {}),
     hostVersion: '9.9.9',
     ...(opts.cooldownMinutes !== undefined ? { cooldownMinutes: opts.cooldownMinutes } : {}),
   });
@@ -213,5 +214,105 @@ describe('LifecycleModule', () => {
     const { module } = setup();
     const result = await module.handleToolCall({ id: 'c', name: 'reboot', input: {} } as ToolCall);
     expect(result.success).toBe(false);
+  });
+  test('a return recorded after now holds the cooldown for one cooldown from the host\'s start, no more and no less', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_LAST_FILE), JSON.stringify({
+      bootId: 'boot-a', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z', backAt: '2026-10-20T12:00:00Z', cleanExit: true,
+    }));
+    let mono = 0;
+    const at = (iso: string, upMinutes: number) => { mono = 0; const m = setup({ dataDir, now: () => new Date(iso), monotonic: () => mono }).module; mono = upMinutes * 60_000; return m; };
+    // The clock reads two hours before the recorded return: refused for one cooldown from start, saying so.
+    const early = await at('2026-10-20T10:05:00Z', 0).handleToolCall(call({ reason: 'probe' }));
+    expect(early.success).toBe(false);
+    expect(early.error).toBe("Nothing was armed: the last self-restart's return is recorded at 2026-10-20T12:00:00.000+00:00 [UTC], after now, so the cooldown counts from this host's start, and restarts are at least 10 minutes apart. The next one can be asked for from 2026-10-20T10:15:00.000+00:00 [UTC].");
+    const upEleven = await at('2026-10-20T10:16:00Z', 11).handleToolCall(call({ reason: 'probe' }));
+    expect(upEleven.success).toBe(true);
+    expect(String(upEleven.data)).toStartWith("The last self-restart's return is recorded at 2026-10-20T12:00:00.000+00:00 [UTC], after now, so the cooldown between restarts was counted from this host's start, and has passed. Restart armed at");
+    // By a clock that didn't move, the refusal stands as before.
+    const within = await at('2026-10-20T12:09:00Z', 0).handleToolCall(call({ reason: 'probe' }));
+    expect(within.success).toBe(false);
+    expect(within.error).toContain('came back at 2026-10-20T12:00:00.000+00:00 [UTC], and restarts are at least 10 minutes apart. The next one can be asked for from 2026-10-20T12:10:00.000+00:00 [UTC]');
+    const after = await at('2026-10-20T12:11:00Z', 0).handleToolCall(call({ reason: 'probe' }));
+    expect(after.success).toBe(true);
+    expect(String(after.data)).toStartWith('Restart armed at');
+  });
+
+  test('a return this host stamped with a clock ahead, stepped back after, still holds its cooldown by uptime', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-z', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));
+    let clock = new Date('2026-10-20T12:00:00Z');
+    let mono = 0;
+    const { module, ctx } = setup({ dataDir, now: () => clock, monotonic: () => mono });
+    await module.start(ctx);
+    expect(JSON.parse(readFileSync(join(dataDir, SELF_RESTART_LAST_FILE), 'utf-8')).backAt).toBe('2026-10-20T12:00:00.000Z');
+    // NTP steps the clock back two hours; one minute of uptime has passed.
+    clock = new Date('2026-10-20T10:01:00Z'); mono = 60_000;
+    const soon = await module.handleToolCall(call({ reason: 'probe' }));
+    expect(soon.success).toBe(false);
+    expect(soon.error).toContain('after now, so the cooldown counts from this host\'s start');
+    expect(soon.error).toContain('from 2026-10-20T10:10:00.000+00:00 [UTC]');
+    clock = new Date('2026-10-20T10:11:00Z'); mono = 11 * 60_000;
+    expect((await module.handleToolCall(call({ reason: 'probe' }))).success).toBe(true);
+  });
+
+  test('once the clock passes the recorded return, the uptime floor still decides, and the wording says so', async () => {
+    // The return stamped at 12:00 with the clock 2 h ahead; 125 minutes later the clock reads 12:05.
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-z', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));
+    let clock = new Date('2026-10-20T12:00:00Z');
+    let mono = 0;
+    const { module, ctx } = setup({ dataDir, now: () => clock, monotonic: () => mono });
+    await module.start(ctx);
+    clock = new Date('2026-10-20T12:05:00Z'); mono = 125 * 60_000;
+    const late = await module.handleToolCall(call({ reason: 'probe' }));
+    expect(late.success).toBe(true);
+    expect(String(late.data)).toStartWith("The last self-restart's return is recorded at 2026-10-20T12:00:00.000+00:00 [UTC], so the cooldown between restarts was counted from this host's start, and has passed. Restart armed at");
+    // A return stamped 5 minutes ahead and the clock stepped back 5 minutes: at +6 real minutes the floor decides, and the refusal says so.
+    const dir2 = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dir2, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-y', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));
+    let clock2 = new Date('2026-10-20T12:05:00Z');
+    let mono2 = 0;
+    const second = setup({ dataDir: dir2, now: () => clock2, monotonic: () => mono2 });
+    await second.module.start(second.ctx);
+    clock2 = new Date('2026-10-20T12:06:00Z'); mono2 = 6 * 60_000;
+    const six = await second.module.handleToolCall(call({ reason: 'probe' }));
+    expect(six.success).toBe(false);
+    expect(six.error).toBe("Nothing was armed: the last self-restart's return is recorded at 2026-10-20T12:05:00.000+00:00 [UTC], so the cooldown counts from this host's start, and restarts are at least 10 minutes apart. The next one can be asked for from 2026-10-20T12:10:00.000+00:00 [UTC].");
+  });
+
+  test('a host back from its own self-restart, on a steady clock, is refused and armed in the plain words, to the millisecond', async () => {
+    // Built at monotonic 0 and 12:00:00.000; start() stamps the return 400 ms later on both clocks, as the framework's build takes.
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-z', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));
+    let clock = new Date('2026-10-20T12:00:00.000Z');
+    let mono = 0;
+    const { module, ctx } = setup({ dataDir, now: () => clock, monotonic: () => mono });
+    clock = new Date('2026-10-20T12:00:00.400Z'); mono = 400;
+    await module.start(ctx);
+    clock = new Date('2026-10-20T12:05:00.400Z'); mono = 5 * 60_000 + 400;
+    const within = await module.handleToolCall(call({ reason: 'probe' }));
+    expect(within.success).toBe(false);
+    expect(within.error).toBe("Nothing was armed: the host's last self-restart came back at 2026-10-20T12:00:00.400+00:00 [UTC], and restarts are at least 10 minutes apart. The next one can be asked for from 2026-10-20T12:10:00.400+00:00 [UTC].");
+    clock = new Date('2026-10-20T12:11:00.400Z'); mono = 11 * 60_000 + 400;
+    const after = await module.handleToolCall(call({ reason: 'probe' }));
+    expect(after.success).toBe(true);
+    expect(String(after.data)).toStartWith('Restart armed at');
+  });
+
+  test('a session switch builds a new module on the same state, and the host\'s start stays where it was', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'lifecycle-clock-'));
+    writeFileSync(join(dataDir, SELF_RESTART_FILE), JSON.stringify({ bootId: 'boot-z', pid: 1, requestedBy: 'agent', reason: 'earlier', requestedAt: '2026-10-20T11:59:00Z', hostVersion: '9.9.9', exitedAt: '2026-10-20T11:59:30Z' }));
+    const state = new SelfRestartState('boot-s'); state.attachHeadless();
+    let clock = new Date('2026-10-20T12:00:00Z');
+    let mono = 0;
+    const first = setup({ dataDir, state, now: () => clock, monotonic: () => mono });
+    await first.module.start(first.ctx);
+    // The clock steps back two hours. Twenty minutes up, the session switches: a second module on the same state.
+    clock = new Date('2026-10-20T10:20:00Z'); mono = 20 * 60_000;
+    const switched = setup({ dataDir, state, now: () => clock, monotonic: () => mono });
+    await switched.module.start(switched.ctx);
+    clock = new Date('2026-10-20T10:22:00Z'); mono = 22 * 60_000;
+    expect((await switched.module.handleToolCall(call({ reason: 'probe' }))).success).toBe(true);
   });
 });
