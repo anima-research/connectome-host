@@ -466,10 +466,15 @@ The host POSTs to four URLs:
 
 | URL | Says |
 |---|---|
-| `<url>` | Working. Sent every `everyMs` (default 60000, 10000 at least) |
+| `<url>` | Working. Sent every `everyMs` (default 60000, 10000 at least, a day at most) |
 | `<url>/fail` | Up, but unable to work: sent in place of the above while an alert that stops the host is open |
 | `<url>/start` | The host started. Sent once per process, not per session |
-| `<url>/stop` | A clean shutdown |
+| `<url>/stop` | A clean shutdown: a stop signal, a quit from the console, an idle stop, or a batch run that finished |
+
+The state goes on the end of the URL's path. A slash at the end of the path is
+dropped (`https://w.example/ping/` reports to `/ping`, `/ping/fail` and so
+on), and a query stays after the state (`/ping/fail?k=v`). A URL with a
+username or password in it is refused; use `token`.
 
 Two kinds of watcher take these. An inference gateway that watches its agents
 takes them at its beacon address, with the agent's gateway token as `token`
@@ -486,14 +491,25 @@ the host it watches.
 
 - An `ops:alert` of a kind in `failOn` is open. The default is the kinds
   outage notices reply to: `hard-down`, `quota-spent`, `auth-expired`,
-  `auth-rejected`, `auth-login-required`, `provider-hold`. A warning such as
-  `auth-expiring`, or one MCPL server being down, does not count unless you
-  add it: `"failOn": ["hard-down", "mcpl-down", …]` replaces the list.
-- Work has been waiting for `stallMs` (default 30 minutes) while the framework
-  emitted no trace of any kind, reported as `stalled`. A resident with nothing
-  to do is not stalled, however long it is quiet. A single tool call that runs
-  longer than `stallMs` in silence is: raise `stallMs` for a resident that
-  makes such calls, or set it to `0` to turn the check off.
+  `auth-rejected`, `auth-login-required` (and `provider-hold`, which outage
+  notices list and the framework no longer emits). A warning such as
+  `auth-expiring`, or one MCPL server being down, does not count unless you add it:
+  `"failOn": ["hard-down", "mcpl-down", …]` replaces the list. The alerts
+  counted are those of the recipe's own agent, of its MCPL servers (an
+  `mcpl-down` closes when that server reconnects) and of the provider
+  credential. A subagent's alert is not counted: it is that subagent's
+  condition, and the host goes on working. The credential's condition belongs
+  to the process, so it is still reported after a session switch.
+- An agent has been mid-turn for `stallMs` (default 30 minutes), inferring,
+  streaming or waiting on a tool, while the framework emitted no trace of any
+  kind. This is reported as `stalled`: a provider stream that hangs without a
+  byte, or a tool call that never returns. A resident with nothing to do is
+  not stalled, however long it is quiet. A single tool call that runs longer
+  than `stallMs` in silence is: raise `stallMs` for a resident that makes such
+  calls, or set it to `0` to turn the check off.
+- A session switch stopped the old session and no new one has been running
+  for a minute, reported as `no-session`: the switch failed, and the host is
+  up with nothing in it.
 
 A wedged event loop needs no check of its own: the timer stops with it.
 
@@ -504,7 +520,15 @@ that report for the same agent apart.
 
 A watcher that cannot be reached costs one log line per outage
 (`[beacon] the watcher at … did not take a report`) and nothing else: reports
-go on, and nothing the agent does waits for them.
+go on, and nothing the agent does waits for them. Reports go out one at a
+time, so a slow one is never overtaken by the next.
+
+A watcher that answers and refuses (a 4xx: a wrong token, a wrong path, an
+instance it will not enrol) is a different case. It may never have taken a
+report from this host, and a watcher that learns of a host from its first
+report would then tell nobody when the host goes down. The host raises its own
+`beacon-refused` alert, once, which outage notices carry to the status
+channels, and clears it when a report is taken.
 
 ---
 

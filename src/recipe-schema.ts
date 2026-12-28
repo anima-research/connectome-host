@@ -1815,15 +1815,16 @@ const notices = z.strictObject({
 const beaconUrl = text('an http(s) URL').refine((s) => {
   try {
     const url = new URL(s);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '' && !url.hash;
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '' && !url.hash && !url.username && !url.password;
   } catch {
     return false;
   }
 }, takes('an http(s) URL'));
 const beacon = z.strictObject({
   url: beaconUrl,
-  token: nonBlankText().optional(),
-  everyMs: numberWhere('a number of milliseconds, 10000 or more', (v) => v >= 10_000).optional(),
+  token: textWhere('a non-blank string with no control characters (a line break, say)',
+    (s) => s.trim() !== '' && !/[\u0000-\u001f\u007f]/.test(s)).optional(),
+  everyMs: numberWhere('a number of milliseconds, from 10000 to 86400000 (a day)', (v) => v >= 10_000 && v <= 86_400_000).optional(),
   instance: textWhere('1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit',
     (s) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s)).optional(),
   failOn: noticeList().optional(),
@@ -2181,14 +2182,21 @@ const modulesShape = {
    * - `token` — sent as `Authorization: Bearer` (for a gateway: the agent's
    *   gateway token, e.g. `"${ANTHROPIC_API_KEY}"` on a host whose key slot
    *   holds it). Left out, the URL itself is the secret.
-   * - `everyMs` — how often to report (default 60000, 10000 at least).
+   * - `everyMs` — how often to report (default 60000, 10000 at least, a day
+   *   at most).
    * - `instance` — tells this host apart from another reporting for the same
    *   agent.
    * - `failOn` — the alert kinds that mean "cannot work" (default: the kinds
    *   outage notices reply to: hard-down, spent quota, a dead or rejected
-   *   login, a provider hold).
-   * - `stallMs` — also report failure once work has waited this long with no
-   *   trace of any kind (default 1800000; 0 turns it off).
+   *   login). Counted for the host's own agent, its MCPL servers and its
+   *   credential; a subagent's alert is not the host's condition.
+   * - `stallMs` — also report failure (`stalled`) once an agent has been
+   *   mid-turn this long with no trace of any kind (default 1800000; 0 turns
+   *   it off).
+   *
+   * A path's trailing slash is dropped and a query stays after the state.
+   * A watcher that answers a report with a 4xx raises the host's own
+   * `beacon-refused` alert, since it may not know the host exists.
    *
    * Only alert kinds, the host's version and the interval are sent.
    */

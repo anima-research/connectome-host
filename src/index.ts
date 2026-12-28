@@ -71,7 +71,7 @@ import { FLEET_BEGIN_ENV, FLEET_CHILD_ENV, waitToBeListed } from './fleet-begin.
 import { FleetModule, type FleetModuleConfig } from './modules/fleet-module.js';
 import { ActivityModule } from './modules/activity-module.js';
 import { NoticesModule } from './modules/notices-module.js';
-import { beaconFor, stopBeacon } from './beacon.js';
+import { beaconFor, detachBeacon, stopBeacon } from './beacon.js';
 import { noticeHomeDirectory } from './modules/notice-home.js';
 import { randomUUID } from 'node:crypto';
 import { SubscriptionGcModule } from './modules/subscription-gc-module.js';
@@ -643,7 +643,13 @@ agents: [agentConfig],
       noticesModule.setFramework(framework);
     }
     // One beacon per process: a session switch points it at the new framework, and it goes on reporting.
-    const beacon = beaconFor(modules.beacon, (startedWith ??= readHostVersions()).host.version);
+    const beacon = beaconFor(modules.beacon, (startedWith ??= readHostVersions()).host.version, {
+      agentName,
+      credential: () => {
+        const kind = credentials?.snapshot().kind;
+        return kind === undefined || kind === 'ok' ? null : kind;
+      },
+    });
     beacon?.setFramework(framework);
     beacon?.start();
     if (activityModule) {
@@ -679,6 +685,7 @@ agents: [agentConfig],
 
     return framework;
   } catch (error) {
+    detachBeacon();
     await stopAfterFailedSetup(framework, onCleanupStopFailed);
     throw error;
   }
@@ -864,6 +871,7 @@ async function runPiped(app: AppContext) {
       await mkdir(dir, { recursive: true }).catch(() => {});
       await Promise.all(serverIds.map((id) => appendMcplLogLine(dir, id, now, BATCH_MCPL_LOG_NOTE)));
     }
+    await stopBeacon();
     await stopFramework(app.framework);
     const webUiUrl = getWebUiModule(app.framework)?.listeningUrl();
     if (webUiUrl) console.log(batchWebUiNotice(webUiUrl));
@@ -1390,6 +1398,8 @@ async function main() {
       return switchSessionSteps(this, {
         stopOld: async () => {
           handleExport(this);
+          // Between the two sessions the beacon follows neither; a switch that fails leaves it saying so.
+          detachBeacon();
           await stopForSessionSwitch(this.framework, id);
         },
         make: async (onCleanupStopFailed) => {
@@ -1402,7 +1412,12 @@ async function main() {
           this.framework = next;
           this.frameworkSessionId = id;
           this.onFrameworkReplaced?.();
-          await startFramework(next, null);
+          try {
+            await startFramework(next, null);
+          } catch (error) {
+            detachBeacon();
+            throw error;
+          }
           this.userMessageCount = 0;
           resetBranchState(this.branchState);
           setupSynesthete(this);

@@ -290,6 +290,8 @@ export interface LiveSetup {
   agent?: { model?: unknown; maxTokens?: unknown; thinking?: unknown; proseRouting?: unknown; cacheTtl?: unknown; contextBudgetTokens?: unknown };
   modules?: readonly string[];
   wake?: boolean;
+  /** The liveness beacon reports: it is the host's own, not a framework module, so the module list leaves it out. */
+  beacon?: boolean;
 }
 
 export function setupFacts(recipe: RecipeLike, live: LiveSetup = {}): BugReportFacts['setup'] {
@@ -313,6 +315,7 @@ export function setupFacts(recipe: RecipeLike, live: LiveSetup = {}): BugReportF
   if (live.modules) {
     named = [...new Set(live.modules.filter((name) => LIVE_MODULE_NAMES.has(name)))].sort();
     if (live.wake) named = ['wake', ...named];
+    if (live.beacon) named = [...named, 'beacon'].sort();
     custom = live.modules.filter((name) => !LIVE_MODULE_NAMES.has(name)).length;
   } else {
     named = BUILT_IN_MODULES.filter((name) => Object.hasOwn(modules, name) && enabled(modules[name]));

@@ -482,6 +482,7 @@ describe('unknown keys', () => {
     ['modules.instructions', base({ modules: { instructions: {}, workspace: { mounts: [{ name: 'instructions', path: './i', mode: 'read-only' }] } } })],
     ['modules.notices', base({ modules: { notices: {} } })],
     ['modules.notices.reply', base({ modules: { notices: { reply: {} } } })],
+    ['modules.beacon', base({ modules: { beacon: { url: 'https://w.example/beacon' } } })],
     ['modules.history', base({ modules: { history: {} } })],
     ['modules.history.semantic', base({ modules: { history: { semantic: { url: 'https://e.example' } } } })],
     ['modules.selfRestart', base({ modules: { selfRestart: {} } })],
@@ -496,8 +497,8 @@ describe('unknown keys', () => {
     ['inferenceBounds.progressBounds', base({ inferenceBounds: { progressBounds: {} } })],
   ];
 
-  test('each of the 31 closed sections refuses an unknown key in one form, naming it and the keys it takes', () => {
-    expect(closed).toHaveLength(31);
+  test('each of the 32 closed sections refuses an unknown key in one form, naming it and the keys it takes', () => {
+    expect(closed).toHaveLength(32);
     for (const [at, recipe] of closed) {
       expect(() => validateRecipe(recipe)).not.toThrow();
       const target = at.replace(/\[(\d+)\]/g, '.$1').split('.').reduce<Record<string, unknown>>(

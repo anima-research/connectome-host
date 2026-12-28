@@ -1,13 +1,25 @@
-import { describe, expect, test } from 'bun:test';
-import { Beacon, DEFAULT_FAIL_ON, type BeaconConfig } from '../src/beacon.js';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AgentFramework } from '@animalabs/agent-framework';
+import { AutobiographicalStrategy } from '@animalabs/context-manager';
+import type { NormalizedResponse, StreamEvent, YieldingStream } from '@animalabs/membrane';
+import { Beacon, DEFAULT_FAIL_ON, NO_SESSION_GRACE_MS, reportUrls, type BeaconConfig, type BeaconDeps } from '../src/beacon.js';
 import { validateRecipe } from '../src/recipe.js';
 
 type Listener = (event: Record<string, unknown>) => void;
 
-/** What a beacon needs of a framework: traces, and a queue depth for the processing follower. */
+/** What a beacon needs of a framework: traces, a queue depth for the processing follower, the agents' state, and somewhere to raise an alert. */
 function fakeFramework(replayed: Array<Record<string, unknown>> = []) {
   const listeners = new Set<Listener>();
+  const raised: Array<{ kind: string; agent: string; message: string }> = [];
+  const agent = { state: { status: 'idle' } };
   return {
+    agent,
+    raised,
+    getAllAgents: () => [agent],
+    notifyOpsAlert(kind: string, agentName: string, message: string) { raised.push({ kind, agent: agentName, message }); },
     onTrace(listener: Listener, options?: { replay?: boolean }) {
       if (options?.replay) for (const event of replayed) listener(event);
       listeners.add(listener);
@@ -19,7 +31,11 @@ function fakeFramework(replayed: Array<Record<string, unknown>> = []) {
   };
 }
 
-function rig(config: Partial<BeaconConfig> = {}, answer: () => Response | Promise<Response> = () => new Response('{"ok":true}')) {
+function rig(
+  config: Partial<BeaconConfig> = {},
+  answer: (url: string) => Response | Promise<Response> = () => new Response('{"ok":true}'),
+  deps: BeaconDeps = {},
+) {
   const sent: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
   const logs: string[] = [];
   const clock = { t: 1_800_000_000_000 };
@@ -28,14 +44,16 @@ function rig(config: Partial<BeaconConfig> = {}, answer: () => Response | Promis
   const beacon = new Beacon({ url: 'https://gate.example/gate/beacon', ...config }, '0.34.0', {
     fetch: (async (url: string, init: RequestInit) => {
       sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) });
-      return answer();
+      return answer(url);
     }) as unknown as typeof fetch,
     now: () => clock.t,
     log: (line) => { logs.push(line); },
     every: (ms, run) => { everyMs = ms; tick = run; return () => { tick = null; }; },
+    agentName: 'kr',
+    ...deps,
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { beacon, sent, logs, clock, settle, tick: async () => { tick?.(); await settle(); }, ticking: () => tick !== null, everyMs: () => everyMs };
+  return { beacon, sent, logs, clock, settle, tick: async () => { await settle(); tick?.(); await settle(); }, ticking: () => tick !== null, everyMs: () => everyMs };
 }
 
 const alert = (kind: string, agentName = 'kr') => ({ type: 'ops:alert', kind, agentName, message: 'never sent anywhere' });
@@ -57,15 +75,34 @@ describe('liveness beacon', () => {
     expect(r.logs).toEqual([]);
   });
 
-  test('without a token sends no authorization, and never reports more often than every 10 s', async () => {
-    const r = rig({ url: 'https://hc.example/ping/uuid-secret/', everyMs: 1 });
+  test('without a token sends no authorization, and reports no more often than every 10 s nor less than daily', async () => {
+    const r = rig({ url: 'https://hc.example/ping/uuid-secret', everyMs: 1 });
     r.beacon.start();
     await r.settle();
     await r.tick();
     expect(r.everyMs()).toBe(10_000);
-    expect(r.sent.map((s) => s.url)).toEqual(['https://hc.example/ping/uuid-secret/start', 'https://hc.example/ping/uuid-secret/']);
+    expect(r.sent.map((s) => s.url)).toEqual(['https://hc.example/ping/uuid-secret/start', 'https://hc.example/ping/uuid-secret']);
     expect(r.sent[0].headers.authorization).toBeUndefined();
     expect(r.sent[0].body).toEqual({ everyMs: 10_000, version: '0.34.0', alerts: [] });
+
+    // Past 2^31-1 ms a timer fires at once, over and over; a day is the most.
+    const slow = rig({ everyMs: 2 ** 31 });
+    slow.beacon.start();
+    expect(slow.everyMs()).toBe(86_400_000);
+  });
+
+  test('the four addresses share one path: a trailing slash is not part of it and a query stays after the state', () => {
+    const plain = { ok: 'https://w.example/gate/beacon', fail: 'https://w.example/gate/beacon/fail', start: 'https://w.example/gate/beacon/start', stop: 'https://w.example/gate/beacon/stop' };
+    expect(reportUrls('https://w.example/gate/beacon')).toEqual(plain);
+    expect(reportUrls('https://w.example/gate/beacon/')).toEqual(plain);
+    expect(reportUrls('https://w.example/gate/beacon//')).toEqual(plain);
+    expect(reportUrls('https://w.example/ping?k=v')).toEqual({
+      ok: 'https://w.example/ping?k=v', fail: 'https://w.example/ping/fail?k=v',
+      start: 'https://w.example/ping/start?k=v', stop: 'https://w.example/ping/stop?k=v',
+    });
+    expect(reportUrls('http://10.0.0.5:8484')).toEqual({
+      ok: 'http://10.0.0.5:8484/', fail: 'http://10.0.0.5:8484/fail', start: 'http://10.0.0.5:8484/start', stop: 'http://10.0.0.5:8484/stop',
+    });
   });
 
   test('reports fail while an alert that stops the host is open, with its kind and never its message', async () => {
@@ -79,20 +116,51 @@ describe('liveness beacon', () => {
     expect(paths(r.sent).at(-1)).toBe('/');
     fw.emit(alert('quota-spent'));
     fw.emit(alert('hard-down'));
-    fw.emit(alert('hard-down', 'helper'));
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/fail');
     expect(r.sent.at(-1)!.body.alerts).toEqual(['hard-down', 'quota-spent']);
     expect(JSON.stringify(r.sent)).not.toContain('never sent anywhere');
     fw.emit(alert('quota-spent-clear'));
-    fw.emit({ type: 'inference:completed', agentName: 'kr' });   // hard-down has no clear: a turn that ran ends it
     await r.tick();
-    expect(r.sent.at(-1)!.body.alerts).toEqual(['hard-down']);   // the helper's is still open
-    fw.emit({ type: 'inference:turn_ended', agentName: 'helper' });
+    expect(r.sent.at(-1)!.body.alerts).toEqual(['hard-down']);
+    fw.emit({ type: 'inference:completed', agentName: 'helper' });  // another agent's turn says nothing of this one's
+    expect(r.beacon.failing()).toEqual(['hard-down']);
+    fw.emit({ type: 'inference:turn_ended', agentName: 'kr' });     // hard-down has no clear: a turn that ran ends it
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/');
     expect(DEFAULT_FAIL_ON).toContain('hard-down');
     expect(DEFAULT_FAIL_ON).not.toContain('mcpl-down');
+  });
+
+  test("a subagent's alert is not the host's: it would stay open once the subagent is gone", () => {
+    const r = rig();
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    fw.emit(alert('hard-down', 'helper-7'));
+    fw.emit(alert('quota-spent', 'helper-7'));
+    expect(r.beacon.failing()).toEqual([]);
+    fw.emit(alert('hard-down', ''));                             // one that names no agent is the host's
+    expect(r.beacon.failing()).toEqual(['hard-down']);
+
+    // A beacon told no agent name counts every agent's, as it has no way to choose.
+    const any = rig({}, undefined, { agentName: undefined });
+    const fw2 = fakeFramework();
+    any.beacon.setFramework(fw2 as never);
+    fw2.emit(alert('hard-down', 'helper-7'));
+    expect(any.beacon.failing()).toEqual(['hard-down']);
+  });
+
+  test('a component alert is open under its id and closes when that server reconnects or is added again', () => {
+    const r = rig({ failOn: ['mcpl-down'] });
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    fw.emit(alert('mcpl-down', 'zulip'));
+    fw.emit(alert('mcpl-down', 'gitlab'));
+    expect(r.beacon.failing()).toEqual(['mcpl-down']);
+    fw.emit({ type: 'mcpl:server-reconnected', serverId: 'zulip' });
+    expect(r.beacon.failing()).toEqual(['mcpl-down']);          // gitlab is still down
+    fw.emit({ type: 'module:added', moduleName: 'gitlab' });
+    expect(r.beacon.failing()).toEqual([]);
   });
 
   test('failOn chooses the kinds; alerts open before the beacon attached are replayed', async () => {
@@ -104,16 +172,20 @@ describe('liveness beacon', () => {
     expect(r.sent.at(-1)!.body.alerts).toEqual(['mcpl-down']);
   });
 
-  test('reports stalled once work has waited stallMs with no trace, and not for an idle host', async () => {
+  test('reports stalled once a turn has gone stallMs with no trace, and not for an idle host', async () => {
     const r = rig({ stallMs: 60_000 });
     const fw = fakeFramework();
     r.beacon.setFramework(fw as never);
     r.beacon.start();
     r.clock.t += 10 * 60_000;
     await r.tick();
-    expect(paths(r.sent).at(-1)).toBe('/');                     // nothing waits: quiet is not a stall
+    expect(paths(r.sent).at(-1)).toBe('/');                     // nothing under way: quiet is not a stall
+    // The framework's order: the event is done with at dispatch, and the turn it started runs on.
     const work = { type: 'external-message' };
     fw.emit({ type: 'process:received', processEvent: work });
+    fw.agent.state.status = 'streaming';
+    fw.emit({ type: 'inference:started', agentName: 'kr' });
+    fw.emit({ type: 'process:completed', processEvent: work });
     r.clock.t += 59_000;
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/');
@@ -121,42 +193,79 @@ describe('liveness beacon', () => {
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/fail');
     expect(r.sent.at(-1)!.body.alerts).toEqual(['stalled']);
-    fw.emit({ type: 'inference:started', agentName: 'kr' });    // any trace: it moves again
+    fw.emit({ type: 'inference:tokens', agentName: 'kr' });     // any trace: it moves again
     await r.tick();
     expect(paths(r.sent).at(-1)).toBe('/');
+    fw.agent.state.status = 'waiting_for_tools';                // a tool that says nothing for stallMs reads the same
+    fw.emit({ type: 'tool:started', agentName: 'kr' });
     r.clock.t += 60_000;
-    fw.emit({ type: 'process:completed', processEvent: work });
+    expect(r.beacon.failing()).toEqual(['stalled']);
+    fw.agent.state.status = 'idle';
+    fw.emit({ type: 'inference:completed', agentName: 'kr' });
     r.clock.t += 10 * 60_000;
     await r.tick();
-    expect(paths(r.sent).at(-1)).toBe('/');                     // the work is done: quiet again
+    expect(paths(r.sent).at(-1)).toBe('/');                     // the turn is over: quiet again
+
+    // An event received and not yet dispatched counts too: no agent has it yet.
+    fw.emit({ type: 'process:received', processEvent: { type: 'external-message' } });
+    r.clock.t += 60_000;
+    expect(r.beacon.failing()).toEqual(['stalled']);
 
     const off = rig({ stallMs: 0 });
     const fw2 = fakeFramework();
     off.beacon.setFramework(fw2 as never);
     off.beacon.start();
-    fw2.emit({ type: 'process:received', processEvent: { type: 'external-message' } });
+    fw2.agent.state.status = 'streaming';
     off.clock.t += 24 * 3_600_000;
     await off.tick();
     expect(paths(off.sent).at(-1)).toBe('/');
   });
 
-  test('a session switch follows the new framework and drops what was open on the old one', async () => {
+  test("a session switch follows the new framework; the credential's condition is the process's and carries over", async () => {
+    let credential: string | null = null;
+    const r = rig({}, undefined, { credential: () => credential });
+    const first = fakeFramework();
+    r.beacon.setFramework(first as never);
+    r.beacon.start();
+    first.emit(alert('hard-down'));
+    credential = 'auth-expired';                                // the monitor said so once, on the first framework
+    first.emit(alert('auth-expired'));
+    expect(r.beacon.failing()).toEqual(['auth-expired', 'hard-down']);
+    const second = fakeFramework();
+    r.beacon.detach();
+    r.beacon.setFramework(second as never);
+    expect(first.listeners.size).toBe(0);
+    expect(r.beacon.failing()).toEqual(['auth-expired']);       // nothing on the new framework would close the old hard-down
+    first.emit(alert('quota-spent'));
+    expect(r.beacon.failing()).toEqual(['auth-expired']);
+    credential = 'auth-expiring';                               // a warning is not in failOn
+    expect(r.beacon.state()).toBe('ok');
+    credential = null;
+    second.emit(alert('quota-spent'));
+    expect(r.beacon.state()).toBe('fail');
+    await r.settle();
+    expect(paths(r.sent)).toEqual(['/start']);                  // one start per process, not per session
+  });
+
+  test('a switch that never brings up its session is reported as no-session, after a grace a working switch fits in', async () => {
     const r = rig();
     const first = fakeFramework();
     r.beacon.setFramework(first as never);
     r.beacon.start();
     first.emit(alert('hard-down'));
-    expect(r.beacon.state()).toBe('fail');
-    const second = fakeFramework();
-    r.beacon.setFramework(second as never);
+    r.beacon.detach();
     expect(first.listeners.size).toBe(0);
-    expect(r.beacon.state()).toBe('ok');
-    first.emit(alert('quota-spent'));
-    expect(r.beacon.state()).toBe('ok');
-    second.emit(alert('quota-spent'));
-    expect(r.beacon.state()).toBe('fail');
-    await r.settle();
-    expect(paths(r.sent)).toEqual(['/start']);                  // one start per process, not per session
+    await r.tick();
+    expect(paths(r.sent).at(-1)).toBe('/');                     // between sessions, and the old one's alerts went with it
+    r.clock.t += NO_SESSION_GRACE_MS;
+    await r.tick();
+    expect(paths(r.sent).at(-1)).toBe('/fail');
+    expect(r.sent.at(-1)!.body.alerts).toEqual(['no-session']);
+    r.beacon.detach();                                          // a second failure does not restart the grace
+    expect(r.beacon.failing()).toEqual(['no-session']);
+    r.beacon.setFramework(fakeFramework() as never);
+    await r.tick();
+    expect(paths(r.sent).at(-1)).toBe('/');
   });
 
   test('a watcher that is down costs a log line per outage, and reports go on', async () => {
@@ -174,13 +283,54 @@ describe('liveness beacon', () => {
     expect(r.logs[0]).not.toContain('secret');
     up = true;
     await r.tick();
-    expect(r.logs).toEqual([r.logs[0], '[beacon] the watcher answers again']);
+    expect(r.logs).toEqual([r.logs[0], '[beacon] the watcher takes reports again']);
     expect(r.sent.length).toBe(4);
 
-    const refused = rig({}, () => new Response('{"error":"unknown gate token"}', { status: 401 }));
-    refused.beacon.start();
-    await refused.settle();
-    expect(refused.logs[0]).toContain('(HTTP 401)');
+    const broken = rig({}, () => new Response('bad gateway', { status: 502 }));
+    broken.beacon.start();
+    await broken.settle();
+    expect(broken.logs[0]).toContain('(HTTP 502)');
+  });
+
+  test('a watcher that refuses the reports may not know the host: the host raises its own alert, once, and clears it', async () => {
+    let status = 401;
+    const r = rig({ url: 'https://gate.example/gate/beacon?k=secret' }, () => new Response('{"error":"unknown gate token"}', { status }));
+    const fw = fakeFramework();
+    r.beacon.setFramework(fw as never);
+    r.beacon.start();
+    await r.settle();
+    await r.tick();
+    expect(fw.raised.map((a) => a.kind)).toEqual(['beacon-refused']);
+    expect(fw.raised[0].agent).toBe('kr');
+    expect(fw.raised[0].message).toContain('HTTP 401: it does not accept the token');
+    expect(fw.raised[0].message).toContain('may tell nobody if this host goes down');
+    expect(fw.raised[0].message).not.toContain('secret');
+    expect(r.logs).toEqual([`[beacon] ${fw.raised[0].message}`]);
+    fw.emit(alert('beacon-refused'));                           // its own alert never makes it report failure
+    expect(r.beacon.failing()).toEqual([]);
+    status = 200;
+    await r.tick();
+    expect(fw.raised.map((a) => a.kind)).toEqual(['beacon-refused', 'beacon-refused-clear']);
+    expect(r.logs.at(-1)).toBe('[beacon] the watcher takes reports again');
+
+    for (const [code, why] of [[404, 'it has nothing at that URL'], [409, 'it will not enrol this instance'], [400, 'it finds the report wrong']] as const) {
+      const other = rig({}, () => new Response('', { status: code }));
+      other.beacon.start();
+      await other.settle();
+      expect(other.logs[0]).toContain(`HTTP ${code}: ${why}`);
+    }
+  });
+
+  test('an error that quotes the token back is logged without it', async () => {
+    const token = 'gt_kr_first\ngt_kr_second';
+    const r = rig({ token }, () => { throw new TypeError(`Header 'authorization' has invalid value: 'Bearer ${token}'`); });
+    r.beacon.start();
+    await r.settle();
+    expect(r.logs.length).toBe(1);
+    expect(r.logs[0]).not.toContain('gt_kr_first');
+    expect(r.logs[0]).not.toContain('gt_kr_second');
+    expect(r.logs[0]).not.toContain('\n');
+    expect(r.logs[0]).toContain("'Bearer <token>'");
   });
 
   test('stop says stop, waits for it, and ends the reports; a beacon never started says nothing', async () => {
@@ -202,6 +352,33 @@ describe('liveness beacon', () => {
     await idle.beacon.stop();
     expect(idle.sent).toEqual([]);
   });
+
+  test('a report still on its way lands before the stop or not at all, and the timer sends one report at a time', async () => {
+    // The receiver takes each report when its answer is released, as a slow network would deliver it.
+    const landed: string[] = [];
+    const held: Array<() => void> = [];
+    const slow = (url: string) => new Promise<Response>((done) => {
+      held.push(() => { landed.push(new URL(url).pathname.replace('/gate/beacon', '') || '/'); done(new Response('ok')); });
+    });
+    const r = rig({}, slow);
+    r.beacon.start();
+    await r.settle();
+    await r.tick();                                             // start is still out: this tick sends nothing
+    expect(r.sent.length).toBe(1);
+    held.shift()!();
+    await r.settle();
+    await r.tick();                                             // an ok report, held on its way
+    expect(paths(r.sent)).toEqual(['/start', '/']);
+    const stopping = r.beacon.stop();
+    await r.settle();
+    expect(paths(r.sent)).toEqual(['/start', '/']);             // the stop waits for it
+    held.shift()!();
+    await r.settle();
+    expect(paths(r.sent)).toEqual(['/start', '/', '/stop']);
+    held.shift()!();
+    await stopping;
+    expect(landed).toEqual(['/start', '/', '/stop']);
+  });
 });
 
 describe('recipe modules.beacon validation', () => {
@@ -220,13 +397,98 @@ describe('recipe modules.beacon validation', () => {
       [{}, /modules\.beacon\.url/],
       [{ url: 'gate.example/beacon' }, /modules\.beacon\.url must be an http\(s\) URL/],
       [{ url: 'ftp://gate.example/beacon' }, /modules\.beacon\.url must be an http\(s\) URL/],
+      [{ url: 'https://user:pass@gate.example/beacon' }, /modules\.beacon\.url must be an http\(s\) URL/],
       [{ url: 'https://g.example/b', bogus: 1 }, /modules\.beacon has unknown key "bogus"/],
       [{ url: 'https://g.example/b', token: ' ' }, /modules\.beacon\.token/],
-      [{ url: 'https://g.example/b', everyMs: 5000 }, /everyMs must be a number of milliseconds, 10000 or more/],
+      [{ url: 'https://g.example/b', token: 'gt_a\ngt_b' }, /modules\.beacon\.token must be a non-blank string with no control characters/],
+      [{ url: 'https://g.example/b', token: 'gt_a\u0000' }, /modules\.beacon\.token/],
+      [{ url: 'https://g.example/b', everyMs: 5000 }, /everyMs must be a number of milliseconds, from 10000 to 86400000/],
+      [{ url: 'https://g.example/b', everyMs: 86_400_001 }, /everyMs must be a number of milliseconds, from 10000 to 86400000/],
       [{ url: 'https://g.example/b', instance: 'two words' }, /instance must be 1 to 64 letters/],
       [{ url: 'https://g.example/b', failOn: 'hard-down' }, /failOn must be a list of non-empty strings/],
       [{ url: 'https://g.example/b', stallMs: -1 }, /stallMs must be a number of milliseconds, 0 or more/],
     ];
     for (const [value, message] of bad) expect(() => validateRecipe(recipe(value))).toThrow(message);
+  });
+});
+
+describe('liveness beacon on a real framework', () => {
+  // A real framework's start and stop run past bun's 5 s default on a loaded host.
+  setDefaultTimeout(30_000);
+  let cleanup: (() => Promise<void>) | undefined;
+  afterEach(async () => { await cleanup?.(); cleanup = undefined; });
+
+  test('a turn whose provider stream hangs in silence is stalled, with the framework\'s own event order', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'beacon-'));
+    const response = {
+      content: [{ type: 'text', text: 'late' }], stopReason: 'end_turn', rawAssistantText: 'late', toolCalls: [], toolResults: [],
+      usage: { inputTokens: 10, outputTokens: 5 },
+      details: { raw: {}, stop: { reason: 'end_turn', wasTruncated: false }, model: { requested: 'test-model', actual: 'test-model' } },
+    } as unknown as NormalizedResponse;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let begun!: () => void;
+    const streaming = new Promise<void>((resolve) => { begun = resolve; });
+    const membrane = {
+      async complete() { return response; },
+      async stream() { return response; },
+      streamYielding(): YieldingStream {
+        let cancelled = false;
+        return {
+          async *[Symbol.asyncIterator](): AsyncGenerator<StreamEvent> {
+            begun();
+            await released;
+            if (cancelled) { yield { type: 'aborted', reason: 'user' } as StreamEvent; return; }
+            yield { type: 'block', event: { event: 'block_start', index: 0, block: { type: 'text' } } } as StreamEvent;
+            yield { type: 'tokens', content: 'late', meta: { type: 'text', visible: true, blockIndex: 0 } } as StreamEvent;
+            yield { type: 'block', event: { event: 'block_complete', index: 0, block: { type: 'text', content: 'late' } } } as StreamEvent;
+            yield { type: 'usage', usage: response.usage } as StreamEvent;
+            yield { type: 'complete', response } as StreamEvent;
+          },
+          provideToolResults() { throw new Error('Not waiting for tools'); },
+          cancel() { cancelled = true; },
+          isWaitingForTools: false,
+          pendingToolCallIds: [],
+        } as unknown as YieldingStream;
+      },
+    };
+    const framework = await AgentFramework.create({
+      storePath: join(dir, 'store'),
+      membrane: membrane as never,
+      agents: [{ name: 'main', model: 'test-model', systemPrompt: 'You are main.', strategy: new AutobiographicalStrategy({}) }],
+      modules: [],
+    });
+    cleanup = async () => { release(); await framework.stop(); rmSync(dir, { recursive: true, force: true }); };
+
+    const clock = { t: Date.now() };
+    const beacon = new Beacon({ url: 'https://gate.example/gate/beacon', stallMs: 60_000 }, null, {
+      fetch: (async () => new Response('ok')) as unknown as typeof fetch,
+      now: () => clock.t,
+      log: () => {},
+      every: () => () => {},
+      agentName: 'main',
+    });
+    beacon.setFramework(framework);
+    clock.t += 3_600_000;
+    expect(beacon.failing()).toEqual([]);                       // an hour idle is not a stall
+
+    framework.getAgent('main')!.getContextManager().addMessage('user', [{ type: 'text', text: 'hello' }]);
+    framework.nudgeAgent('main', 'test');
+    const idle = framework.runUntilIdle();
+    await streaming;
+    await new Promise((r) => setTimeout(r, 50));                // the dispatch that started the turn has finished by now
+    expect(framework.getAgent('main')!.state.status).not.toBe('idle');
+    clock.t += 59_000;
+    expect(beacon.failing()).toEqual([]);
+    clock.t += 1_000;
+    expect(beacon.failing()).toEqual(['stalled']);
+
+    release();
+    await idle;
+    expect(framework.getAgent('main')!.state.status).toBe('idle');
+    expect(beacon.failing()).toEqual([]);                       // it traced as it finished
+    clock.t += 3_600_000;
+    expect(beacon.failing()).toEqual([]);
+    await beacon.stop();
   });
 });
