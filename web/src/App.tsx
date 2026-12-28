@@ -27,7 +27,7 @@ import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
 import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
-import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, planHealthAlerts, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated } from './health-alerts';
+import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, applyHealthRead, markAlert, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated, writeAlert } from './health-alerts';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
 import { healthReadError } from '@conhost/web/health-lookup';
@@ -99,40 +99,22 @@ export function App() {
   const [quitConfirm, setQuitConfirm] = createSignal<string[] | null>(null);
 
   /** agent-framework sends no `hard-down-clear`, so a `hard-down` row leaves
-   *  only by a dismissal. */
+   *  the strip only by a dismissal. A dismissed row stays here, out of the
+   *  strip, until its problem ends or changes (staysDismissed). A reload
+   *  forgets it: the page can't tell whether a problem ended while it was
+   *  away, and one shown again costs less than a new one hidden. */
   const [opsAlerts, setOpsAlerts] = createSignal<Map<string, OpsAlert>>(new Map());
   const alertList = createMemo(() =>
     [...opsAlerts().values()].sort((a, b) => b.at - a.at));
+  const shownAlerts = createMemo(() => alertList().filter((a) => a.dismissed === undefined));
+  const dismissedAlerts = createMemo(() => alertList().filter((a) => a.dismissed !== undefined));
 
-  /** `planned`: a health read wrote the row's words (a provider-wait row
-   *  of its own); any other upsert (agent-framework's alert) marks the row
-   *  as not the planner's, and a read then keeps its words. `more.model`:
-   *  the model agent-framework's provider-wait trace names (a read keeps
-   *  it); `more.keepAt`: only the buttons changed, so the row keeps its
-   *  place in the strip. */
+  /** `bump`: the host raised the alert (writeAlert's `fired`). */
   const upsertOpsAlert = (
-    kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[], planned = false,
-    more: { model?: string; keepAt?: boolean } = {},
+    kind: string, agent: string, message: string, bump = true, actions?: CredentialAction[],
+    more: { model?: string; since?: number } = {},
   ): void => {
-    const key = `${agent}:${kind}`;
-    setOpsAlerts((prev) => {
-      const next = new Map(prev);
-      const existing = next.get(key);
-      const model = planned ? undefined : more.model ?? (bump ? undefined : existing?.model);
-      next.set(key, {
-        key,
-        kind,
-        agent,
-        message,
-        at: more.keepAt && existing ? existing.at : Date.now(),
-        count: existing ? existing.count + (bump ? 1 : 0) : 1,
-        scope: 'local',
-        ...(actions ? { actions } : existing?.actions ? { actions: existing.actions } : {}),
-        ...(planned ? { planned: true } : {}),
-        ...(model !== undefined ? { model } : {}),
-      });
-      return next;
-    });
+    setOpsAlerts((prev) => writeAlert(prev, { kind, agent, message, actions, ...more }, bump));
   };
   const removeOpsAlert = (key: string): void => {
     setOpsAlerts((prev) => {
@@ -141,6 +123,10 @@ export function App() {
       next.delete(key);
       return next;
     });
+  };
+
+  const markOpsAlert = (key: string, dismiss: boolean): void => {
+    setOpsAlerts((prev) => markAlert(prev, key, dismiss));
   };
 
   const applyOpsAlertTrace = (e: { [k: string]: unknown }): void => {
@@ -155,10 +141,13 @@ export function App() {
     // Release buttons may not name: they go until the next health read.
     // Its model is kept: a read offers that model's waits, and those that
     // alert on their own, on this row.
-    const data = e.data as { actions?: unknown; model?: unknown } | undefined;
+    const data = e.data as { actions?: unknown; model?: unknown; since?: unknown } | undefined;
     const actions = readActions(data?.actions);
-    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined), false,
-      kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {});
+    upsertOpsAlert(kind, agent, message, true, actions ?? (kind === PROVIDER_WAIT ? [] : undefined),
+      {
+        ...(kind === PROVIDER_WAIT && typeof data?.model === 'string' ? { model: data.model } : {}),
+        ...(typeof data?.since === 'number' ? { since: data.since } : {}),
+      });
   };
 
   const readActions = (raw: unknown): CredentialAction[] | undefined => {
@@ -191,8 +180,9 @@ export function App() {
     for (const k of CREDENTIAL_ALERT_KINDS) {
       const key = `${agent}:${k}`;
       if (k === kind) {
-        if (opsAlerts().get(key)?.message !== c.message) {
-          upsertOpsAlert(kind, agent, c.message ?? kind, false, c.actions);
+        const row = opsAlerts().get(key);
+        if (row?.message !== c.message || (c.since !== undefined && row?.since !== c.since)) {
+          upsertOpsAlert(kind, agent, c.message ?? kind, false, c.actions, { since: c.since });
         }
       } else {
         removeOpsAlert(key);
@@ -267,11 +257,14 @@ export function App() {
   /** Another session is shown: the provider-wait rows and Release answers
    *  were the last session's (their Release buttons name it, and an agent
    *  this session lacks would keep its row), so they go, and no earlier
-   *  click's answer writes a row; the next health read plans this one's. */
-  const dropProviderWaitRows = (): void => {
+   *  click's answer writes a row; the next health read plans this one's. A
+   *  dismissal was of the last session's problem too, but for the
+   *  credential's, which is the host's. */
+  const dropSessionRows = (): void => {
     latestReleases.forget();
     setOpsAlerts((prev) => {
-      const next = new Map([...prev].filter(([, a]) => a.kind !== PROVIDER_WAIT && a.kind !== PROVIDER_WAIT_RELEASED));
+      const next = new Map([...prev].filter(([, a]) => a.kind !== PROVIDER_WAIT && a.kind !== PROVIDER_WAIT_RELEASED &&
+        (a.dismissed === undefined || (CREDENTIAL_ALERT_KINDS as readonly string[]).includes(a.kind))));
       return next.size === prev.size ? prev : next;
     });
   };
@@ -287,13 +280,10 @@ export function App() {
 
   const reconcileHealthAlerts = (h: HealthSnapshot, welcomesWhenAsked: number): void => {
     applyCredentialState(h.credential, 'local');
-    const plan = planHealthAlerts(h, opsAlerts(), {
+    const opts = {
       canRelease: wire.fullAuthority(), shownSession: shownSession(), welcomedSinceAsked: welcomes !== welcomesWhenAsked,
-    });
-    for (const key of plan.remove) removeOpsAlert(key);
-    for (const u of plan.upsert) {
-      upsertOpsAlert(u.kind, u.agent, u.message, false, u.actions, u.planned === true, { keepAt: u.keepAt });
-    }
+    };
+    setOpsAlerts((prev) => applyHealthRead(prev, h, opts));
   };
 
   const loadHealth = async (force = false): Promise<void> => {
@@ -360,7 +350,10 @@ export function App() {
     const status = localUpdate();
     const request = status === null ? null : pageRequest(way, status);
     if (isObserver() || request === null) return;
-    openChat(null);
+    batch(() => {
+      openChat(null);
+      setMobilePane('main');
+    });
     wire.send(request);
   };
   const runUpdateWay = (way: UpdateWay): void => {
@@ -608,6 +601,8 @@ export function App() {
     }
     return false;
   };
+  // Phones: one pane at a time below md; what puts its result in the main pane switches to it.
+  const [mobilePane, setMobilePane] = createSignal<'main' | 'side'>('main');
   const [dryContext, setDryContext] = createSignal<DryContextData | null>(null);
 
   const [panelScope, setPanelScope] = createSignal<string>('local');
@@ -785,7 +780,7 @@ export function App() {
       clearMcpl();
       if (sidebarTab() === 'mcp') refreshMcpl();
       closePanel();
-      dropProviderWaitRows();
+      dropSessionRows();
     }
     if (msg.session.id !== shownSession()) dropWhatWasPrepared();
     setShownSession(msg.session.id);
@@ -882,7 +877,10 @@ export function App() {
     if (src.kind !== 'child-event-all' && src.kind !== 'child-event-agent') return false;
     const chat = childChat(src.childName);
     if (!chat || (src.kind === 'child-event-agent' && src.agentName !== chat.state()?.agent)) return false;
-    openChat(chat.name);
+    batch(() => {
+      openChat(chat.name);
+      setMobilePane('main');
+    });
     return true;
   };
 
@@ -1192,7 +1190,7 @@ export function App() {
   };
 
   return (
-    <div class="flex flex-col h-screen">
+    <div class="flex flex-col h-dvh">
       <Header
         welcome={welcome()}
         usage={usage()}
@@ -1223,8 +1221,8 @@ export function App() {
       </Show>
       <ReconnectBanner status={wire.status()} />
       <OpsAlertStrip
-        alerts={withReleaseGated(alertList(), wire.fullAuthority())}
-        onDismiss={removeOpsAlert}
+        alerts={withReleaseGated(shownAlerts(), wire.fullAuthority())}
+        onDismiss={(key) => markOpsAlert(key, true)}
         onAction={(alert, id) => {
           const release = providerWaitRelease(alert, id);
           if (release) releaseProviderWait(release, releasesUnreadableRecordsHold(id));
@@ -1284,8 +1282,12 @@ export function App() {
         onClose={() => { setOpenFile(null); setFileLoading(false); }}
       />
 
+      <div class="md:hidden flex border-b border-neutral-800 bg-neutral-900 text-xs font-mono">
+        <button type="button" aria-pressed={mobilePane() === 'main'} class={`flex-1 py-2 ${mobilePane() === 'main' ? 'text-neutral-100 border-b-2 border-cyan-600' : 'text-neutral-500'}`} onClick={() => setMobilePane('main')}>Chat / Context</button>
+        <button type="button" aria-pressed={mobilePane() === 'side'} class={`flex-1 py-2 ${mobilePane() === 'side' ? 'text-neutral-100 border-b-2 border-cyan-600' : 'text-neutral-500'}`} onClick={() => setMobilePane('side')}>Panels</button>
+      </div>
       <div class="flex flex-1 min-h-0">
-        <main class="flex-1 flex flex-col min-w-0">
+        <main class={`flex-1 flex-col min-w-0 md:flex ${mobilePane() === 'main' ? 'flex' : 'hidden'}`}>
           <ViewTabs
             view={mainView()}
             parent={parent}
@@ -1356,7 +1358,7 @@ export function App() {
             />
             <div class="flex gap-2">
               <textarea
-                class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-sm"
+                class="flex-1 bg-neutral-900 text-neutral-100 border border-neutral-800 rounded px-3 py-2 resize-none focus:outline-none focus:ring-1 focus:ring-neutral-600 font-mono text-base md:text-sm"
                 rows="2"
                 placeholder={blocked() ?? (shownChild() ? `Message ${shownChildName()}, or /help` : 'Type a message, /help, or @childname')}
                 value={shownBox().draft()}
@@ -1432,7 +1434,7 @@ export function App() {
             onRefreshLog={refreshOpLog}
           />
         </Show>
-        <aside class="w-96 xl:w-[30rem] border-l border-neutral-800 bg-neutral-950 shrink-0 flex flex-col">
+        <aside class={`w-full md:w-96 xl:w-[30rem] md:border-l border-neutral-800 bg-neutral-950 shrink-0 flex-col md:flex ${mobilePane() === 'side' ? 'flex' : 'hidden'}`}>
           <SidebarTabs
             current={sidebarTab()}
             onSelect={(tab) => {
@@ -1502,7 +1504,7 @@ export function App() {
                   onReset={(keys, persist) =>
                     wire.send({ type: 'settings-reset', scope: panelScope(), ...stampFor(panelScope(), settingsState()?.sessionId), ...(keys ? { keys } : {}), persist })}
                   onCancelTransition={() => wire.send({ type: 'settings-cancel-transition', scope: panelScope(), ...stampFor(panelScope(), settingsState()?.sessionId) })}
-                  onDryContext={(ctx) => { setDryContext(ctx as DryContextData); showView('dry'); }}
+                  onDryContext={(ctx) => batch(() => { setDryContext(ctx as DryContextData); showView('dry'); setMobilePane('main'); })}
                 />
               )}
             </Show>
@@ -1547,6 +1549,8 @@ export function App() {
               <HealthPanel
                 health={health()}
                 error={healthErr()}
+                dismissedAlerts={panelScope() === 'local' ? dismissedAlerts() : []}
+                onShowAlert={(key) => markOpsAlert(key, false)}
                 ledger={callLedger()?.rows}
                 onRefresh={() => void loadHealth(true)}
                 credential={credentialForScope()}
@@ -1787,13 +1791,13 @@ function Header(props: {
   };
 
   return (
-    <div class="border-b border-neutral-800 bg-neutral-950 px-4 py-2 flex items-center gap-3 text-sm">
-      <div class={`w-2 h-2 rounded-full ${statusColor()}`} title={props.status} />
-      <div class="font-semibold text-neutral-200">
+    <div class="border-b border-neutral-800 bg-neutral-950 px-4 py-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <div class={`w-2 h-2 shrink-0 rounded-full ${statusColor()}`} title={props.status} />
+      <div class="font-semibold text-neutral-200 min-w-0 max-w-[calc(100%-1.25rem)] truncate">
         {props.welcome?.recipe.name ?? 'connectome-host'}
       </div>
       <Show when={props.welcome?.session.name}>
-        <div class="text-neutral-500">
+        <div class="text-neutral-500 min-w-0 truncate">
           · {props.welcome!.session.name}
         </div>
       </Show>
@@ -1866,11 +1870,11 @@ function SidebarTabs(props: {
     { id: 'health', label: 'Health', title: 'Runtime settings, failures, quarantine' },
   ];
   return (
-    <div class="flex border-b border-neutral-800 bg-neutral-900/40 text-[11px]">
+    <div class="flex overflow-x-auto [scrollbar-width:none] border-b border-neutral-800 bg-neutral-900/40 text-[11px]">
       <For each={tabs}>{(t) => (
         <button
           type="button"
-          class={`flex-1 px-2 py-1.5 font-mono ${
+          class={`flex-1 px-1 xl:px-2 py-1.5 font-mono ${
             props.current === t.id
               ? 'text-neutral-100 bg-neutral-900 border-b border-cyan-700'
               : 'text-neutral-500 hover:text-neutral-300 hover:bg-neutral-900/60'

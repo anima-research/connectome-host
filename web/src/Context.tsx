@@ -196,7 +196,7 @@ export function ContextPanel(props: {
   };
 
   return (
-    <div class="p-2 text-[11px] font-mono text-neutral-300 space-y-3">
+    <div class="p-2 text-[11px] font-mono text-neutral-300 space-y-3 overflow-y-auto h-full">
       <div class="flex items-center justify-between">
         <span class="text-neutral-400">
           Context makeup{data()?.agent ? ` · ${data()!.agent}` : ''}
