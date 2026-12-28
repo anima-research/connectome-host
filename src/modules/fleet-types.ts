@@ -11,7 +11,7 @@ export type IncomingCommand =
    *  `from: 'console'` sends it as a console line, as batch mode's are, for a
    *  reader at a shell; without it, it comes as the host's IPC line, whose
    *  note tells the agent a plain-prose reply won't reach the sender. */
-  | { type: 'text'; content: string; from?: 'console' }
+  | { type: 'text'; content: string; from?: 'console'; corrId?: string }
   /** Run a slash command in the child's commands.ts handler. With a corrId,
    *  each output line carries it and a `command-done` ends the answer.
    *  `typed` is how the reader types the install's command in a shell, as
