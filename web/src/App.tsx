@@ -5,6 +5,7 @@ import DOMPurify from 'dompurify';
 import { createWireClient, type WireClient } from './wire';
 import { createTreeStore, type StreamSource, type UiNode } from './tree';
 import { TreeSidebar } from './TreeSidebar';
+import { joinNewest, type HistoryInfo } from './transcript';
 import { StreamPanel } from './Stream';
 import { formatStreamEvent, withStreamLines, type StreamLine } from '@conhost/web/stream-lines';
 import { UsagePanel } from './Usage';
@@ -134,7 +135,7 @@ export function App() {
   // replays the msg-enter fade on every token.
   const [messages, setMessages] = createStore<Message[]>([]);
   const [welcome, setWelcome] = createSignal<WelcomeMessage | null>(null);
-  const [historyInfo, setHistoryInfo] = createSignal<{ startIndex: number; totalCount: number } | null>(null);
+  const [historyInfo, setHistoryInfo] = createSignal<HistoryInfo | null>(null);
   const [historyLoading, setHistoryLoading] = createSignal(false);
   const [protoMismatch, setProtoMismatch] = createSignal<number | null>(null);
   let knownIds = new Set<string>();
@@ -913,32 +914,12 @@ export function App() {
     // be another session's: read the waits that hold this one's agents now.
     if (otherSession || firstWelcome) refreshLocalUpdate();
     const key = `${msg.session.id}/${msg.branch.id}`;
-    const entries = msg.messages.map(entryToMessage);
-
-    if (key !== welcomeKey) {
-      welcomeKey = key;
-      knownIds = new Set(entries.map((m) => m.id).filter((id) => !isSyntheticId(id)));
-      setMessages(entries);
-      setHistoryInfo({ startIndex: msg.history.startIndex, totalCount: msg.history.totalCount });
-      atBottom = true;
-      queueScroll();
-      return;
-    }
-
-    setMessages(produce((arr) => {
-      const kept = arr.filter(
-        (m) => typeof m.index === 'number' && m.index < msg.history.startIndex && !isSyntheticId(m.id),
-      );
-      arr.length = 0;
-      arr.push(...kept, ...entries);
-    }));
-    knownIds = new Set(
-      messages.map((m) => m.id).filter((id) => !isSyntheticId(id)),
-    );
-    setHistoryInfo((prev) => ({
-      startIndex: Math.min(prev?.startIndex ?? msg.history.startIndex, msg.history.startIndex),
-      totalCount: msg.history.totalCount,
-    }));
+    const next = joinNewest(messages, key === welcomeKey ? historyInfo() : null, msg.messages.map(entryToMessage), msg.history);
+    welcomeKey = key;
+    knownIds = new Set(next.rows.map((m) => m.id).filter((id) => !isSyntheticId(id)));
+    setMessages(next.rows);
+    setHistoryInfo(next.history);
+    if (!next.joined) atBottom = true;
     queueScroll();
   };
 
