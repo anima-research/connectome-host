@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { RESTART_EXIT_CODE, readMark } from '../src/update/contract.js';
 
 type Mode = 'update' | 'token-held-after-turn' | 'script-starts-in-quiesce' | 'switch-starts-in-quiesce' |
-  'operator-starts-in-quiesce' | 'credential-starts-in-quiesce' | 'stop-in-quiesce';
+  'operator-starts-in-quiesce' | 'credential-starts-in-quiesce' | 'extension-starts-in-quiesce' | 'extension-ends-in-quiesce' |
+  'script-ends-in-quiesce' | 'stop-in-quiesce';
 
 async function runFixture(mode: Mode) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'headless-self-update-')));
@@ -36,6 +37,7 @@ for (const [mode, what] of [
   ['switch-starts-in-quiesce', 'once a session switch that starts during its quiesce has ended'],
   ['operator-starts-in-quiesce', 'once an operator\'s work that starts during its quiesce has ended'],
   ['credential-starts-in-quiesce', 'once a credential action that starts during its quiesce has ended'],
+  ['extension-starts-in-quiesce', 'once work that an extension reports from its quiesce on has ended'],
 ] as const) {
   test(`an agent's own update restart writes the switch to the installed release and exits 75, with every agent idle, ${what}`, async () => {
     const { dir, result, output } = await runFixture(mode);
@@ -54,6 +56,20 @@ for (const [mode, what] of [
     if (mode === 'switch-starts-in-quiesce') expect(readFileSync(join(dir, 'started'), 'utf-8')).toBe('switch');
     if (mode === 'operator-starts-in-quiesce') expect(readFileSync(join(dir, 'started'), 'utf-8')).toBe('operator');
     if (mode === 'credential-starts-in-quiesce') expect(readFileSync(join(dir, 'started'), 'utf-8')).toBe('credential');
+    if (mode === 'extension-starts-in-quiesce') expect(readFileSync(join(dir, 'started'), 'utf-8')).toBe('extension');
+  }, 20_000);
+}
+
+for (const [mode, what] of [
+  ['extension-ends-in-quiesce', 'work that an extension reports'],
+  ['script-ends-in-quiesce', 'a background script'],
+] as const) {
+  test(`an armed update doesn't stop the host until ${what}, begun and ended inside its quiesce, has been over for 500 ms`, async () => {
+    const { dir, result, output } = await runFixture(mode);
+    expect({ code: result.code, signal: result.signal, output: result.code === RESTART_EXIT_CODE ? '' : output })
+      .toEqual({ code: RESTART_EXIT_CODE, signal: null, output: '' });
+    expect(Number(readFileSync(join(dir, 'quiet-for'), 'utf-8'))).toBeGreaterThanOrEqual(500);
+    expect(readMark(join(dir, 'install'))).toMatchObject({ to: '0.15.0', why: 'update' });
   }, 20_000);
 }
 
