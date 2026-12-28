@@ -1,1 +1,2 @@
 - **Operators:** `connectome stop-if-idle` goes on refusing a host whose notices home has failed, `notices-home-failed`, during a session switch and after it, also a switch that failed, until the host restarts. A switch starts a new home, which can work, and the host then answered `closed` although a notice from before might never have been sent (docs/fleet-protocol.md §1.2).
+- **Operators:** `connectome stop-if-idle` refuses a host with a fleet, `fleet`, at every point of a session switch. For part of one it answered `busy`, `switch` (docs/fleet-protocol.md §1.2).

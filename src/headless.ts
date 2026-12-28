@@ -648,9 +648,13 @@ export async function runHeadless(
   }
   const followers = [forwarding, idling];
   let record: RecordFeed | null = null;
+  // Asked as each framework comes: one that a session switch has stopped lists no modules.
+  const listsFleet = (): boolean => idleStopEnabled && app.framework.getModule('fleet') !== null;
+  let hasFleet = listsFleet();
   const followFramework = (): void => {
     if (app.framework === traced) return;
     traced = app.framework;
+    hasFleet = listsFleet();
     idleStopQuietSince = 0;
     processing?.stop();
     processing = idleStopEnabled ? followProcessing(traced) : null;
@@ -1174,7 +1178,7 @@ export async function runHeadless(
 
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
-    if (app.framework.getModule('fleet') !== null) return 'fleet';
+    if (hasFleet) return 'fleet';
     if (app.recipe.conversations !== undefined) return 'conversations';
     if (noticeHomeFailedInThisProcess()) return 'notices-home-failed';
     if (!app.switching && extensionsUnreported().length > 0) return 'extensions';

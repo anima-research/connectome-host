@@ -13,7 +13,7 @@ const EXTENSION = fileURLToPath(new URL('./fixtures/reporting-extension.ts', imp
 
 function start(
   reports: 'counter' | 'rejects' | 'nothing',
-  { modules, registers, prepare }: { modules?: Record<string, unknown>; registers?: 'notices'; prepare?: (dir: string) => void } = {},
+  { modules, registers, prepare }: { modules?: Record<string, unknown>; registers?: 'fleet' | 'notices'; prepare?: (dir: string) => void } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'extension-work-')));
   prepare?.(dir);
@@ -204,6 +204,27 @@ test('a notices home that failed in a session switch that failed too is refused 
     expect(await homeWorks(run.dir)).toBe(true);
     expect(await run.ask({ throughBusy: true })).toEqual(HOME_FAILED);
     expect(run.host.exitCode).toBeNull();
+  } finally {
+    await run.finish();
+  }
+}, 40_000);
+
+for (const [whose, setup] of [
+  ['a recipe\'s fleet', { modules: { fleet: true } }],
+  ['a fleet that an extension registers', { registers: 'fleet' }],
+] as const) test(`${whose} is refused on the real host before a session switch, after it, and while it has stopped the old fleet module and made no new one`, async () => {
+  const run = start('counter', setup);
+  const refused = { v: 1, id: 'req1', result: 'refused', reason: 'fleet' };
+  try {
+    await run.until('load-1');
+    expect(await run.ask()).toEqual(refused);
+    run.write('hold-reload');
+    const switched = run.command('/session new second');
+    await run.until('reloading');
+    expect(await run.ask()).toEqual(refused);
+    run.remove('hold-reload');
+    expect((await switched).error).toBeUndefined();
+    expect(await run.ask()).toEqual(refused);
   } finally {
     await run.finish();
   }

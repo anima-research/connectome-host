@@ -291,6 +291,10 @@ connection carries one request line and gets one answer line, then closes:
   count the host reads can't be read.
 - While a session switch is under way, `extensions` isn't answered: the switch
   loads the extensions again, so the host is `busy` until it has finished.
+  `exit-when-idle` and `conversations` are answered then too, since they come from
+  the command line and the recipe, which no switch changes, and so is `fleet`
+  when the session being left had a fleet, whether the recipe or an extension
+  registered it.
 - `extensions` is a recipe extension that registered no report of its work
   (§1.3), so the host can't tell whether it is busy. `headless.log` names it.
   An extension whose report throws, or isn't a count, is `unreadable`, and the
