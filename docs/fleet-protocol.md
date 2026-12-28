@@ -520,7 +520,7 @@ Types live in `IncomingCommand` (`src/modules/fleet-types.ts`).
 | `type` | Fields | Behavior / reply |
 |---|---|---|
 | `subscribe` | `events: string[]` | **Replaces** the filter (not additive; `[]` blocks every non-exempt event). No reply. |
-| `text` | `content`, `from?` | Pushes an `external-message`, which requests inference; a recipe's wake gate may decline it, and then no turn starts. Without `from`, its `source` is `'headless'`, and the agent is told the message has no channel locus, so a plain-prose reply won't reach a chat surface. With `from: "console"`, as `connectome send` sends it, its `source` is `'cli'`, as batch mode's lines are, with no such note. A received text counts as activity, and stays in flight until a framework has processed it: the next `lifecycle:turn-work-done` and `lifecycle:idle` cover it (their `texts`). In a session switch, a text the replaced framework hadn't taken from its queue, and one the stopped framework refuses, goes to the new session's framework when the host follows the switch. If the switch fails, no framework runs, so those texts stay in flight, neither comes, and an `--exit-when-idle` host doesn't exit on its own. While a switch is under way the host isn't quiet, and a second switch is refused until it has finished, before any session is made or made active. |
+| `text` | `content`, `from?`, `corrId?` | Pushes an `external-message`, which requests inference; a recipe's wake gate may decline it, and then no turn starts. Without `from`, its `source` is `'headless'`, and the agent is told the message has no channel locus, so a plain-prose reply won't reach a chat surface. With `from: "console"`, as `connectome send` sends it, its `source` is `'cli'`, as batch mode's lines are, with no such note. The row it's stored as keeps its `corrId` (`record:appended`). A received text counts as activity, and stays in flight until a framework has processed it: the next `lifecycle:turn-work-done` and `lifecycle:idle` cover it (their `texts`). In a session switch, a text the replaced framework hadn't taken from its queue, and one the stopped framework refuses, goes to the new session's framework when the host follows the switch. If the switch fails, no framework runs, so those texts stay in flight, neither comes, and an `--exit-when-idle` host doesn't exit on its own. While a switch is under way the host isn't quiet, and a second switch is refused until it has finished, before any session is made or made active. |
 | `command` | `command` (e.g. `"/status"`), `corrId?`, `from?` | Runs through the slash-command handler (`src/commands.ts`). With `from: "fleet"`, as `fleet--command` sends it, the operator log records the move, rollback, undo, redo or nudge the command makes as the fleet's; without it, as the headless socket's. `from` is the frame's own word, so it grants nothing: a command refused to the socket's clients is refused whatever `from` says. `/release-provider-wait` is such a command: refused with `from: "fleet"` and without it (see the README's slash commands for who may give it). Each output line comes back as a `command-output` event. With a `corrId`, each line carries it and a `command-done` ends the answer, after any follow-up the command awaits; without one, nothing marks the last line. `/quit` triggers shutdown, after the `command-done`. |
 | `shutdown` | `graceful?` | See Shutdown above. |
 | `describe` | `corrId?` | → `snapshot` |
@@ -549,6 +549,8 @@ subject to the subscription filter: `inference:*`, `tool:*`, `usage:updated`,
 | `lifecycle` (`phase: "idle"`) | `texts` | When, after at least one `inference:started` or `text` received (or once a self-restart is armed), every framework agent has read idle with nothing in flight but a background script left running for ≥500 ms. An `inference:started`, a `text` received, arming or cancelling a self-restart, or a client's `ready` that reports turn work or finds the host not quiet after its idle, starts the 500 ms again. `texts` is how many texts the host has received on this connection, all of which this quiet covers. Nothing in flight means no turn the framework counts alive (one assembling, or waiting to retry, included), no gated wake, no event on the framework's queue, no `text` whose processing (every module's `onProcess`) is still under way, no subagent run, and no operator's work still under way: a `command`'s follow-up (such as `/newtopic`'s summary), from whichever entry sent the command; a credential action (such as `/auth login` waiting for its code to be entered, which the Codex subscription's login gives up on after 10 min by default); and an action that holds a session switch off (the Web UI's session-changing actions, a session-changing `panel-request`, a release switch's `quiesce`). A background script left running doesn't hold it: in agent-framework 0.28.0, a script that ends cleanly wakes no one. A text a recipe's wake-gate debounce holds isn't seen: agent-framework 0.30.0 doesn't count it, so the idle can come before that turn. Fires once, and again only after the next `inference:started` or `text` received, or a client's `ready` that finds the host not quiet. A text a wake gate declines still ends in an idle, once nothing has been in flight for 500 ms after its processing; texts that arrive together share one. |
 | `lifecycle` (`phase: "exiting"`) | `reason` | `shutdown:graceful`, `shutdown:immediate`, `command:/quit`, `SIGTERM`, `SIGINT`, `exit-when-idle`, `self-restart`. A crash emits nothing. |
 | `inference:speech` | `agentName, content` | Primary agent only: the text of an inference round that ended without tool calls, without its thinking or any other block; `""` for such a round with no text. None for a stream whose `inference:started` is `silent`, such as a silent heartbeat's. Used by `fleet--relay`. |
+| `record:appended` | `sessionId, branchId, entry` | When the record of the transcript's agent (the framework's first) stores a row: `entry` is the row as the Web UI shows it (`WelcomeMessageEntry` in `src/web/protocol.ts`), with its index and id, and as `sentAs` the `corrId` of the `text` it came from. Traces don't tell of an agent's own turns or its tool results, and this does. |
+| `record:changed` | `sessionId, branchId` | Within 100 ms of any other change of that record, which a reader then reads again with the `history` op: a move to another session or branch, an undo or a redo, a row edited or removed, or a long body stored as several rows. Changes close together are told once. |
 | `command-output` | `text, style, corrId?` | One per line of a `command` reply, carrying the command's `corrId` when it had one. A response, not telemetry (see below). |
 | `command-done` | `corrId, error?, refused?` | The end of the answer to a `command` that carried a `corrId`, with `error` when the command threw, and `refused: true` when `/update` answered that it didn't do what was asked; its lines say why. Only `/update` marks an answer so, and another command's refusal, such as `/session new` or `/session switch` while a switch is under way, ends with a plain `command-done`. `/update` marks it for its refusals, such as an install with nothing newer offered, a restart whose turns didn't end in time or a `back keep` for a Go back no longer offered, for words it doesn't take, for a check whose read of the registry failed, and for `back` alone when it can't read the Go back offer or asks a host that isn't an install. |
 
@@ -574,7 +576,9 @@ name it assigned.
 
 `matchesSubscription` in `fleet-types.ts`:
 
-- `*` matches everything; an exact string matches that type.
+- `*` matches everything but `record:appended` and `record:changed`: a client
+  that doesn't know those would pass whole messages on, so it gets them only by
+  naming them. An exact string matches that type.
 - A pattern ending in `*` is a prefix match (`tool:*` covers `tool:started`,
   `tool:completed`, `tool:failed`). There are no mid-string globs.
 - `lifecycle` is one event type with a `phase` field — subscribe to
@@ -598,6 +602,7 @@ by the installed libraries). `params.agent` defaults to the primary agent.
 
 | Op | Params (besides `agent`) |
 |---|---|
+| `history` | `beforeIndex?`, `limit?` (default 200, at most 500), `scopes?`. The record of the transcript's agent, whatever `agent` says: `{agent, sessionId, branchId, entries, startIndex, totalCount}`, ending before `beforeIndex`, or the newest rows without one. `scopes`, an observer's, leaves out what they don't cover. 409 while a session switch is under way |
 | `mcpl` | — |
 | `tool-classes` | — (`agent` scopes to that agent's tools; omitted = every tool offered, not the primary agent) |
 | `settings` | — |
@@ -635,7 +640,8 @@ the agent may launch any recipe. The object form:
     "env": { "K": "v" },              // merged over the parent env; recipe-only
     "subscription": ["lifecycle", "inference:speech", "tool:*"],
     "autoStart": true,                // default true; false = allowlisted but not launched
-    "autoRestart": false              // default false
+    "autoRestart": false,             // default false
+    "noteDirectMessages": false       // default false; true = note for the parent's agent what a person writes to this child (§4.8)
   }],
   "allowedRecipes": ["recipes/*", "https://trusted.example.com/*"],
   "defaultSubscription": ["*"],       // default ['*']
@@ -726,17 +732,17 @@ cross-process agent tree tractable; rationale in
 
 ### 4.4 Subscription floor
 
-Every `subscribe` the parent sends passes through `sendToChild`, which (unless
-the list already contains `*`) adds any event the tree reducer needs that no
-existing pattern covers. That set, `REDUCER_REQUIRED_EVENTS`, is derived from
-the reducer's handlers in `src/state/agent-tree-reducer.ts` — adding a handler
+Every `subscribe` the parent sends passes through `sendToChild`, which adds
+any event the tree reducer needs that no existing pattern covers. That set,
+`REDUCER_REQUIRED_EVENTS`, is derived from the reducer's handlers in `src/state/agent-tree-reducer.ts` — adding a handler
 extends it with no recipe edits — plus the events the host forces:
 `usage:updated`; `window:undone` and `presentation:retracted`, at which
 the Web UI reads the child's panels again; and `inference:started`,
 `inference:stream_resumed`, `inference:tokens`, `inference:tool_calls_yielded`,
 `inference:completed`, `inference:failed`, `inference:aborted` and
 `inference:exhausted`, from which this host assembles each round's text for
-`fleet--peek`. A recipe's `subscription`
+`fleet--peek`; and `record:appended` and `record:changed`, which the child's
+chat tab in the Web UI shows and `fleet--peek` leaves out. A recipe's `subscription`
 therefore means "events I want *in addition to* what rendering needs".
 
 **Not forced:** `lifecycle` (needed by `fleet--await`), `inference:speech`
@@ -885,6 +891,38 @@ by a reducer.
   a child it can't reach or whose connection closed before it answered, 504
   after the 30 s default timeout; otherwise the child's own status). WebSocket panel messages carry `scope` the same way, and the
   sidebar's "inspecting:" selector drives it.
+- **WebUI chat tabs** — each child has a tab beside the parent's chat. It reads
+  the child's record with the `history` op (`request-history` with `scope`),
+  follows it by the child's events, and reads the newest rows again, as many as
+  it shows (up to 500), in their place, when the child connects again, says
+  `record:changed`, or ends a reply that it didn't store. A child whose host is older than the op shows what happens from then
+  on, and says why it shows nothing earlier. What a person writes there, or as
+  `@child message` in the parent's chat, reaches the child as `text` with
+  `from: "console"`, so its prose is the answer. A slash command there is a
+  `command` with `scope` and a `corrId`; it goes with `from: "fleet"`, as
+  `fleet--command`'s do, since `fleet--peek` shows its answer to the parent's
+  agent. The page asks before it sends `/quit`, which ends the child.
+- **What a person tells a child, the parent's agent can be told** — for each
+  child on its own, off by default. The checkbox below the message box switches
+  it, in the child's tab and in the parent's chat once `@child message` is
+  typed; the child's `noteDirectMessages` in the recipe is only where it
+  starts. While it is on, a message that went through from a
+  child's WebUI tab, or by `@child` in the parent's WebUI chat, is noted in the
+  context of the parent's agent (`message-to-child`). The note starts no turn,
+  and the page shows it as one line. A text over 8,000 characters is cut, and
+  the note tells the agent to ask the child for the rest with `fleet--send` and
+  to read the answer with `fleet--peek`.
+  Slash commands and what is sent from the TUI aren't noted, and a parent
+  without an agent notes nothing. Switching it off makes no new notes;
+  those already made stay in the agent's context and in the chat.
+  The choice goes over `note-child-messages`, which only a client with full
+  authority may send, and every page learns it by the child's `noted` in
+  `fleet-children`. A message says in `note` what its page showed, and the host
+  follows that. The fleet module keeps the choice in its module state, beside
+  the children's records (§4.5) and by the child's name: it holds when the child
+  stops, is launched again under that name or leaves the recipe, over a restart
+  of the host, an undo and a move to another branch, but another session has its
+  own.
 
 ---
 

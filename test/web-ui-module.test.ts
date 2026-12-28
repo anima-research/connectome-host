@@ -80,6 +80,23 @@ describe('WebUiModule HTTP', () => {
     expect(body).toContain('<!doctype html>');
   });
 
+  test('a browser stores content-hashed assets for good, and no page or other file', async () => {
+    mkdirSync(join(handle.staticRoot, 'assets'), { recursive: true });
+    writeFileSync(join(handle.staticRoot, 'assets', 'index-BOJDJ43Z.js'), 'export {}');
+    for (const [path, cacheControl] of [
+      ['/', 'no-store'],
+      ['/some/client/route', 'no-store'],
+      ['/app.js', 'no-store'],
+      ['/curve', 'no-store'],
+      ['/assets/index-BOJDJ43Z.js', 'public, max-age=31536000, immutable'],
+    ]) {
+      const res = await fetch(`http://127.0.0.1:${handle.port}${path}`, {
+        headers: { authorization: basicAuthHeader(BASIC_USER, BASIC_PASS) },
+      });
+      expect([path, res.status, res.headers.get('cache-control')]).toEqual([path, 200, cacheControl]);
+    }
+  });
+
   test('GET / with wrong password is rejected', async () => {
     const res = await fetch(`http://127.0.0.1:${handle.port}/`, {
       headers: { authorization: basicAuthHeader(BASIC_USER, 'wrong') },
