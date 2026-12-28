@@ -377,8 +377,14 @@ status names the extension and says since when, and how to get past it: in
 same when it asks for a restart again, or checks. "Since when" is when the
 host first saw the work hold that restart or update, or, where only a fleet
 child's extension holds it, when the child was first asked and found the work.
-A break of under 500 ms doesn't end a hold, and neither does work that ended and
-began again while the host wasn't asking, as during a turn.
+A hold ends once the host has found the extension idle at two looks at least
+500 ms apart, with no work seen between them. So a break of under 500 ms doesn't
+end it, and neither does a longer one that the host didn't see, as during a turn,
+or saw at one look only: a fleet child looks only when it is asked. A look at
+which the count can't be read says nothing about idleness, so it doesn't end a
+hold either. However long the count stays unreadable, the start is kept for as
+long as the same restart or update is armed: work seen after that is dated from
+the old start, and can look older than it is.
 
 `headless.log` names the extension that a stop waits for, such as `the armed
 restart waits for work reported by extension "memory"`, when the wait begins,

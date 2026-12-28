@@ -998,13 +998,10 @@ export async function runHeadless(
   const followExtensions = () => {
     const holds = new ExtensionHolds(extensionWork);
     let logged = { request: '', names: '', at: 0 };
-    const unreadableLogged = new Set<string>();
     const look = (request: string, what: string, waits: (names: string) => string): ExtensionHold[] => {
       const { atWork, unreadable, holds: held } = holds.look(request);
       for (const { extensionName, why } of unreadable) {
-        const key = `${request} ${extensionName}`;
-        if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
-        unreadableLogged.add(key);
+        if (holds.firstUnreadable(extensionName)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
       }
       if (atWork.length === 0) return [];
       const working = held.filter(({ extension }) => atWork.includes(extension));

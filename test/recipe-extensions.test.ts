@@ -176,7 +176,7 @@ describe('loadExtensions', () => {
     }
   });
 
-  test('ExtensionHolds keeps when each hold began, through a gap in the looks and a break of under 500 ms, and starts anew after one of 500 ms or for another request', () => {
+  test('ExtensionHolds keeps when each hold began, through a gap in the looks and a break one look saw, and starts anew once looks 500 ms apart saw it idle or for another request', () => {
     const work = newExtensionWork();
     const counts: Record<string, number> = { a: 1, b: 0 };
     for (const extensionName of ['a', 'b']) work.loaded.push({ extensionName, reporters: [() => counts[extensionName]!] });
@@ -193,10 +193,76 @@ describe('loadExtensions', () => {
     expect(names()).toEqual(['a', 'b']);
     now += 1;
     expect(names()).toEqual(['b']);
+    const sinceOfA = () => holds.look('r1').holds.find((hold) => hold.extension === 'a')!.since;
     counts.a = 1;
-    expect(holds.look('r1').holds.find((hold) => hold.extension === 'a')!.since > began[0]!.since).toBe(true);
+    expect(sinceOfA()).toBe(began[0]!.since);
+    counts.a = 0;
+    now += 600_000;
+    expect(names()).toEqual(['b']);
+    counts.a = 1;
+    now += 10;
+    expect(sinceOfA()).toBe(began[0]!.since);
+    counts.a = 0;
+    for (const wait of [10, 499, 1]) {
+      now += wait;
+      names();
+    }
+    counts.a = 1;
+    expect(sinceOfA() > began[0]!.since).toBe(true);
     counts.a = 0;
     expect(names('r2')).toEqual(['b']);
+  });
+
+  test('ExtensionHolds takes a look that can\'t read the count for neither work nor idleness, however long that lasts, until another request', () => {
+    const work = newExtensionWork();
+    let count: number | null = 1;
+    work.loaded.push({ extensionName: 'a', reporters: [() => {
+      if (count === null) throw new Error('the save failed');
+      return count;
+    }] });
+    let now = 0;
+    const holds = new ExtensionHolds(work, () => now);
+    const lookAt = (at: number, reported: number | null, request = 'r1') => {
+      now = at;
+      count = reported;
+      Bun.sleepSync(2);
+      const { unreadable, holds: held } = holds.look(request);
+      expect(unreadable.length).toBe(reported === null ? 1 : 0);
+      return held[0]?.since;
+    };
+    const began = lookAt(0, 1)!;
+    expect(began).toEqual(expect.any(String));
+    expect([lookAt(600, null), lookAt(1_100, null)]).toEqual([undefined, undefined]);
+    expect(lookAt(1_101, 1)).toBe(began);
+
+    for (let hour = 1; hour <= 48; hour++) expect(lookAt(hour * 3_600_000, null)).toBeUndefined();
+    const later = 49 * 3_600_000;
+    expect(lookAt(later, 1)).toBe(began);
+
+    lookAt(later + 600, null);
+    lookAt(later + 1_200, 0);
+    lookAt(later + 1_300, null);
+    expect(lookAt(later + 1_400, 1)).toBe(began);
+    lookAt(later + 2_000, 0);
+    lookAt(later + 2_300, null);
+    lookAt(later + 2_500, 0);
+    const second = lookAt(later + 2_501, 1)!;
+    expect(second > began).toBe(true);
+
+    lookAt(later + 3_100, null);
+    lookAt(later + 3_200, null, 'r2');
+    expect(lookAt(later + 3_300, 1, 'r2')! > second).toBe(true);
+  });
+
+  test('ExtensionHolds says once for each request that an extension\'s count can\'t be read, and keeps none of it for a request that is over', () => {
+    const holds = new ExtensionHolds(newExtensionWork());
+    const first = (request: string) => {
+      holds.look(request);
+      return ['a', 'b', 'a'].map((name) => holds.firstUnreadable(name));
+    };
+    expect([first('r1'), first('r1'), first('r2'), first('r1')]).toEqual([
+      [true, true, false], [false, false, false], [true, true, false], [true, true, false],
+    ]);
   });
 
   test('readExtensionReports names each extension at work once, and an unreadable count hides no other', () => {
