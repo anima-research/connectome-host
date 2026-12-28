@@ -1,4 +1,4 @@
-import type { CredentialAction, HealthSnapshot } from './Health';
+import type { CredentialAction, HealthSnapshot, OpsAlert } from './Health';
 import type { ReleaseProviderWaitMessage } from '@conhost/web/protocol';
 import { quarantineAlarmMessage } from '@conhost/web/quarantine-alert';
 
@@ -51,6 +51,76 @@ export const RELEASE_PENDING = 'Release sent, waiting for the host';
 /** What it says when no answer comes: the socket closed or the wait timed
  *  out. Not a refusal: the host may yet have released. */
 export const RELEASE_UNANSWERED = 'No answer from the host yet; check the wait';
+
+const HARD_DOWN = 'hard-down';
+const CONTEXT_REFUSAL = 'context-refusal';
+const LOGIN_REQUIRED = 'auth-login-required';
+/** Kinds whose alert counts up while the problem lasts and starts over with
+ *  the next one. */
+const COUNTED = new Set([EXHAUSTED, HARD_DOWN, 'refusal', 'mcpl-down']);
+/** Kinds that say a problem goes on, and whose end the page can tell: by a
+ *  clear, by a health read or by the count starting over. An alert of any
+ *  other kind (dropped messages, say) reports an event, so each is new. */
+const LASTING = new Set([
+  ...COUNTED, QUARANTINE, PROVIDER_WAIT, CONTEXT_REFUSAL, 'credential-unsaved',
+  'quota-spent', 'quota-unreadable', 'auth-expiring', 'auth-expired', 'auth-rejected', LOGIN_REQUIRED,
+]);
+
+interface AlertWords {
+  kind: string;
+  message: string;
+  /** When the host entered the state, where the alert says. */
+  since?: number;
+}
+
+const TURN_UNDER_WAY = 'a turn is under way';
+const AGENT_DOWN = 'agent is down';
+
+/** What an alert says is wrong, without what changes while it stays wrong:
+ *  times, request ids, counts and amounts. An HTTP status or an error code
+ *  stays, as does a number in a name (a model's). A login's code is what the
+ *  reader needs, and a quarantine's growth is measured from its count
+ *  (staysDismissed), so their words stay whole. */
+export function alertProblem(a: AlertWords): string {
+  if (a.kind === QUARANTINE || a.kind === LOGIN_REQUIRED) return a.message;
+  return a.message
+    .replace(/drain breaker [^;]*;/, '')
+    .replace(/(?<![-\w])\d{4}-\d\d-\d\d(?:[T ]\d\d:[\d:.]+(?:Z|[+-]\d\d:?\d\d)?)?/g, '<time>')
+    .replace(/\b(?:req|msg)_\w+|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b/gi, '<id>')
+    .replace(/(\b(?:HTTP|status|code|error)\W{1,3}|[a-z_.-]|[:(] ?(?=[45]\d\d ))?\d+(?:[.,]\d+)*(?=(?:ms|s|min|m|h|d|k)?(?!\w))/gi,
+      (all: string, kept: string | undefined) => (kept ? all : '<n>'));
+}
+
+const alertCount = (a: AlertWords): number | undefined => {
+  const m = /^(\d+) consecutive|^refusal streak (\d+)|\(attempt (\d+)\)/.exec(a.message);
+  return m ? Number(m[1] ?? m[2] ?? m[3]) : undefined;
+};
+
+/** The records a quarantine's words count (quarantineHeld). */
+const quarantineRecords = (message: string): number => Number(/(\d+) (?:quarantine )?record\(s\)/.exec(message)?.[1]);
+
+/** Whether a dismissed row stays dismissed as `next` is written over it.
+ *  `fired`: the host raised the alert again, so a count that didn't grow
+ *  started over; a health read can repeat one. agent-framework fires a
+ *  provider wait only when a longer one binds or a long run of waits is
+ *  noticed, and refuses the calls that would state it again, so each is news.
+ *  A quarantine is worse once it holds twice the records it was dismissed at. */
+export function staysDismissed(row: AlertWords & { dismissed?: string }, next: AlertWords, fired: boolean): boolean {
+  if (row.dismissed === undefined || !LASTING.has(next.kind)) return false;
+  if (fired && next.kind === PROVIDER_WAIT) return false;
+  if (next.kind === QUARANTINE) return quarantineRecords(next.message) < 2 * quarantineRecords(row.dismissed);
+  if (row.since !== undefined && next.since !== undefined && row.since !== next.since) return false;
+  if (COUNTED.has(next.kind)) {
+    const was = alertCount(row) ?? 0;
+    const now = alertCount(next) ?? 0;
+    if (fired ? now <= was : now < was) return false;
+  }
+  const problem = alertProblem(next);
+  return problem === row.dismissed ||
+    // Dismissed as down, the agent is no worse while it tries another turn.
+    // Dismissed during a turn, that it is down is news.
+    (next.kind === EXHAUSTED && problem.replace(TURN_UNDER_WAY, AGENT_DOWN) === row.dismissed);
+}
 
 /** The host's answer to the Release frame sent with `corrId`, as the strip's
  *  row shows it, or null for any other message. Only an `error` that echoes
@@ -258,7 +328,7 @@ function agentOf(key: string, kind: string): string | undefined {
  *  provider-wait row either; one asked after the welcome does. */
 export function planHealthAlerts(
   h: HealthSnapshot,
-  current: ReadonlyMap<string, { message: string; actions?: CredentialAction[]; planned?: boolean; model?: string }>,
+  current: ReadonlyMap<string, { message: string; actions?: CredentialAction[]; planned?: boolean; model?: string; dismissed?: string }>,
   opts: { canRelease?: boolean; shownSession?: string | null; welcomedSinceAsked?: boolean } = {},
 ): HealthAlertPlan {
   const plan: HealthAlertPlan = { upsert: [], remove: [] };
@@ -266,12 +336,10 @@ export function planHealthAlerts(
   for (const [agent, q] of Object.entries(quarantine ?? {})) {
     const key = `${agent}:${QUARANTINE}`;
     if ((q.count ?? 0) > 0) {
-      if (!current.has(key)) {
-        plan.upsert.push({
-          kind: QUARANTINE,
-          agent,
-          message: quarantineAlarmMessage(q),
-        });
+      // Kept current, so that a dismissal is of the count now held.
+      const message = quarantineAlarmMessage(q);
+      if (current.get(key)?.message !== message) {
+        plan.upsert.push({ kind: QUARANTINE, agent, message, keepAt: true });
       }
     } else {
       plan.remove.push(key);
@@ -283,13 +351,19 @@ export function planHealthAlerts(
     const key = `${a.name}:${EXHAUSTED}`;
     const streak = a.consecutiveInferenceFailures ?? 0;
     if (streak >= 3) {
-      const message = `${streak} consecutive inference failures — ${a.turnAlive ? 'a turn is under way' : 'agent is down'}.`
+      const message = `${streak} consecutive inference failures — ${a.turnAlive ? TURN_UNDER_WAY : AGENT_DOWN}.`
         + (a.lastInference?.lastError ? ` Last: ${a.lastInference.lastError}` : '');
       if (current.get(key)?.message !== message) {
         plan.upsert.push({ kind: EXHAUSTED, agent: a.name, message });
       }
     } else {
       plan.remove.push(key);
+    }
+    // Neither has a clear for a turn that completes: a dismissed one ends here.
+    if (streak === 0 && !a.budgetHold) {
+      for (const ended of [`${a.name}:${HARD_DOWN}`, `${a.name}:${CONTEXT_REFUSAL}`]) {
+        if (current.get(ended)?.dismissed !== undefined) plan.remove.push(ended);
+      }
     }
   }
   const session = typeof h.sessionId === 'string' ? h.sessionId : '';
@@ -324,6 +398,10 @@ export function planHealthAlerts(
       // release of the waits on the model its trace named, and of any wait
       // that alerts on its own, each button naming its model.
       const offered = waits.filter((w) => w.model === was.model || waitAlertsOnItsOwn(w));
+      if (was.dismissed !== undefined && offered.length === 0) {
+        plan.remove.push(key);
+        continue;
+      }
       const actions = releaseButtons(a.name, offered, true);
       if (!sameActions(was.actions, actions)) {
         plan.upsert.push({ kind: PROVIDER_WAIT, agent: a.name, message: was.message, actions, planned: false, keepAt: true });
@@ -360,3 +438,57 @@ export function planHealthAlerts(
   return plan;
 }
 
+export interface AlertWrite extends HealthAlertUpsert {
+  /** The model agent-framework's provider-wait trace names. */
+  model?: string;
+  since?: number;
+}
+
+/** The rows with `w` written. `fired`: the host raised the alert, so it
+ *  counts, and what an earlier one said of `model` and `since` is over; a
+ *  health read or the page's own row keeps them. A row that isn't `planned`
+ *  is agent-framework's, and a read keeps its words. `keepAt` keeps the
+ *  row's place in the strip, unless this brings a dismissed one back. */
+export function writeAlert(rows: ReadonlyMap<string, OpsAlert>, w: AlertWrite, fired: boolean): Map<string, OpsAlert> {
+  const { kind, agent, message } = w;
+  const key = `${agent}:${kind}`;
+  const existing = rows.get(key);
+  const since = w.since ?? (fired ? undefined : existing?.since);
+  const dismissed = existing && staysDismissed(existing, { kind, message, since }, fired) ? existing.dismissed : undefined;
+  const back = existing?.dismissed !== undefined && dismissed === undefined;
+  const model = w.planned ? undefined : w.model ?? (fired ? undefined : existing?.model);
+  const actions = w.actions ?? existing?.actions;
+  return new Map(rows).set(key, {
+    key,
+    kind,
+    agent,
+    message,
+    at: w.keepAt && existing && !back ? existing.at : Date.now(),
+    count: existing && !back ? existing.count + (fired ? 1 : 0) : 1,
+    scope: 'local',
+    ...(actions ? { actions } : {}),
+    ...(w.planned ? { planned: true } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(dismissed !== undefined ? { dismissed } : {}),
+  });
+}
+
+/** The rows with `key`'s dismissed, or shown again. */
+export function markAlert(rows: ReadonlyMap<string, OpsAlert>, key: string, dismiss: boolean): Map<string, OpsAlert> {
+  const next = new Map(rows);
+  const row = rows.get(key);
+  if (row) next.set(key, { ...row, dismissed: dismiss ? alertProblem(row) : undefined });
+  return next;
+}
+
+/** The rows after a health read (planHealthAlerts). */
+export function applyHealthRead(
+  rows: ReadonlyMap<string, OpsAlert>, h: HealthSnapshot, opts: Parameters<typeof planHealthAlerts>[2],
+): Map<string, OpsAlert> {
+  const plan = planHealthAlerts(h, rows, opts);
+  let next = new Map(rows);
+  for (const key of plan.remove) next.delete(key);
+  for (const u of plan.upsert) next = writeAlert(next, u, false);
+  return next;
+}
