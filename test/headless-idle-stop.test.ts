@@ -533,6 +533,15 @@ test.concurrent('after the claim, a Web UI message, command, change or read is r
       const late = await fetch(`${tab.origin}${path}`);
       expect([late.status, await late.json()], path).toEqual([503, { error: refused }]);
     }
+    const upgrade = await fetch(`${tab.origin}/ws`, { headers: { origin: tab.origin } });
+    expect([upgrade.status, await upgrade.json()]).toEqual([503, { error: refused }]);
+    const heardByNewTab: string[] = [];
+    const newTab = new WebSocket(`${tab.origin.replace('http', 'ws')}/ws`, { headers: { origin: tab.origin } } as unknown as undefined);
+    await new Promise<void>((done) => {
+      for (const kind of ['open', 'message'] as const) newTab.addEventListener(kind, () => { heardByNewTab.push(kind); newTab.close(); });
+      newTab.addEventListener('close', () => done());
+    });
+    expect(heardByNewTab).toEqual([]);
     for (const name of ['pushes', 'reached-session', 'reached-preview', 'reached-quota']) expect(host.has(name), name).toBe(false);
     host.write('release-stop');
     expect((await heard).reply).toMatchObject({ result: 'closed' });

@@ -191,6 +191,7 @@ interface ClientState {
 const DEFAULT_PORT = 7340;
 
 const STOPPING = 'the host is stopping, so nothing was done; try again once it is back';
+const SERVICE_RESTART_CLOSE_CODE = 1012;
 
 const REPLY_FLUSH_BEFORE_SIGTERM_MS = 150;
 
@@ -625,7 +626,7 @@ export class WebUiModule implements Module {
     sharedServer.messageListenerDetacher = null;
     sharedServer.treeAggregator?.dispose();
     sharedServer.treeAggregator = null;
-    // A switch has said so already; any other stop hasn't.
+    // A switch and stop-if-idle have said so already; any other stop hasn't.
     this.announceDetached();
     sharedServer.app = null;
     sharedServer.detaching = false;
@@ -644,6 +645,7 @@ export class WebUiModule implements Module {
 
   refuseFromNowOn(): void {
     if (sharedServer) sharedServer.refusing = true;
+    this.announceDetached();
   }
 
   private underWay<T>(work: Promise<T>): Promise<T> {
@@ -1106,6 +1108,7 @@ export class WebUiModule implements Module {
       const wsSession = sharedServer!.observerSessions.lookup(sessionTokenFromRequest(req));
       const basicOk = this.checkAuth(req) || (wsSession?.full ?? false);
       if (!basicOk && !observersActive) return this.unauthorized();
+      if (sharedServer!.refusing) return Response.json({ error: STOPPING }, { status: 503 });
       const id = sharedServer!.nextClientId++;
       const ok = server.upgrade(req, {
         data: { id, authed: basicOk, host: req.headers.get('host') ?? '' } satisfies WsData,
@@ -1900,6 +1903,14 @@ export class WebUiModule implements Module {
       return;
     }
 
+    if (sharedServer?.refusing && parsed.type !== 'ping') {
+      const { corrId } = parsed as { corrId?: string };
+      this.send(client, refusalReply(parsed, (what) => `${what} refused: ${STOPPING}`) ??
+        { type: 'error', ...(corrId === undefined ? {} : { corrId }), message: STOPPING });
+      if (client.auth === 'pending') ws.close(SERVICE_RESTART_CLOSE_CODE, STOPPING);
+      return;
+    }
+
     // A pending connection may send only observer-hello, and a
     // key-authenticated observer only what observerMaySend allows; full
     // clients skip both gates.
@@ -1914,12 +1925,6 @@ export class WebUiModule implements Module {
       return;
     }
 
-    if (sharedServer?.refusing && parsed.type !== 'ping') {
-      const { corrId } = parsed as { corrId?: string };
-      this.send(client, refusalReply(parsed, (what) => `${what} refused: ${STOPPING}`) ??
-        { type: 'error', ...(corrId === undefined ? {} : { corrId }), message: STOPPING });
-      return;
-    }
     if (!sharedServer?.app) {
       // A Release's not-ready is tied to its frame, so its answer row ends on it.
       this.send(client, parsed.type === 'release-provider-wait'

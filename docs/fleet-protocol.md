@@ -221,7 +221,11 @@ connection carries one request line and gets one answer line, then closes:
   500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
   itself, and such a poll is busy while it lasts. From the claim on, the Web UI
   refuses every message with an error and every page, file and data request with a
-  503, until the host has exited. A
+  503, until the host has exited. It tells its pages so with `host-detached`, and
+  a message written there then stays in the composer. A new connection to `/ws`
+  gets that 503 too. An observer that signs in then on a connection made before
+  hears the error, and the connection is closed with 1012, so that its page tries
+  again until the host is back. A
   message still arriving at that moment isn't seen, since the server gets it
   only once it is whole: it is refused, or its connection closes unanswered.
   A WebSocket answer the client is slow to take isn't counted once the host has
