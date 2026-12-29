@@ -1071,6 +1071,7 @@ function handleBug(command: string, app: AppContext): CommandResult {
       agent: agent as unknown as NonNullable<LiveSetup['agent']> | undefined,
       modules: framework.getAllModules().map((module) => module.name),
       wake: (app.recipe.modules as { wake?: unknown } | undefined)?.wake !== false,
+      beacon: app.recipe.modules?.beacon !== undefined,
     },
   });
   const { full, url, cut } = buildBugReport(text, facts);

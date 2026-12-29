@@ -447,6 +447,135 @@ The host sends a `compression-quarantine` alert for the recipe's agent, and repe
 - `loadRepair`: the newest load repair that the agent's strategy made, absent while it has made none;
 - `readFailures`: present only when one of those reads failed, with what it said. A read fails when it throws. The read of `compressionQuarantine` also fails when context-manager marks the status `unreadable`, and such an agent has no entry in that section.
 
+### Being noticed when the host goes quiet
+
+Outage notices (`modules.notices`) and `/healthz` cover a host that is up and
+can say what is wrong. A host that is dead, cut off from the network or wedged
+says nothing, and a resident left to its own work has nobody waiting on an
+answer who would notice. `modules.beacon` reports the other way round: on a
+timer the host tells a watcher on another machine that it is alive, and the
+watcher raises the alarm when the reports stop.
+
+```json
+"modules": {
+  "beacon": { "url": "https://gateway.example/gate/beacon", "token": "${ANTHROPIC_API_KEY}" }
+}
+```
+
+The host POSTs to four URLs:
+
+| URL | Says |
+|---|---|
+| `<url>` | Working. Sent every `everyMs` (default 60000, 10000 at least, a day at most) |
+| `<url>/fail` | Up, but unable to work: sent in place of the above while an alert that stops the host is open, a turn is stalled, or a session switch has left the host with no session |
+| `<url>/start` | The host started. Sent once per process, not per session |
+| `<url>/stop` | A clean shutdown: a stop signal, a quit from the console, an idle stop, or a batch run that finished |
+
+The state goes on the end of the URL's path. A slash at the end of the path is
+dropped (`https://w.example/ping/` reports to `/ping`, `/ping/fail` and so
+on), and a query stays after the state (`/ping/fail?k=v`). A URL with a
+username or password in it is refused; use `token`.
+
+Two kinds of watcher take these. An inference gateway that watches its agents
+takes them at its beacon address, with the agent's gateway token as `token`
+(the same one the host puts in its key slot); its operator guide says where
+its alerts go. A dead-man's-switch service with ping URLs of that shape works
+as well: give it the ping URL and no `token`, and set its period and grace to
+match `everyMs`. Such a service ignores the body and `/stop`, so it will count
+a deliberate stop as an outage.
+
+The watcher has to live on another machine: one on the same VM goes down with
+the host it watches.
+
+"Unable to work" means one of these is true:
+
+- An `ops:alert` of a kind in `failOn` is open. The default is the kinds
+  outage notices reply to: `hard-down`, `quota-spent`, `auth-expired`,
+  `auth-rejected`, `auth-login-required` (and `provider-hold`, which outage
+  notices list and the framework no longer emits). A warning such as
+  `auth-expiring`, or one MCPL server being down, does not count unless you add it:
+  `"failOn": ["hard-down", "mcpl-down", …]` replaces the list. The alerts
+  counted are those of the recipe's own agent, of its MCPL servers (an
+  `mcpl-down` closes when that server reconnects) and of the provider
+  credential. A subagent's alert is not counted: it is that subagent's
+  condition, and the host goes on working. The credential's condition belongs
+  to the process, so it is still reported after a session switch.
+- An agent has held a turn for `stallMs` (default 45 minutes) with nothing to
+  show the turn moving, reported as `stalled`. See "What `stalled` sees"
+  below. A resident with nothing to do is not stalled, however long it is
+  quiet. `0` turns the check off.
+- A session switch stopped the old session and no new one has been running
+  for a minute, reported as `no-session`: the switch failed, and the host is
+  up with nothing in it. Until the new session runs, the host goes on
+  reporting what it last reported, so a failing host is not announced as
+  recovered by its switch.
+
+`failOn` is for kinds that close: by a `-clear` alert, by a turn that
+completes, or (`mcpl-down`) by the server coming back. `provider-wait` has
+no such close and would hold the host in `/fail` until its next session.
+`credential-unsaved` does close, but it is forgotten at a session switch:
+what carries over is the credential's main condition, and this is a
+separate flag.
+
+A wedged event loop needs no check of its own: the timer stops with it.
+
+#### What `stalled` sees
+
+`stalled` is a heuristic, and the silence of a dead host is the signal to
+rely on. It catches a provider stream that hangs without a byte, a turn
+stuck while it is put together or while what it said is delivered, a tool
+call that never returns, and an event a module never finishes handling.
+
+Each agent's turn has its own clock, moved by that agent's own inference
+traces. Another agent's work does not move it, and neither do people writing
+to a stuck resident. An event not yet handled has a clock that moves only
+when an event completes. A turn kept waiting on purpose is not stalled: a
+retry's wait, a budget hold, or a provider hold or stated wait that keeps the
+agent's call from starting.
+
+What it does not see:
+
+- A tool that never returns, on a host where other agents are busy. An agent
+  waiting on a tool may be waiting on a subagent, so while it waits, tool
+  activity and other agents' inference count as its progress.
+- A module hung on a tool's result, until another event arrives.
+- A conversation fork hung while what it said is delivered, when a provider
+  wait or a parked wake is also held for it: a fork's calls are not scheduled
+  as its own, so such a hold always reads as holding it.
+
+What it may report falsely:
+
+- A single tool call that runs longer than `stallMs` in silence. Raise
+  `stallMs` for a resident that makes such calls.
+- A provider call that streams nothing visible for longer than `stallMs`
+  (tool input sent natively, thinking with no visible deltas). The framework
+  ends a call that says nothing after about 31 minutes at least, longer with
+  a large `maxTokens` (about 53 minutes at 262144) and never with
+  `inferenceBounds: false`. Keep `stallMs` above what applies to the
+  resident; the default clears only the 31 minutes.
+- A turn parked behind a summarizer call that itself runs longer than
+  `stallMs`.
+- A subagent run synchronously by an operator's command, which leaves the
+  parent holding a turn with no inference of its own.
+
+The body is JSON with `everyMs`, `version` (the host's), `instance` when the
+recipe sets one, and `alerts`, the kinds that make it unable to work. No alert
+text and nothing from the conversation is sent. `instance` tells two hosts
+that report for the same agent apart.
+
+A watcher that cannot be reached costs one log line per outage
+(`[beacon] the watcher at … did not take a report`) and nothing else: reports
+go on, and nothing the agent does waits for them. Reports go out one at a
+time, so a slow one is never overtaken by the next. The stop report is sent
+while the host shuts down and is given 2 seconds at most.
+
+A watcher that answers and refuses (a 4xx other than 408 and 429: a wrong
+token, a wrong path, an instance it will not enrol) is a different case. It may never have taken a
+report from this host, and a watcher that learns of a host from its first
+report would then tell nobody when the host goes down. The host raises its own
+`beacon-refused` alert, once, which outage notices carry to the status
+channels, and clears it when a report is taken.
+
 ---
 
 ## Updating checkouts

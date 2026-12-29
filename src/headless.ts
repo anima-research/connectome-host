@@ -38,6 +38,7 @@ import { HOLD_MS, LineStamper, stampHeadlessOutput, stampedWrite, toBytes } from
 import { watchConsole } from './headless-console.js';
 import { sessionMarker, rolloverNotice } from './session-marker.js';
 import { stopFramework } from './stop-framework.js';
+import { stopBeacon } from './beacon.js';
 import { join, resolve } from 'node:path';
 import type { AppContext } from './index.js';
 import { ExtensionHolds, extensionAtWork, extensionsWithoutReport, newExtensionWork } from './extensions.js';
@@ -1244,6 +1245,8 @@ export async function runHeadless(
     log('shutdown: stop-if-idle');
     emit({ type: 'lifecycle', phase: 'exiting', reason: 'stop-if-idle' });
     let failure: IdleStopFailure | null = null;
+    // An idle stop is a clean one: the watcher is told, while the framework stops.
+    const told = stopBeacon();
     try {
       await stopping;
     } catch (err) {
@@ -1263,6 +1266,7 @@ export async function runHeadless(
       log('writes held in memory were lost while the framework stopped');
     }
     const exitCode = failure === null ? 0 : 1;
+    await told;
     closeHostSockets();
     selfRestart.recordExit('stop-if-idle', exitCode);
     await endHeadlessLog();
@@ -1367,10 +1371,12 @@ export async function runHeadless(
           'stopping anyway, so whether it cleared that generation is unknown');
       }
     }
+    const told = stopBeacon();
     try { await stopFramework(app.framework); } catch (err) {
       exitCode = 1;
       log(`framework.stop() failed: ${String(err)}`);
     }
+    await told;
     closeHostSockets();
     idleStopServer?.close();
     selfRestart.recordExit(reason, exitCode);

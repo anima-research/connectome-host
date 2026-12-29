@@ -57,12 +57,13 @@ export const DEFAULT_TIERS: Readonly<Record<string, NoticeTier>> = Object.freeze
   'compression-quarantine': 'status',
   'instructions-unavailable': 'status',
   'instructions-truncated': 'status',
+  'beacon-refused': 'status',
   'refusal': 'silent',
 });
 
 /** Kinds whose episode closes on success, including a context refusal whose
  *  held turn ran after release. A stopped or removed hold can clear earlier. */
-const CLOSES_ON_SUCCESS: ReadonlySet<string> = new Set([
+export const CLOSES_ON_SUCCESS: ReadonlySet<string> = new Set([
   'hard-down', 'context-refusal', 'refusal', 'refusal-offpath', 'context-maintenance-failed',
 ]);
 
@@ -70,7 +71,7 @@ const OWN_TURN_KINDS: ReadonlySet<string> = new Set(['hard-down', 'context-refus
 
 /** Alert kinds whose `agentName` is a component id (an MCPL server), not an
  *  agent. */
-const COMPONENT_KINDS: ReadonlySet<string> = new Set(['mcpl-down']);
+export const COMPONENT_KINDS: ReadonlySet<string> = new Set(['mcpl-down']);
 
 function isProcessRefusal(key: string, kind: string): boolean {
   // Only this host/kind pair is a process notice; other host alerts still
@@ -172,6 +173,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'compression-quarantine': "part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held",
   'instructions-unavailable': "its instructions couldn't be loaded, so none are injected; failures.log says why",
   'instructions-truncated': "its instructions are longer than their cap, so only their start is injected; failures.log says how long",
+  'beacon-refused': "the watcher its liveness reports go to refuses them, so that watcher may tell nobody if this host goes down; the host's log says why",
 });
 
 const UNTIL_WORDS: Readonly<Record<string, string>> = Object.freeze({

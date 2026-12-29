@@ -866,6 +866,10 @@ unknown-key warning, like those at the other levels.
   and incident notices without a model turn. Fixed operator-attested binding,
   bounded private journal and no retry of ambiguous delivery; see
   [trust limits and later-pilot preconditions](docs/agent-service-home.md).
+- **Liveness beacon** (`modules.beacon`, opt-in) — on a timer, tells a
+  watcher outside the machine that the host is alive and able to work, so a
+  host that dies, loses its network or wedges is noticed by its silence; see
+  [Being noticed when the host goes quiet](docs/DEPLOYMENTS.md#being-noticed-when-the-host-goes-quiet).
 - **Autobiographical memory** — context-manager folds older history into
   memories the agent writes in its own voice by default (see
   [compression instructions](docs/compression-instructions.md)). The memories

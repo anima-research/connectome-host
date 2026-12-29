@@ -87,7 +87,7 @@ const MODEL_FAMILY: Record<string, (first: string) => boolean> = {
 const BUILT_IN_MODULES = [
   'subagents', 'lessons', 'retrieval', 'wake', 'workspace', 'instructions', 'activity', 'notices',
   'mcplAdmin', 'history', 'identity', 'fleet', 'webui', 'ttsRelay', 'subscriptionGc', 'channelMode',
-  'selfRestart', 'setup', 'fetch', 'selfUpdate',
+  'selfRestart', 'setup', 'fetch', 'selfUpdate', 'beacon',
 ];
 const LIVE_MODULE_NAMES = new Set([
   'about', 'activity', 'api', 'channel-mode', 'discord', 'fetch', 'fleet', 'health', 'history', 'identity', 'instructions',
@@ -128,7 +128,7 @@ const ERROR_CLASSES = new Set([
  * named; every other tag is counted as "other".
  */
 export const HOST_LOG_TAGS = new Set([
-  'agent-settings', 'anthropic-credentials', 'autobiographical', 'batch', 'budget-preflight',
+  'agent-settings', 'anthropic-credentials', 'autobiographical', 'batch', 'beacon', 'budget-preflight',
   'cache-keepalive', 'channel', 'cm-cache', 'coalescing', 'compression-quarantine', 'context-maintenance',
   'credential', 'credential-monitor', 'deprecated', 'diagnostics', 'discord', 'discord-awareness', 'echo',
   'estimator-calibration', 'fit', 'fleet', 'framework', 'gate', 'gate-telemetry', 'heartbeat', 'host', 'host-command',
@@ -290,6 +290,8 @@ export interface LiveSetup {
   agent?: { model?: unknown; maxTokens?: unknown; thinking?: unknown; proseRouting?: unknown; cacheTtl?: unknown; contextBudgetTokens?: unknown };
   modules?: readonly string[];
   wake?: boolean;
+  /** The liveness beacon reports: it is the host's own, not a framework module, so the module list leaves it out. */
+  beacon?: boolean;
 }
 
 export function setupFacts(recipe: RecipeLike, live: LiveSetup = {}): BugReportFacts['setup'] {
@@ -313,6 +315,7 @@ export function setupFacts(recipe: RecipeLike, live: LiveSetup = {}): BugReportF
   if (live.modules) {
     named = [...new Set(live.modules.filter((name) => LIVE_MODULE_NAMES.has(name)))].sort();
     if (live.wake) named = ['wake', ...named];
+    if (live.beacon) named = [...named, 'beacon'].sort();
     custom = live.modules.filter((name) => !LIVE_MODULE_NAMES.has(name)).length;
   } else {
     named = BUILT_IN_MODULES.filter((name) => Object.hasOwn(modules, name) && enabled(modules[name]));

@@ -124,6 +124,7 @@ export const everySetting = {
     instructions: { path: 'instructions/AGENTS.md', header: 'h', maxBytes: 32768, position: 'system' },
     activity: { channels: ['zulip:x'] },
     notices: { statusChannels: ['c'], reply: { in: ['*'], not: ['x'] }, kinds: { 'auth-*': 'reply' }, quietMs: 60000, renotifyMs: 1800000 },
+    beacon: { url: 'https://watch.example/beacon', token: 't', everyMs: 30000, instance: 'blue', failOn: ['hard-down'], stallMs: 0 },
     mcplAdmin: { surface: 'tools' },
     history: {
       semantic: {
