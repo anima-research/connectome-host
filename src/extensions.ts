@@ -178,22 +178,36 @@ export const EXTENSION_QUIET_MS = 500;
 
 export class ExtensionHolds {
   private request: string | null = null;
-  private readonly held = new Map<string, { since: string; seenAt: number }>();
+  private readonly held = new Map<string, { since: string; seenAt: number; idleAt: number | null }>();
+  private readonly unreadableNamed = new Set<string>();
 
   constructor(private readonly work: ExtensionWork, private readonly monotonic: () => number = () => performance.now()) {}
 
   look(request: string): ExtensionReports & { holds: ExtensionHold[] } {
-    if (request !== this.request) this.held.clear();
+    if (request !== this.request) {
+      this.held.clear();
+      this.unreadableNamed.clear();
+    }
     this.request = request;
     const reports = readExtensionReports(this.work);
     const now = this.monotonic();
     for (const name of reports.atWork) {
-      this.held.set(name, { since: this.held.get(name)?.since ?? new Date().toISOString(), seenAt: now });
+      this.held.set(name, { since: this.held.get(name)?.since ?? new Date().toISOString(), seenAt: now, idleAt: null });
     }
-    for (const [name, { seenAt }] of this.held) {
-      if (now - seenAt >= EXTENSION_QUIET_MS) this.held.delete(name);
+    const notIdle = new Set([...reports.atWork, ...reports.unreadable.map((each) => each.extensionName)]);
+    for (const [name, hold] of this.held) {
+      if (notIdle.has(name)) continue;
+      hold.idleAt ??= now;
+      if (now - hold.idleAt >= EXTENSION_QUIET_MS) this.held.delete(name);
     }
-    return { ...reports, holds: [...this.held].map(([extension, { since }]) => ({ extension, since })) };
+    const holding = [...this.held].filter(([, { seenAt }]) => now - seenAt < EXTENSION_QUIET_MS);
+    return { ...reports, holds: holding.map(([extension, { since }]) => ({ extension, since })) };
+  }
+
+  firstUnreadable(extensionName: string): boolean {
+    if (this.unreadableNamed.has(extensionName)) return false;
+    this.unreadableNamed.add(extensionName);
+    return true;
   }
 }
 

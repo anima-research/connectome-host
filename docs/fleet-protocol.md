@@ -179,7 +179,9 @@ connection carries one request line and gets one answer line, then closes:
   doesn't need a turn to have happened first. The host keeps serving and
   arms nothing.
 - `command` covers a line the current `ipc.sock` client has begun and not
-  yet ended with its newline, as well as a command being handled.
+  yet ended with its newline, as well as a command being handled, a workspace
+  read included. A read doesn't restart the 500 ms of quiet, but one that never
+  ends, as on a hung mount, keeps the host busy for as long.
   `processing` is an event queued through `pushEvent` and not yet finished:
   from its `process:received` trace, which agent-framework emits as the event
   is queued, to its `process:completed`, except a `tool-result`, which can end
@@ -221,7 +223,11 @@ connection carries one request line and gets one answer line, then closes:
   500 ms of quiet. An open tab alone isn't busy, but a page polls `/quota` by
   itself, and such a poll is busy while it lasts. From the claim on, the Web UI
   refuses every message with an error and every page, file and data request with a
-  503, until the host has exited. A
+  503, until the host has exited. It tells its pages so with `host-detached`, and
+  a message written there then stays in the composer. A new connection to `/ws`
+  gets that 503 too. An observer that signs in then on a connection made before
+  hears the error, and the connection is closed with 1012, so that its page tries
+  again until the host is back. A
   message still arriving at that moment isn't seen, since the server gets it
   only once it is whole: it is refused, or its connection closes unanswered.
   A WebSocket answer the client is slow to take isn't counted once the host has
@@ -289,21 +295,26 @@ connection carries one request line and gets one answer line, then closes:
   started first), `exit-when-idle`, `fleet`, `extensions`,
   `conversations`, `notices-home-failed`, `no-resident`, or `unreadable` when a
   count the host reads can't be read.
-- While a session switch is under way, `extensions` and `notices-home-failed`
-  aren't answered: the switch loads the extensions again and makes a new
-  notices home, so the host is `busy` until it has finished.
+- While a session switch is under way, `extensions` isn't answered: the switch
+  loads the extensions again, so the host is `busy` until it has finished.
+  `exit-when-idle` and `conversations` are answered then too, since they come from
+  the command line and the recipe, which no switch changes, and so is `fleet`
+  when the session being left had a fleet, whether the recipe or an extension
+  registered it.
 - `extensions` is a recipe extension that registered no report of its work
   (§1.3), so the host can't tell whether it is busy. `headless.log` names it.
   An extension whose report throws, or isn't a count, is `unreadable`, and the
   log names it and says why.
-- `notices-home-failed` is a notices home that has stopped for good, until a
-  restart or a session switch: its journal couldn't be started or written, or
-  it met another error while handling a notice. A notice it accepted may then
-  be missing from the journal or still `intent` there, and any queued behind it
-  were skipped, so `closed` would hide that. The host answers this whatever
-  else it has in flight but a session switch. Its output has a
-  `[notices:home] delivery disabled`
-  line with the cause; keep the journal, then stop the host the ordinary way. A
+- `notices-home-failed` is a notices home that failed since the host started,
+  in any session, one whose switch failed included: its journal couldn't be
+  started or written, or it met another error while handling a notice. A notice
+  it accepted may then be missing from the journal or still `intent` there, and
+  any queued behind it were skipped, so `closed` would hide that. The host
+  answers this whatever else it has in flight, a session switch included, and
+  until it restarts: a switch starts a new home, which can work, but sends none
+  of those notices. The switch moves the failed home's journal aside, to
+  `journal.archived-…` in the same directory. The host's output has a
+  `[notices:home] delivery disabled` line with the cause; keep the journal, then stop the host the ordinary way. A
   send that failed or timed out isn't this, since the journal says so, and nor
   is a notice dropped because the queue was full, which was never accepted.
 - Otherwise, in the same synchronous step, the host marks itself stopping,
@@ -366,8 +377,14 @@ status names the extension and says since when, and how to get past it: in
 same when it asks for a restart again, or checks. "Since when" is when the
 host first saw the work hold that restart or update, or, where only a fleet
 child's extension holds it, when the child was first asked and found the work.
-A break of under 500 ms doesn't end a hold, and neither does work that ended and
-began again while the host wasn't asking, as during a turn.
+A hold ends once the host has found the extension idle at two looks at least
+500 ms apart, with no work seen between them. So a break of under 500 ms doesn't
+end it, and neither does a longer one that the host didn't see, as during a turn,
+or saw at one look only: a fleet child looks only when it is asked. A look at
+which the count can't be read says nothing about idleness, so it doesn't end a
+hold either. However long the count stays unreadable, the start is kept for as
+long as the same restart or update is armed: work seen after that is dated from
+the old start, and can look older than it is.
 
 `headless.log` names the extension that a stop waits for, such as `the armed
 restart waits for work reported by extension "memory"`, when the wait begins,

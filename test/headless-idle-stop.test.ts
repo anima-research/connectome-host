@@ -533,6 +533,15 @@ test.concurrent('after the claim, a Web UI message, command, change or read is r
       const late = await fetch(`${tab.origin}${path}`);
       expect([late.status, await late.json()], path).toEqual([503, { error: refused }]);
     }
+    const upgrade = await fetch(`${tab.origin}/ws`, { headers: { origin: tab.origin } });
+    expect([upgrade.status, await upgrade.json()]).toEqual([503, { error: refused }]);
+    const heardByNewTab: string[] = [];
+    const newTab = new WebSocket(`${tab.origin.replace('http', 'ws')}/ws`, { headers: { origin: tab.origin } } as unknown as undefined);
+    await new Promise<void>((done) => {
+      for (const kind of ['open', 'message'] as const) newTab.addEventListener(kind, () => { heardByNewTab.push(kind); newTab.close(); });
+      newTab.addEventListener('close', () => done());
+    });
+    expect(heardByNewTab).toEqual([]);
     for (const name of ['pushes', 'reached-session', 'reached-preview', 'reached-quota']) expect(host.has(name), name).toBe(false);
     host.write('release-stop');
     expect((await heard).reply).toMatchObject({ result: 'closed' });
@@ -557,6 +566,33 @@ test.concurrent('a line still arriving on ipc.sock is busy, command; once it is 
     await host.until(() => host.has('pushes') && readFileSync(join(host.dir, 'pushes'), 'utf8').startsWith('late '), 'the whole text');
     expect(host.stopCalls()).toBe(0);
     expect((await askOnceQuiet(host)).reply).toMatchObject({ result: 'closed' });
+    expect(await host.closed).toEqual({ code: 0, signal: null });
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
+
+test.concurrent('a workspace read over ipc.sock is busy, command, until it is answered, and doesn\'t restart the 500 ms of quiet', async () => {
+  const host = start({ FIXTURE_CONFIG: 'webui' });
+  try {
+    await host.listening();
+    const ipc = await ipcClient(host);
+    await ipc.next((e) => e.phase === 'ready', 'ready');
+    await Bun.sleep(700);
+    host.hold('read');
+    for (const [read, answer] of [
+      ['request-workspace-mounts', 'workspace-mounts-snapshot'], ['request-workspace-tree', 'workspace-tree-snapshot'],
+      ['request-workspace-file', 'workspace-file-snapshot'],
+    ] as const) {
+      ipc.send({ type: read, corrId: read, mount: 'notes', path: 'notes/a.txt' });
+      await host.until(() => host.has('reached-read'), read);
+      expect((await askOnceQuiet(host)).reply, read).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'command' });
+      unlinkSync(join(host.dir, 'reached-read'));
+      host.release('read');
+      await ipc.next((e) => e.type === answer, answer);
+      if (read !== 'request-workspace-file') host.hold('read');
+    }
+    expect((await ask(host)).reply).toMatchObject({ result: 'closed' });
     expect(await host.closed).toEqual({ code: 0, signal: null });
   } finally {
     await host.finish();
@@ -811,28 +847,22 @@ test.concurrent('work that only a request sees, between two samples, restarts th
   }
 }, 20_000);
 
-for (const [reason, env, prepare] of [
-  ['extensions', { FIXTURE_CONFIG: 'extension-work' }, (dir: string) => writeFileSync(join(dir, 'silent-extension'), '')],
-  ['notices-home-failed', { FIXTURE_CONFIG: 'notices-home' }, (dir: string) => {
-    mkdirSync(join(dir, HOME_DIRECTORY));
-    chmodSync(join(dir, HOME_DIRECTORY), 0o755);
-  }],
-] as const) {
-  test.concurrent(`a session switch under way is busy, switch, rather than refused, ${reason}, which the switch can change`, async () => {
-    const host = start(env, (dir) => { prepare(dir); writeFileSync(join(dir, 'hold-switching'), ''); });
-    try {
-      await host.listening();
-      await Bun.sleep(700);
-      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'switch' });
-      expect(host.log()).not.toContain('no api.reportWork');
-      host.release('switching');
-      expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason });
-      expect(host.stopCalls()).toBe(0);
-    } finally {
-      await host.finish();
-    }
-  }, 20_000);
-}
+test.concurrent('a session switch under way is busy, switch, rather than refused, extensions, which the switch can change', async () => {
+  const host = start({ FIXTURE_CONFIG: 'extension-work' }, (dir) => {
+    for (const name of ['silent-extension', 'hold-switching']) writeFileSync(join(dir, name), '');
+  });
+  try {
+    await host.listening();
+    await Bun.sleep(700);
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'busy', reason: 'switch' });
+    expect(host.log()).not.toContain('no api.reportWork');
+    host.release('switching');
+    expect((await ask(host)).reply).toEqual({ v: 1, id: 'req1', result: 'refused', reason: 'extensions' });
+    expect(host.stopCalls()).toBe(0);
+  } finally {
+    await host.finish();
+  }
+}, 20_000);
 
 for (const [env, reason] of [
   [{ FIXTURE_EXIT_WHEN_IDLE: '1' }, 'exit-when-idle'],

@@ -63,6 +63,13 @@ for (const [what, env, lines] of [
       await Bun.sleep(600);
       expect((await child.ask(QUIESCE)).data).not.toHaveProperty('inFlight');
       child.extensionIdle(false);
+      expect(sinceIn(await child.ask(QUIESCE))).toBe(began);
+      child.extensionIdle(true);
+      for (const wait of [0, 600]) {
+        await Bun.sleep(wait);
+        expect((await child.ask(QUIESCE)).data).not.toHaveProperty('inFlight');
+      }
+      child.extensionIdle(false);
       const again = sinceIn(await child.ask(QUIESCE));
       expect(again > began).toBe(true);
       await child.ask(QUIESCE);

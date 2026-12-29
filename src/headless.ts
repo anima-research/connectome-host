@@ -65,6 +65,7 @@ import {
   serveIdleStopRequests, type IdleStopBusy, type IdleStopDecision, type IdleStopFailure, type IdleStopFramework,
   type IdleStopNotNow, type IdleStopRefusal, type IdleStopServer, type ProcessingFollow,
 } from './idle-stop.js';
+import { noticeHomeFailedInThisProcess } from './modules/notice-home.js';
 import { NoticesModule } from './modules/notices-module.js';
 import type { WebUiModule } from './modules/web-ui-module.js';
 import { TtsRelayModule } from './modules/tts-relay-module.js';
@@ -648,9 +649,13 @@ export async function runHeadless(
   }
   const followers = [forwarding, idling];
   let record: RecordFeed | null = null;
+  // Asked as each framework comes: one that a session switch has stopped lists no modules.
+  const listsFleet = (): boolean => idleStopEnabled && app.framework.getModule('fleet') !== null;
+  let hasFleet = listsFleet();
   const followFramework = (): void => {
     if (app.framework === traced) return;
     traced = app.framework;
+    hasFleet = listsFleet();
     idleStopQuietSince = 0;
     processing?.stop();
     processing = idleStopEnabled ? followProcessing(traced) : null;
@@ -994,13 +999,10 @@ export async function runHeadless(
   const followExtensions = () => {
     const holds = new ExtensionHolds(extensionWork);
     let logged = { request: '', names: '', at: 0 };
-    const unreadableLogged = new Set<string>();
     const look = (request: string, what: string, waits: (names: string) => string): ExtensionHold[] => {
       const { atWork, unreadable, holds: held } = holds.look(request);
       for (const { extensionName, why } of unreadable) {
-        const key = `${request} ${extensionName}`;
-        if (!unreadableLogged.has(key)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
-        unreadableLogged.add(key);
+        if (holds.firstUnreadable(extensionName)) log(`${what} doesn't wait for a count that can't be read: ${why}`);
       }
       if (atWork.length === 0) return [];
       const working = held.filter(({ extension }) => atWork.includes(extension));
@@ -1075,15 +1077,12 @@ export async function runHeadless(
           log(`malformed JSON line dropped (${(err as Error).message}): ${line.slice(0, 200)}`);
           continue;
         }
-        const counted = idleStopEnabled && !READS_THAT_LEAVE_THE_HOST_QUIET.has(parsed?.type);
-        if (counted) {
-          commandsInFlight += 1;
-          idleStopQuietSince = 0;
-        }
+        commandsInFlight += 1;
+        if (!READS_THAT_LEAVE_THE_HOST_QUIET.has(parsed?.type)) idleStopQuietSince = 0;
         dispatchCommand(parsed, socket).catch((err: unknown) => {
           log(`dispatchCommand threw: ${String(err)}`);
         }).finally(() => {
-          if (counted) commandsInFlight -= 1;
+          commandsInFlight -= 1;
         });
       }
     });
@@ -1174,12 +1173,10 @@ export async function runHeadless(
 
   const idleStopUnsupported = (): IdleStopRefusal | null => {
     if (opts.exitWhenIdle) return 'exit-when-idle';
-    if (app.framework.getModule('fleet') !== null) return 'fleet';
+    if (hasFleet) return 'fleet';
     if (app.recipe.conversations !== undefined) return 'conversations';
-    if (app.switching) return null;
-    if (extensionsUnreported().length > 0) return 'extensions';
-    const notices = app.framework.getModule('notices');
-    if (notices instanceof NoticesModule && (notices.homeState()?.disabled ?? null) !== null) return 'notices-home-failed';
+    if (noticeHomeFailedInThisProcess()) return 'notices-home-failed';
+    if (!app.switching && extensionsUnreported().length > 0) return 'extensions';
     return null;
   };
 

@@ -1,12 +1,17 @@
 import { existsSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassthroughStrategy } from '@animalabs/context-manager';
+import type { Module } from '@animalabs/agent-framework';
 import type { ExtensionApi } from '../../src/extensions.ts';
+import { FleetModule } from '../../src/modules/fleet-module.ts';
+import { noticeHomeDirectory } from '../../src/modules/notice-home.ts';
+import { NoticesModule } from '../../src/modules/notices-module.ts';
 import { selfRestart } from '../../src/self-restart.ts';
+import { NOTICE_HOME } from '../idle-stop-notice-home.ts';
 
 let loads = 0;
 
-export function register(api: ExtensionApi, config: Record<string, unknown>): void {
+export function register(api: ExtensionApi, config: Record<string, unknown>): void | Promise<void> {
   const at = (name: string): string => join(String(config.dir), name);
   const mark = (name: string, text = ''): void => writeFileSync(at(name), text);
   const load = ++loads;
@@ -63,4 +68,24 @@ export function register(api: ExtensionApi, config: Record<string, unknown>): vo
       await Bun.sleep(50);
     },
   }));
+  if (config.registers === 'fleet') api.registerModule(() => new FleetModule());
+  if (config.registers === 'notices') {
+    api.registerModule(() => new NoticesModule({
+      agentName: 'agent', home: NOTICE_HOME,
+      homeRuntime: { directory: noticeHomeDirectory(String(config.dir), NOTICE_HOME.logicalAgent), instanceId: `load-${load}` },
+    }));
+  }
+  api.registerModule(() => ({
+    name: 'last',
+    getTools: () => [],
+    async start() {},
+    setFramework() { if (existsSync(at('fail-setup'))) throw new Error('the fixture fails this setup'); },
+    async handleToolCall() { return { success: false, error: 'no tools' }; },
+    async onProcess() { return {}; },
+    async stop() {},
+  }) as Module);
+  if (load > 1 && existsSync(at('hold-reload'))) {
+    mark('reloading');
+    return (async () => { while (existsSync(at('hold-reload'))) await Bun.sleep(5); })();
+  }
 }

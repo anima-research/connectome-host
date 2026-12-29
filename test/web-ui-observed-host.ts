@@ -45,6 +45,7 @@ export interface ObservedHost {
   emitTrace(event: Record<string, unknown>): void;
   operator(): Promise<Connection>;
   observer(label: string): Promise<Connection>;
+  waitingForHello(label: string): Promise<Connection & { hello(): void }>;
   rebind(): void;
   /** A socket keeps its frames in order, so a frame sent before the fence's
    *  welcome reaches each client before it. */
@@ -116,6 +117,12 @@ export async function startObservedHost(options: {
     };
   }
 
+  async function waitingForHello(label: string): Promise<Connection & { hello(): void }> {
+    const c = await connect();
+    await c.until('observer-auth-required');
+    return { ...c, hello: () => c.ws.send(JSON.stringify({ type: 'observer-hello', identity: helloFor(keys.get(label)!, `127.0.0.1:${port}`) })) };
+  }
+
   return {
     module,
     port,
@@ -127,12 +134,12 @@ export async function startObservedHost(options: {
       return c;
     },
     observer: async (label) => {
-      const c = await connect();
-      await c.until('observer-auth-required');
-      c.ws.send(JSON.stringify({ type: 'observer-hello', identity: helloFor(keys.get(label)!, `127.0.0.1:${port}`) }));
+      const c = await waitingForHello(label);
+      c.hello();
       await c.until('welcome');
       return c;
     },
+    waitingForHello,
     fence: async (connections) => {
       const before = connections.map((c) => c.framesOf('welcome').length);
       (module as unknown as { refreshAllWelcomes(): void }).refreshAllWelcomes();

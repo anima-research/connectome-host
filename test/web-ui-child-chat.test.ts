@@ -304,6 +304,28 @@ describe("a fleet child's chat over the Web UI's socket", () => {
       type: 'command-result', lines: [{ text: 'restarted kid', style: 'system' }],
     });
   });
+
+  test("once the host has begun to stop, it tells the page that it takes no message, and what a child's tab asks is refused under its corrId and reaches no child", async () => {
+    const c = await operator();
+    const refused = 'the host is stopping, so nothing was done; try again once it is back';
+    try {
+      host.module.refuseFromNowOn();
+      await c.until('host-detached');
+      for (const message of [
+        { type: 'request-history', scope: 'kid', corrId: 'kid/1' },
+        { type: 'route-to-child', childName: 'kid', content: 'x', corrId: 'kid/2', note: true },
+        { type: 'command', scope: 'kid', command: '/status', corrId: 'kid/3' },
+      ]) expect(await ask(c, message, 'error')).toEqual({ type: 'error', corrId: message.corrId, message: refused });
+      expect(await ask(c, { type: 'fleet-restart', name: 'kid', corrId: 'kid/4' }, 'command-result')).toEqual({
+        type: 'command-result', corrId: 'kid/4', lines: [{ text: `fleet-restart kid refused: ${refused}`, style: 'tool' }],
+      });
+      c.ws.send(JSON.stringify({ type: 'note-child-messages', childName: 'kid', on: true }));
+      await c.until('error', (f) => f.corrId === undefined);
+      expect([calls, noted]).toEqual([[], []]);
+    } finally {
+      host.rebind();
+    }
+  });
 });
 
 test('a host without a fleet module says nothing of a fleet', async () => {

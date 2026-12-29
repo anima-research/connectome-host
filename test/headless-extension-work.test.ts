@@ -1,22 +1,28 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { noticeHomeDirectory } from '../src/modules/notice-home.ts';
+import { NOTICE_HOME } from './idle-stop-notice-home.ts';
 import { connectWhenAccepting } from './ipc-connect.ts';
 
 const INDEX = fileURLToPath(new URL('../src/index.ts', import.meta.url));
 const EXTENSION = fileURLToPath(new URL('./fixtures/reporting-extension.ts', import.meta.url));
 
-function start(reports: 'counter' | 'rejects' | 'nothing') {
+function start(
+  reports: 'counter' | 'rejects' | 'nothing',
+  { modules, registers, prepare }: { modules?: Record<string, unknown>; registers?: 'fleet' | 'notices'; prepare?: (dir: string) => void } = {},
+) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'extension-work-')));
+  prepare?.(dir);
   const recipe = join(dir, 'recipe.json');
   writeFileSync(recipe, JSON.stringify({
     name: 'Extension work test',
     agent: { name: 'agent', provider: 'mock', systemPrompt: 'This test does not infer.', strategy: { type: 'reporting' } },
-    modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false },
-    extensions: { memory: { kind: 'strategy', path: EXTENSION, config: { dir, reports } } },
+    modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, ...modules },
+    extensions: { memory: { kind: 'strategy', path: EXTENSION, config: { dir, reports, registers } } },
   }));
   const host = Bun.spawn([process.execPath, INDEX, recipe, '--headless'], {
     cwd: dir, env: { ...process.env, DATA_DIR: dir, CONNECTOME_IDLE_STOP: '1' }, stdout: 'ignore', stderr: 'pipe',
@@ -48,17 +54,18 @@ function start(reports: 'counter' | 'rejects' | 'nothing') {
       socket.destroy();
     }
   };
-  const ask = async () => {
+  const ask = async ({ throughBusy = false } = {}) => {
     const deadline = performance.now() + 10_000;
     for (;;) {
       const reply = await lineFrom('idle-stop.sock', { v: 1, id: 'req1', op: 'stop-if-idle' }, () => true);
-      if (reply.reason !== 'not-yet-quiet' || performance.now() > deadline) return reply;
+      if (!(throughBusy ? reply.result === 'busy' : reply.reason === 'not-yet-quiet') || performance.now() > deadline) return reply;
       await Bun.sleep(50);
     }
   };
   return {
-    host, has, until, ask,
+    dir, host, has, until, ask,
     write: (name: string) => writeFileSync(join(dir, name), ''),
+    remove: (name: string) => rmSync(join(dir, name)),
     read: (name: string) => readFileSync(join(dir, name), 'utf8'),
     command: (command: string) => lineFrom('ipc.sock', { type: 'command', command, corrId: 'c1' }, (line) => line.type === 'command-done'),
     finish: async () => {
@@ -140,6 +147,84 @@ test('work a session switch left running keeps the host busy, though the new loa
     expect(await run.ask()).toMatchObject({ result: 'closed', pid: run.host.pid });
     expect(await run.host.exited).toBe(0);
     expect(run.read('stop-2')).toBe('true');
+  } finally {
+    await run.finish();
+  }
+}, 40_000);
+
+const homeOf = (dir: string): string => noticeHomeDirectory(dir, NOTICE_HOME.logicalAgent);
+const homeWorks = async (dir: string): Promise<boolean> => {
+  const journal = join(homeOf(dir), 'journal.json');
+  for (let waits = 0; waits < 500 && !existsSync(journal); waits++) await Bun.sleep(10);
+  return existsSync(journal);
+};
+const HOME_FAILED = { v: 1, id: 'req1', result: 'refused', reason: 'notices-home-failed' };
+
+test('a notices home that failed once is refused on the real host during a session switch and after it, though the switch starts a home that works', async () => {
+  const run = start('counter', {
+    modules: { notices: { home: NOTICE_HOME } },
+    prepare: (dir) => { mkdirSync(homeOf(dir), { recursive: true }); chmodSync(homeOf(dir), 0o755); },
+  });
+  try {
+    await run.until('load-1');
+    expect(await run.ask({ throughBusy: true })).toEqual(HOME_FAILED);
+    chmodSync(homeOf(run.dir), 0o700);
+    run.write('hold-reload');
+    const switched = run.command('/session new second');
+    await run.until('reloading');
+    expect(await run.ask()).toEqual(HOME_FAILED);
+    run.remove('hold-reload');
+    expect((await switched).error).toBeUndefined();
+    expect(await homeWorks(run.dir)).toBe(true);
+    expect(await run.ask({ throughBusy: true })).toEqual(HOME_FAILED);
+    expect(run.host.exitCode).toBeNull();
+  } finally {
+    await run.finish();
+  }
+}, 40_000);
+
+test('a notices home that failed in a session switch that failed too is refused on the real host, though the host never ran its framework and the next switch succeeds', async () => {
+  const run = start('counter', {
+    registers: 'notices',
+    prepare: (dir) => mkdirSync(homeOf(dir), { recursive: true, mode: 0o700 }),
+  });
+  try {
+    await run.until('load-1');
+    expect(await homeWorks(run.dir)).toBe(true);
+    for (const load of [1, 2]) run.write(`release-late-${load}`);
+    chmodSync(homeOf(run.dir), 0o755);
+    run.write('fail-setup');
+    expect((await run.command('/session new second')).error).toContain('the fixture fails this setup');
+    await run.until('stop-2');
+    chmodSync(homeOf(run.dir), 0o700);
+    rmSync(join(homeOf(run.dir), 'journal.json'));
+    run.remove('fail-setup');
+    expect((await run.command('/session new third')).error).toBeUndefined();
+    await run.until('load-3');
+    expect(await homeWorks(run.dir)).toBe(true);
+    expect(await run.ask({ throughBusy: true })).toEqual(HOME_FAILED);
+    expect(run.host.exitCode).toBeNull();
+  } finally {
+    await run.finish();
+  }
+}, 40_000);
+
+for (const [whose, setup] of [
+  ['a recipe\'s fleet', { modules: { fleet: true } }],
+  ['a fleet that an extension registers', { registers: 'fleet' }],
+] as const) test(`${whose} is refused on the real host before a session switch, after it, and while it has stopped the old fleet module and made no new one`, async () => {
+  const run = start('counter', setup);
+  const refused = { v: 1, id: 'req1', result: 'refused', reason: 'fleet' };
+  try {
+    await run.until('load-1');
+    expect(await run.ask()).toEqual(refused);
+    run.write('hold-reload');
+    const switched = run.command('/session new second');
+    await run.until('reloading');
+    expect(await run.ask()).toEqual(refused);
+    run.remove('hold-reload');
+    expect((await switched).error).toBeUndefined();
+    expect(await run.ask()).toEqual(refused);
   } finally {
     await run.finish();
   }

@@ -141,6 +141,11 @@ const anchorsIncident = (r: HomeRecord, a: ActiveIncident): boolean =>
 /** An existing journal that could not be archived must not be replaced. */
 class JournalStuck extends Error {}
 
+let aHomeFailed = false;
+/** Whether any home of this process has disabled itself. No home reads this,
+ *  and nothing takes it back: the notices it skipped stay unsent. */
+export const noticeHomeFailedInThisProcess = (): boolean => aHomeFailed;
+
 const missing = (error: unknown) => {
   const code = (error as NodeJS.ErrnoException).code;
   return code === 'ENOENT' || code === 'ENOTDIR';
@@ -309,6 +314,7 @@ export class NoticeHome {
       'No fallback/replay. ' +
       (this.shutdownDeadline === null ? 'Agent core continues.' : 'Framework teardown continues.'));
     this.disabled ??= reason;
+    aHomeFailed = true;
   }
   private enqueue(work: () => Promise<void>): void {
     if (this.shutdownDeadline !== null || this.disabled) return;
