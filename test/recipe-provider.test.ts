@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { resolveProvider, validateRecipe } from '../src/recipe.js';
+import { recipeModel, resolveProvider, validateRecipe } from '../src/recipe.js';
 
 function recipe(agent: Record<string, unknown> = {}) {
   return { name: 'provider-test', agent: { systemPrompt: 'sys', ...agent } };
@@ -14,6 +14,14 @@ describe('recipe provider validation', () => {
       .toBe('openai-codex');
     expect(resolveProvider(validateRecipe(recipe()))).toBe('anthropic');
     expect(resolveProvider(validateRecipe(recipe({ provider: 'openai-codex' })))).toBe('openai-codex');
+  });
+
+  test('a Codex recipe that names no model runs on gpt-6.1-sol', () => {
+    const unnamed = validateRecipe(recipe({ provider: 'openai-codex' }));
+    expect(recipeModel(unnamed, undefined)).toBe('gpt-6.1-sol');
+    expect(recipeModel(unnamed, 'gpt-5.4')).toBe('gpt-5.4');
+    expect(recipeModel(validateRecipe(recipe({ provider: 'openai-codex', model: 'gpt-5.4' })), undefined)).toBe('gpt-5.4');
+    expect(recipeModel(validateRecipe(recipe()), undefined)).toBe('claude-opus-4-6');
   });
 
   test('accepts the mock provider and its settings', () => {

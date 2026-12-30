@@ -78,7 +78,7 @@ export function resolveProvider(recipe: Recipe): RecipeProvider {
  *  when it's set, else the recipe's own, else its provider's default. */
 export function recipeModel(recipe: Recipe, envModel: string | undefined): string {
   return envModel || recipe.agent.model ||
-    (recipe.agent.provider === 'openai-codex' ? 'gpt-5.4' : 'claude-opus-4-6');
+    (recipe.agent.provider === 'openai-codex' ? 'gpt-6.1-sol' : 'claude-opus-4-6');
 }
 
 export const DEFAULT_RECIPE: Recipe = {

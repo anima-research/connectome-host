@@ -21,7 +21,7 @@
  *   ANTHROPIC_OAUTH_AUTO_REFRESH - 1/true: rotate on a 401 without asking
  *                         (default: alert + operator action)
  *   MODEL               - Override model (default: from recipe, else
- *                         claude-opus-4-6, or gpt-5.4 for openai-codex)
+ *                         claude-opus-4-6, or gpt-6.1-sol for openai-codex)
  *   DATA_DIR            - Data directory for sessions (default: ./data)
  */
 
