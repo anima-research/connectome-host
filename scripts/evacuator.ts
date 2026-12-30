@@ -90,6 +90,11 @@ export function supportsThinking(model: string): boolean {
   );
 }
 
+/** Opus 4.7 and later refuse a thinking budget with a 400 and take adaptive thinking alone. */
+function refusesThinkingBudget(model: string): boolean {
+  return /^claude-opus-4[-.][7-9](?:[-.]|$)/.test(model.toLowerCase());
+}
+
 export function levenshtein(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
@@ -596,7 +601,7 @@ export function composeRecipe(opts: {
     },
   };
   if (supportsThinking(opts.model)) {
-    agent.thinking = { enabled: true, budgetTokens: 4096 };
+    agent.thinking = refusesThinkingBudget(opts.model) ? { enabled: true, type: 'adaptive' } : { enabled: true, budgetTokens: 4096 };
   }
   return {
     name: opts.recipeName,

@@ -41,7 +41,7 @@ import {
   OpenAICompatibleAdapter,
   OpenRouterAdapter,
 } from '@animalabs/membrane';
-import { LoggingAnthropicAdapter, createOffPathRefusalCallback } from './logging-adapter.js';
+import { LoggingAnthropicAdapter, createOffPathRefusalCallback, modelAcceptsAdaptiveThinking } from './logging-adapter.js';
 import { recipeFormatter } from './recipe-formatter.js';
 import { gateOptionsFor } from './gate-options.js';
 import { heartbeatOptionsFor, withoutHeartbeatMcpl } from './heartbeat-options.js';
@@ -110,6 +110,7 @@ import { resolveAgentName } from './agent-name.js';
 import { generateSessionName, namingSummary } from './synesthete.js';
 import {
   adaptiveThinkingRefusal,
+  budgetThinkingRefusal,
   type Recipe,
   DEFAULT_RECIPE,
   envText,
@@ -127,6 +128,7 @@ import {
   recipeModel,
   runningFit,
 } from './recipe.js';
+import { noteRecipeWarning } from './recipe-warnings.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
 import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings, warnUnknownDeniedTools, withHeartbeatNames } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
@@ -1061,9 +1063,12 @@ async function main() {
     process.exit(1);
   }
   if (!fit.checked) console.log(fit.line);
-  const adaptiveRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe));
-  if (adaptiveRefusal !== undefined) {
-    console.error(adaptiveRefusal + keptFactsNote(resolveModel(recipe)));
+  // A thinking budget is refused here only where reasoning_enabled can't send
+  // adaptive thinking in its place; otherwise once the session's store is open.
+  const thinkingRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe))
+    ?? (modelAcceptsAdaptiveThinking(resolveModel(recipe)) ? undefined : budgetThinkingRefusal(recipe, resolveModel(recipe)));
+  if (thinkingRefusal !== undefined) {
+    console.error(thinkingRefusal + keptFactsNote(resolveModel(recipe)));
     process.exit(1);
   }
   // Once per process, before the runtimes own stderr, and into their logs:
@@ -1378,6 +1383,18 @@ async function main() {
     route: `${provider} ${process.env.ANTHROPIC_BASE_URL ?? ''}`.trim(),
   });
   const framework = await createFramework(membrane, storePath, recipe, agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate, extensions);
+  const budgetRefusal = budgetThinkingRefusal(recipe, resolveModel(recipe));
+  if (budgetRefusal !== undefined) {
+    // Each session's store holds its own reasoning_enabled, so this waits until createFramework has opened it.
+    if (!settingsModule.getReasoning().enabled) {
+      await stopAfterFailedSetup(framework);
+      throw new StartRefusal(budgetRefusal + keptFactsNote(resolveModel(recipe)));
+    }
+    const warning = `${budgetRefusal} The host starts because this session's reasoning_enabled setting is on, which sends adaptive thinking ` +
+      'in place of the recipe\'s; with it off, as in a new session, every turn is refused.';
+    console.warn(warning);
+    noteRecipeWarning(warning);
+  }
 
   const app: AppContext = {
     framework,
@@ -1421,6 +1438,9 @@ async function main() {
             throw error;
           }
           beaconSessionStarted();
+          if (budgetRefusal !== undefined && !settingsModule.getReasoning().enabled) {
+            console.warn(`${budgetRefusal} This session's reasoning_enabled setting is off; on, it sends adaptive thinking in place of the recipe's.`);
+          }
           this.userMessageCount = 0;
           resetBranchState(this.branchState);
           setupSynesthete(this);
