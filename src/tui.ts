@@ -2883,7 +2883,7 @@ export async function runTui(app: AppContext): Promise<void> {
       try {
         result = handleCommand(text, app);
       } catch (error) {
-        // Such as /session new when the session index can't be written: the session that runs goes on.
+        // Such as a session switch refused because the index can't be written: the session that runs goes on.
         addLine(`${text.split(/\s/)[0]} failed: ${error instanceof Error ? error.message : String(error)}`, RED);
         return;
       }

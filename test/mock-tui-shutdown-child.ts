@@ -94,6 +94,8 @@ const app = {
     getActiveSession: () => { if (stopSignalled) activeAfterStop++; return null; },
     findSession: (name: string) => (name === 'other' ? { id: 'other-id', name: 'other' } : undefined),
     getStorePath: (id: string) => join(import.meta.dir, 'absent-session-stores', id),
+    checkWritable: () => {},
+    unsavedWarning: () => null,
   },
   framework: framework as ReturnType<typeof mockFramework>,
   stopping: undefined as boolean | undefined,

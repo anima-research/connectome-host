@@ -34,6 +34,8 @@ const framework = (name: string) => ({
 const sessions = new Map([['s1', { id: 's1', name: 'first' }]]);
 let active = 's1';
 const sessionManager = {
+  checkWritable: () => {},
+  unsavedWarning: () => null,
   createSession: (name?: string) => {
     mark(`created-${name ?? 'unnamed'}`);
     const session = { id: `s${sessions.size + 1}`, name: name ?? 'unnamed' };

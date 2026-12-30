@@ -1415,8 +1415,8 @@ the run with exit 1, and one from the Web UI leaves no session open.
 A running session is stopped for a switch only if `sessions.json` can be
 written; otherwise the switch is refused, and that session goes on. If the
 file can't be written once the new session has started, the new session stays
-open and is the active one until the host stops. The switch and `/session`
-then warn that the choice wasn't saved and that a restart would open the
+open and is the active one in this process. The switch and `/session` then
+warn that the choice wasn't saved and that a restart would open the
 earlier session. The next change to `sessions.json` that succeeds, such as
 `/session rename`, saves the choice too.
 

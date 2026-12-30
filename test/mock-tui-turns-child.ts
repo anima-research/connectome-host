@@ -168,7 +168,7 @@ const app = {
     getActiveSession: () => active,
     findSession: (nameOrId: string) => sessions.find(s => s.id === nameOrId || s.name === nameOrId) ?? null,
     getStorePath: (id: string) => join(import.meta.dir, 'absent-session-stores', id),
-    createSession: () => { throw new Error('the index can\'t be written'); },
+    checkWritable: () => { if (scenario === 'switch-refused') throw new Error('the index can\'t be written'); },
     unsavedWarning: () => active === sessions[1] ? 'Warning: that choice wasn\'t saved' : null,
   },
   framework: first as ReturnType<typeof fakeFramework>,
@@ -406,8 +406,6 @@ async function play(): Promise<void> {
     await step('no start, failed, then exhausted');
   } else if (scenario === 'switch' || scenario === 'switch-fails' || scenario === 'switch-goes-back') {
     first.send('inference:started');
-    await command('/session new later');
-    await until(async () => (await frame()).includes('/session failed: the index can\'t be written'), 'the refusal');
     await command('/session switch other');
     await until(async () => (await frame()).includes('switching'), 'the switch to start');
     await escape();
@@ -427,6 +425,14 @@ async function play(): Promise<void> {
     held.send('inference:failed', { error: 'from the framework the host holds' });
     for (const listener of fleetListeners) listener('kid', { type: 'ops:alert', kind: 'mcpl-down', agentName: 'kid', message: 'the child lost a server' });
     await step('after the switch');
+  } else if (scenario === 'switch-refused') {
+    first.send('inference:started');
+    first.setAbortable(true);
+    await command('/session switch other');
+    await until(async () => (await frame()).includes('/session failed: the index can\'t be written'), 'the refusal');
+    await step('refused');
+    await escape();
+    await step('refused, Escape');
   } else if (scenario === 'subagents') {
     first.send('inference:started');
     first.send('inference:started', { agentName: 'spawn-1' });

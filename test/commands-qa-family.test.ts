@@ -82,6 +82,7 @@ function makeStubWorld(agentStatus: string | null = 'idle') {
       findSession: (nameOrId: string) =>
         sessions.find(s => s.id === nameOrId || s.id.startsWith(nameOrId) || s.name === nameOrId),
       getStorePath: (id: string) => join(import.meta.dir, 'absent-session-stores', id),
+      checkWritable: () => {},
       deleteSession: (id: string) => { deleted.push(id); },
     },
     branchState: createBranchState(),

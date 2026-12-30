@@ -825,7 +825,7 @@ async function runPiped(app: AppContext) {
       try {
         result = handleCommand(trimmed, app, { lineByLine: true });
       } catch (error) {
-        // Such as /session new when the session index can't be written: the session that runs goes on.
+        // Such as a session switch refused because the index can't be written: the session that runs goes on.
         if (batch) throw error;
         say(`${trimmed.split(/\s/)[0]} failed: ${error instanceof Error ? error.message : String(error)}`);
         return false;
@@ -1467,11 +1467,8 @@ async function main() {
       });
       return switchSessionSteps(this, {
         stopOld: async () => {
-          // With no session open there is none to keep running, and nothing to export: the framework's store may be closed.
-          if (!this.noSession) {
-            sessionManager.checkWritable();
-            handleExport(this);
-          }
+          // With no session open there is nothing to export, and the framework's store may be closed.
+          if (!this.noSession) handleExport(this);
           // Between the two sessions the beacon follows neither; a switch that leaves none open leaves it saying so.
           detachBeacon();
           await stopForSessionSwitch(this.framework, id);

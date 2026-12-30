@@ -210,6 +210,12 @@ describe("the TUI's session switch, through runTui", () => {
   }
 });
 
+test("a session switch refused because the index can't be written leaves the running turn as it was in the TUI, and Escape interrupts it", async () => {
+  const steps = await play('switch-refused');
+  expect(steps.get('refused')!.frame).not.toContain('[✗ error]');
+  expect(steps.get('refused, Escape')!.aborts).toEqual(['first:agent']);
+}, 40000);
+
 describe("the TUI's Escape with a subagent running, through runTui", () => {
   test("takes the subagent's turn to the follower before its run is stopped, and aborts it once its call goes out", async () => {
     const steps = await play('subagents');

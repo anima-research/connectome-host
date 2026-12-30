@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBranchState, handleCommand } from '../src/commands.js';
@@ -239,6 +239,23 @@ test('/session switch opens the session the index names active when a failed swi
   mkdirSync(sessions.getStorePath(only.id));
   const refused = handleCommand('/session switch only', app).lines[0]!.text;
   expect(refused).toStartWith(`Session "only" [${only.id}] wasn't started: its store directory, `);
+});
+
+test.skipIf(process.getuid?.() === 0)('a choice the index couldn\'t be given is saved by the check before the next switch, for a start that follows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-switch-'));
+  const sessions = new SessionManager(dir);
+  const first = sessions.createSession('first');
+  const opened = sessions.createSession('opened', false);
+  const onDisk = () => new SessionManager(dir).getActiveSession()?.id;
+  chmodSync(join(dir, 'sessions.json'), 0o444);
+  sessions.activateOpened(opened);
+  expect(sessions.getActiveSession()?.id).toBe(opened.id);
+  expect(() => sessions.checkWritable()).toThrow('can\'t be written');
+  expect(onDisk()).toBe(first.id);
+  chmodSync(join(dir, 'sessions.json'), 0o644);
+  sessions.checkWritable();
+  expect(onDisk()).toBe(opened.id);
+  expect(sessions.unsavedWarning()).toBeNull();
 });
 
 test('/session new and /session switch during a switch are refused before any session is made or made active', () => {

@@ -227,7 +227,7 @@ unwritable('a switch is refused while the index can\'t be written, and the sessi
     const before = readFileSync(join(host.dir, 'sessions.json'), 'utf8');
     chmodSync(join(host.dir, 'sessions.json'), 0o444);
     expect((await host.command('/session switch Session 1')).error).toMatch(/^the session index can't be written, so the switch isn't started: EACCES/);
-    expect((await host.command('/session new third')).error).toMatch(/^EACCES/);
+    expect((await host.command('/session new third')).error).toMatch(/^the session index can't be written, so the switch isn't started: EACCES/);
     expect(readFileSync(join(host.dir, 'sessions.json'), 'utf8')).toBe(before);
     expect((await host.command('/session switch later')).said).toEqual(['Already on session "later".']);
     expect((await host.command('/checkpoint')).said.join()).toContain('kept');
@@ -321,7 +321,7 @@ unwritable('on a batch host, a Web UI page is warned after the welcome of a sess
     await until(() => frames.filter((f) => f.type === 'message-appended').length === 2, 'the message and its answer', () => frames);
     command('/session switch Session 1');
     await until(() => frames.some((f) => f.type === 'error'), 'the refused switch', () => frames);
-    expect(frames.find((f) => f.type === 'error')!.message).toStartWith("session switch failed: the session index can't be written");
+    expect(frames.find((f) => f.type === 'error')!.message).toStartWith("the session index can't be written");
     expect(active()).toBe('Session 1');
     ws.close();
   } finally {
@@ -369,10 +369,10 @@ unwritable('readline mode goes on after a switch refused for an index that can\'
     await until(() => screen.includes('Type /help for commands'), 'the prompt', () => screen);
     const index = join(dir, 'sessions.json');
     chmodSync(index, 0o444);
-    await says('/session new early', '/session failed: EACCES');
+    await says('/session new early', "/session failed: the session index can't be written");
     chmodSync(index, 0o644);
     await says('/session new later', 'Warning: session later');
-    await says('/session switch Session 1', "Session switch failed: the session index can't be written");
+    await says('/session switch Session 1', "/session failed: the session index can't be written");
     await says('/session', '  Name: later');
     terminal.write('/quit\r');
     expect(await child.exited).toBe(0);
