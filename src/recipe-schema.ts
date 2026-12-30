@@ -1934,6 +1934,15 @@ const fleetShape = {
    */
   allowedRecipes: listOf(textWhere('a recipe path, with a "*" only at its end (prefix match) or alone (allow all)',
     (p) => p === '*' || !p.includes('*') || p.indexOf('*') === p.length - 1), 'a list of strings').optional(),
+  /**
+   * Slash commands this host's agent may run in a child with `fleet--command`,
+   * besides those that only read (`READING_COMMANDS`, command-name.ts). An
+   * entry allows every line that begins with its words: `"/newtopic"`,
+   * `"/auth refresh"`. `/bug` can't be one: only a person runs it. A person's
+   * commands to a child aren't checked against it.
+   */
+  childCommands: listOf(textWhere('a slash command, such as "/newtopic" or "/auth refresh", with no "*", and not "/bug"',
+    (c) => /^\/(?!bug(\s|$))[a-z][^*]*$/.test(c)), 'a list of strings').optional(),
   /** Default subscription sent to each child at handshake if they don't specify their own. */
   defaultSubscription: textList().optional(),
   /**

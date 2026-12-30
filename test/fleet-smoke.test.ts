@@ -56,6 +56,7 @@ describe('FleetModule — unresolved launch artifacts', () => {
     ctx = {} as Parameters<FleetModule['start']>[0], subscription?: string[]) {
     const fleet = new FleetModule({
       childIndexPath: join(TEST_DIR, 'mock-headless-child.ts'),
+      childCommands: ['/crash'],
       socketWaitTimeoutMs: 5_000, readyTimeoutMs: 5_000,
       gracefulShutdownMs: 1_000, sigtermEscalationMs: 500,
       autoStart: [{ name: 'guard', recipe: 'mock-recipe', dataDir, autoRestart, subscription,

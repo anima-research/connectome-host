@@ -508,7 +508,8 @@ The list refuses calls by name. It doesn't cover:
 
 - **Other hosts.** A fleet child follows its own recipe: give each child recipe
   the same `denyTools`, or deny `fleet--launch`, `fleet--send` and
-  `fleet--command` too (`fleet--command` can run `/puppet` in a child).
+  `fleet--command` too (`fleet--command` runs `/puppet` in a child only where the
+  parent's recipe lists it in `modules.fleet.childCommands`).
 - **New names.** With `modules.mcplAdmin` on, `mcpl-admin--mcpl_deploy` can run
   a server again under another prefix, so deny it too.
 - **Extensions.** A call that a module makes itself isn't checked, and an agent

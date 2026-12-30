@@ -89,6 +89,7 @@ async function observeHostSwitch(recipe: Recipe, importedName: string) {
   const recipePath = join(dir, 'recipe.json');
   const fleet = new FleetModule({
     childIndexPath: join(root, 'src', 'index.ts'),
+    childCommands: ['/session switch'],
     gracefulShutdownMs: 1000, sigtermEscalationMs: 500,
   });
   try {

@@ -661,6 +661,7 @@ the agent may launch any recipe. The object form:
     "noteDirectMessages": false       // default false; true = note for the parent's agent what a person writes to this child (§4.8)
   }],
   "allowedRecipes": ["recipes/*", "https://trusted.example.com/*"],
+  "childCommands": ["/newtopic"],     // default none; what fleet--command may run besides commands that read (below)
   "defaultSubscription": ["*"],       // default ['*']
   "socketWaitTimeoutMs": 15000, "readyTimeoutMs": 10000,
   "gracefulShutdownMs": 10000, "sigtermEscalationMs": 5000
@@ -683,6 +684,22 @@ then contains `allowedRecipes` plus every declared child recipe (including
 agent to ask the user to extend `allowedRecipes` — there is no interactive
 prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 
+**Child commands.** The agent's `fleet--command` runs only commands that read:
+`/help`, `/status`, `/usage`, `/history`, `/find`, `/lessons`, `/branches`,
+`/tools`, `/recipe`, `/session list`, `/fleet list`, `/fleet status`,
+`/auth status`, `/fast status` and
+`/update check`; and, with nothing after them, `/session`, `/fleet`, `/auth`,
+`/fast`, `/update`, `/budget`, `/checkpoint` and `/restore`. `childCommands`
+adds to them. An entry allows every line that begins with its words:
+`"/auth refresh"` allows that form alone, `"/auth"` every form, and
+`"/puppet"` lets the parent's agent run any tool as the child's agent. Any
+other command returns a tool error telling the agent to ask the user.
+`/mcp list` isn't allowed by default, since it prints each server's `env`, and
+`/bug` can't be allowed. A child refuses its parent's `/release-provider-wait`
+even where the list has it. The list is the parent's own recipe's, for all its children.
+It doesn't cover the commands that a person sends a child in the Web UI, nor
+what another client writes to the child's socket.
+
 ### 4.2 Agent tools
 
 | Tool | Input | Summary |
@@ -691,7 +708,7 @@ prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 | `fleet--list` | — | One row per known child. |
 | `fleet--status` | `name?` | Detailed record (shows the *requested* subscription, before the forced union below). |
 | `fleet--send` | `name, content` | Send a `text` command. |
-| `fleet--command` | `name, command` | Send a `command`; returns immediately — output arrives as `command-output` events (see `fleet--peek`). For a command that the fleet sent, `/auth` leaves out the credential's two messages, which can hold the provider's words. |
+| `fleet--command` | `name, command` | Send a `command`, one that reads or that `childCommands` allows (§4.1); returns immediately — output arrives as `command-output` events (see `fleet--peek`). For a command that the fleet sent, `/auth` leaves out the credential's two messages, which can hold the provider's words. |
 | `fleet--peek` | `name, lines?=50` | Last N events from the child's 500-event ring buffer, each without a failure's own text: an `error` or `attemptError` at any depth that holds text or an object reads `"left out"`, but for a `tool:failed` event's own `error`, which shows, and `stack`, `providerErrorCode`, an alert's `message` and `data`, and an `errorType` of `safety` are left out. The buffer keeps no streamed chunk (`inference:tokens`). When a round with text ends, this host puts its text into the buffer as an `inference:round_text` (`agentName, content`), just before the event that ended the round. Where the child then sends an `inference:speech` for that round, the speech takes its place. A round whose start this host didn't see has none. A reply that the provider refused at its end can still show in either. A `note` in the result says so. The buffer keeps each event that it holds whole, and holds no `panel-response`, which goes only to its request. |
 | `fleet--kill` | `name` | `shutdown`, wait `gracefulShutdownMs`, SIGTERM, wait `sigtermEscalationMs`, SIGKILL. |
 | `fleet--restart` | `name` | Kill, then relaunch with the same recipe, dataDir, subscription, `env` and `autoRestart`. Cancels a pending automatic restart and starts a fresh retry budget (§4.6), as a `fleet--launch` of the same name does. |

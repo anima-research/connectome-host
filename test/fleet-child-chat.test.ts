@@ -16,6 +16,7 @@ describe('what the fleet module gives a chat tab', () => {
     dir = mkdtempSync(join(tmpdir(), 'fleet-child-chat-'));
     fleet = new FleetModule({
       childIndexPath: MOCK_CHILD_PATH,
+      childCommands: ['/crash'],
       socketWaitTimeoutMs: 10_000, readyTimeoutMs: 5_000, gracefulShutdownMs: 3_000, sigtermEscalationMs: 1_000,
     });
     seen = [];

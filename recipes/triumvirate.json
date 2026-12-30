@@ -52,6 +52,7 @@
           "subscription": ["lifecycle", "inference:completed", "inference:speech", "tool:completed", "tool:failed", "inference:failed"]
         }
       ],
+      "childCommands": ["/newtopic"],
       "defaultSubscription": ["lifecycle", "inference:completed", "tool:completed", "tool:failed", "inference:failed"]
     }
   },

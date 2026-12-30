@@ -121,7 +121,7 @@ describe("the requester of a command's operator action", () => {
 
   test("is the headless socket for a command sent on it, and the fleet for a parent's fleet--command", async () => {
     // The parent's frame says it is the fleet's.
-    const fleet = new FleetModule({});
+    const fleet = new FleetModule({ childCommands: ['/nudge'] });
     const frames: string[] = [];
     (fleet as unknown as { children: Map<string, object> }).children.set('kid', {
       name: 'kid', status: 'ready', socket: { write: (line: string) => { frames.push(line); return true; } },
