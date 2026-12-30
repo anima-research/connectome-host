@@ -30,10 +30,10 @@
     "relock:web": "rm -rf web/node_modules web/package-lock.json && npm --prefix web install"
   },
   "dependencies": {
-    "@animalabs/agent-framework": "^0.38.0",
+    "@animalabs/agent-framework": "^0.39.0",
     "@animalabs/chronicle": "^0.9.0",
-    "@animalabs/context-manager": "^0.30.2",
-    "@animalabs/membrane": "^0.10.4",
+    "@animalabs/context-manager": "^0.31.0",
+    "@animalabs/membrane": "^0.11.0",
     "@opentui/core": "^0.2.16",
     "turndown": "^7.2.5",
     "zod": "^4.6.7"
