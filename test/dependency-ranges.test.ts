@@ -125,6 +125,7 @@ describe("the host's dependency ranges (#291's release set)", () => {
   test("takes context-manager from 0.31.0, the release agent-framework 0.39.0 takes and the first that admits membrane 0.11.0: not main's 0.23.0 or 0.24.0, which have no window APIs, nor 0.25.0 to 0.30.2, which would be a second copy beside the framework's", () => {
     const range = ours.dependencies?.['@animalabs/context-manager'];
     for (const published of ['0.23.0', '0.24.0', '0.25.0', '0.25.1', '0.25.2', '0.25.3', '0.26.0', '0.27.0', '0.28.0', '0.29.0', '0.30.0', '0.30.1', '0.30.2']) expect(Bun.semver.satisfies(published, range!)).toBe(false);
+    expect(floorOf(range!)).toBe('0.31.0');
     admitsRelease('@animalabs/context-manager', range!, '0.31.0');
     // agent-framework's create() refuses a ContextManager without presentRows.
     const proto = ContextManager.prototype as unknown as Record<string, unknown>;
@@ -177,6 +178,7 @@ describe("the host's dependency ranges (#291's release set)", () => {
   test('takes membrane from 0.11.0, the release the stack runs on, which agent-framework 0.39.0 and context-manager 0.31.0 admit: not 0.10.4, the release before it', () => {
     const range = ours.dependencies?.['@animalabs/membrane'];
     expect(Bun.semver.satisfies('0.10.4', range!)).toBe(false);
+    expect(floorOf(range!)).toBe('0.11.0');
     admitsRelease('@animalabs/membrane', range!, '0.11.0');
     admitsInstalled('@animalabs/membrane', range!);
   });
