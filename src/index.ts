@@ -95,6 +95,7 @@ import { opsAlertLine, opsAlertOf, type OpsAlertEntry } from './state/ops-alerts
 import { TURN_SETTLED_TRACES } from './state/turn-trace.js';
 import { readHostVersions, setCallLogPath, type HostVersions } from './bug-report.js';
 import { SessionManager, noStoreRefusal } from './session-manager.js';
+import { parseCommand } from './command-name.js';
 import { startFramework } from './start-framework.js';
 import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
 import { stopFramework } from './stop-framework.js';
@@ -818,9 +819,9 @@ async function runPiped(app: AppContext) {
   async function processLine(line: string): Promise<boolean> {
     const trimmed = line.trim();
     if (!trimmed) return false;
-    // The framework a failed switch left has stopped: a text, or a command that reads its store, throws.
-    if (app.noSession && !/^\/(session|help|quit)(\s|$)/.test(trimmed)) {
-      say('No session is open, so that did nothing: open one with /session switch or /session new, or end the host with /quit.');
+    // The framework a switch has stopped refuses a text, and a command can read its closed store.
+    if (app.switching && !batch && !['quit', 'q'].includes(parseCommand(trimmed).name)) {
+      say('A session switch is under way, so that did nothing; try again once it has finished.');
       return false;
     }
     if (trimmed.startsWith('/')) {
@@ -847,12 +848,8 @@ async function runPiped(app: AppContext) {
         try {
           switched = await switchFollowing(traces, () => app.switchSession(sessionId), () => app.framework);
         } catch (error) {
-          // The lines left in a batch were meant for the session that didn't open.
-          if (batch) {
-            app.stopping = true;
-            await stopFramework(app.framework).catch((stopError: unknown) => { console.error('[framework] stopping after the failed switch:', stopError); });
-            throw error;
-          }
+          // As a batch does, the host ends when no session is open: its next text would throw.
+          if (batch || app.noSession) throw error;
           say(`Session switch failed: ${error instanceof Error ? error.message : String(error)}`);
           return false;
         }
@@ -1417,19 +1414,29 @@ async function main() {
     async switchSession(id: string) {
       const leaving = this.framework;
       const earlier = lastOpened;
+      const earlierName = sessionManager.findSession(earlier)?.name ?? '';
       return switchSessionSteps(this, {
         stopOld: async () => {
-          handleExport(this);
+          // With no session open there is nothing to export, and the framework's store may be closed.
+          if (!this.noSession) handleExport(this);
           // Between the two sessions the beacon follows neither; a switch that leaves none open leaves it saying so.
           detachBeacon();
           await stopForSessionSwitch(this.framework, id);
         },
         make: async (onCleanupStopFailed, session = id) => {
-          sessionManager.setActiveSession(session);
-          // A store opens once, and a stop that failed can have left the earlier session's open.
-          if (session !== id && !leaving.getStore().isClosed()) await stopAfterFailedSetup(leaving, undefined, 'a session switch');
+          const store = sessionManager.getStorePath(session);
+          if (session === id) {
+            sessionManager.setActiveSession(id);
+          } else {
+            // A stop that failed leaves the store open, and only one that succeeds lets another framework use it.
+            if (!leaving.getStore().isClosed()) await stopFramework(leaving);
+            // A framework is made on a store directory that is gone or empty by beginning a new store there.
+            if (!existsSync(store)) throw new Error(`its store directory, ${store}, is gone`);
+            const noStore = noStoreRefusal(store, { kind: 'start', session: { id: earlier, name: earlierName } });
+            if (noStore !== null) throw new Error(noStore);
+          }
           const reloaded = await loadExtensions(recipe, extensionWork);
-          return createFramework(membrane, sessionManager.getStorePath(session), recipe, this.agentName, settingsModule, callLedger,
+          return createFramework(membrane, store, recipe, this.agentName, settingsModule, callLedger,
             quotaMeter, credentials, !!codexGate, reloaded, onCleanupStopFailed);
         },
         install: async (next, session = id) => {
@@ -1453,7 +1460,8 @@ async function main() {
         stopServer: stopWebUiServer,
         back: earlier === id ? undefined : {
           id: earlier,
-          name: sessionManager.findSession(earlier)?.name ?? '',
+          name: earlierName,
+          reopen: !batch,
           markActive: () => { sessionManager.setActiveSession(earlier); },
         },
       }, (line) => console.error(`${line} (switching to session ${id})`));

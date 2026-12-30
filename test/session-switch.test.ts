@@ -156,6 +156,8 @@ test('a switch whose old framework\'s stop, install or server close throws doesn
 function returning(opts: {
   fails?: Partial<Record<'stopOld' | 'make' | 'install' | 'make s1' | 'install s1', boolean>>;
   stopsAt?: string;
+  reopen?: boolean;
+  markFails?: boolean;
 } = {}) {
   const app: { stopping?: boolean; switching?: boolean; noSession?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }> } = {};
   const calls: string[] = [];
@@ -176,7 +178,10 @@ function returning(opts: {
     make: async (_onCleanupStopFailed, session) => { step(named('make', session)); return framework(session ?? 'next'); },
     install: (_next, session) => { step(named('install', session)); },
     stopServer: async () => { calls.push('stopServer'); },
-    back: { id: 's1', name: 'first', markActive: () => { calls.push('mark s1'); } },
+    back: {
+      id: 's1', name: 'first', reopen: opts.reopen ?? true,
+      markActive: () => { calls.push('mark s1'); if (opts.markFails) throw new Error('injected mark failure'); },
+    },
   }, (line) => lines.push(line));
   return { app, calls, lines, run };
 }
@@ -189,7 +194,7 @@ for (const [what, fails, error, calls, noSession] of [
   ['whose start fails stops the new framework, then opens the earlier session again', { install: true }, `injected install failure. ${WENT_BACK}`,
     ['stopOld', 'make', 'install', 'stop next', 'mark s1', 'make s1', 'install s1'], false],
   ['that can\'t go back either says both failures and that no session is open, and stops what it made', { make: true, 'install s1': true },
-    'injected make failure, and opening session first [s1] again failed too: injected install s1 failure. No session is open: switch to either one, or restart the host.',
+    'injected make failure, and going back to session first [s1] failed too: injected install s1 failure. No session is open: switch to either one, or restart the host.',
     ['stopOld', 'make', 'mark s1', 'make s1', 'install s1', 'stop s1'], true],
   ['that fails before the earlier framework has stopped leaves it running, and its session active', { stopOld: true }, 'injected stopOld failure',
     ['stopOld', 'mark s1'], undefined],
@@ -229,6 +234,21 @@ test('a stop of the host that begins while going back, whose framework then fail
   expect(await back.app.switchSettled).toEqual({ madeStopFailed: true });
   expect(back.lines).toEqual([expect.stringContaining('stopping the framework the switch had made failed: injected stop s1 failure')]);
 });
+
+test('a switch of a host that ends at a failed one only marks the earlier session active', async () => {
+  const back = returning({ fails: { make: true }, reopen: false });
+  await expect(back.run()).rejects.toThrow(/^injected make failure$/);
+  expect(back.calls).toEqual(['stopOld', 'make', 'mark s1']);
+  expect(back.app.noSession).toBe(true);
+});
+
+for (const [fails, error] of [[{ make: true }, `injected make failure. ${WENT_BACK}`], [{ stopOld: true }, 'injected stopOld failure']] as const) {
+  test(`a session index that can't be written is logged, and hides neither the failure nor the way back (${error})`, async () => {
+    const back = returning({ fails, markFails: true });
+    expect(await back.run().then(() => null, (e: Error) => e.message)).toBe(error);
+    expect(back.lines).toEqual([expect.stringContaining('marking the earlier session active again failed, so the next start may open another: injected mark failure')]);
+  });
+}
 
 test('/session switch opens the session the index names active when a failed switch left none open', () => {
   const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
