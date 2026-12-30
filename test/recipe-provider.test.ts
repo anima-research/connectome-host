@@ -16,11 +16,14 @@ describe('recipe provider validation', () => {
     expect(resolveProvider(validateRecipe(recipe({ provider: 'openai-codex' })))).toBe('openai-codex');
   });
 
-  test('a Codex recipe that names no model runs on gpt-6.1-sol', () => {
+  test('a Codex recipe that names no model runs on gpt-6.1-sol, and MODEL still wins over a named one', () => {
     const unnamed = validateRecipe(recipe({ provider: 'openai-codex' }));
     expect(recipeModel(unnamed, undefined)).toBe('gpt-6.1-sol');
     expect(recipeModel(unnamed, 'gpt-5.4')).toBe('gpt-5.4');
-    expect(recipeModel(validateRecipe(recipe({ provider: 'openai-codex', model: 'gpt-5.4' })), undefined)).toBe('gpt-5.4');
+    expect(recipeModel(unnamed, '')).toBe('gpt-6.1-sol');
+    const named = validateRecipe(recipe({ provider: 'openai-codex', model: 'gpt-5.4' }));
+    expect(recipeModel(named, undefined)).toBe('gpt-5.4');
+    expect(recipeModel(named, 'gpt-5.5')).toBe('gpt-5.5');
     expect(recipeModel(validateRecipe(recipe()), undefined)).toBe('claude-opus-4-6');
   });
 

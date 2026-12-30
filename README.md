@@ -732,6 +732,7 @@ and `CODEX_HOME` directory if configured:
 
 ```json
 {
+  "name": "Codex assistant",
   "agent": {
     "provider": "openai-codex",
     "model": "gpt-6.1-sol",
@@ -740,6 +741,10 @@ and `CODEX_HOME` directory if configured:
   }
 }
 ```
+
+Which models are available can depend on your ChatGPT plan. If your account
+doesn't serve this one, which is also the default, name one it serves in
+`agent.model` or `MODEL`.
 
 Connectome asks the Codex app-server to refresh the ChatGPT login. By default,
 it starts a device-code flow if needed on first token acquisition (a model call or an earlier `/auth refresh`). With
