@@ -168,6 +168,8 @@ const app = {
     getActiveSession: () => active,
     findSession: (nameOrId: string) => sessions.find(s => s.id === nameOrId || s.name === nameOrId) ?? null,
     getStorePath: (id: string) => join(import.meta.dir, 'absent-session-stores', id),
+    createSession: () => { throw new Error('the index can\'t be written'); },
+    unsavedWarning: () => active === sessions[1] ? 'Warning: that choice wasn\'t saved' : null,
   },
   framework: first as ReturnType<typeof fakeFramework>,
   switchSession(sessionId: string): Promise<void> {
@@ -404,6 +406,8 @@ async function play(): Promise<void> {
     await step('no start, failed, then exhausted');
   } else if (scenario === 'switch' || scenario === 'switch-fails' || scenario === 'switch-goes-back') {
     first.send('inference:started');
+    await command('/session new later');
+    await until(async () => (await frame()).includes('/session failed: the index can\'t be written'), 'the refusal');
     await command('/session switch other');
     await until(async () => (await frame()).includes('switching'), 'the switch to start');
     await escape();

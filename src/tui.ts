@@ -2879,7 +2879,14 @@ export async function runTui(app: AppContext): Promise<void> {
     pastedTexts.length = 0;
 
     if (text.startsWith('/')) {
-      const result = handleCommand(text, app);
+      let result: ReturnType<typeof handleCommand>;
+      try {
+        result = handleCommand(text, app);
+      } catch (error) {
+        // Such as /session new when the session index can't be written: the session that runs goes on.
+        addLine(`${text.split(/\s/)[0]} failed: ${error instanceof Error ? error.message : String(error)}`, RED);
+        return;
+      }
       if (result.quit) {
         if (promptQuitConfirmIfNeeded()) return;
         cleanup();
@@ -2991,6 +2998,8 @@ export async function runTui(app: AppContext): Promise<void> {
           const session = app.sessionManager.getActiveSession();
           refreshFromStore();
           addLine(`Session: ${session?.name ?? 'unknown'}`, GRAY);
+          const unsaved = app.sessionManager.unsavedWarning();
+          if (unsaved) addLine(unsaved, YELLOW);
           state.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
             ...(state.tokens.quota !== undefined ? { quota: state.tokens.quota } : {}) };
           state.ctxTokens = 0;

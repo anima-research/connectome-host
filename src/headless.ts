@@ -772,6 +772,8 @@ export async function runHeadless(
           if (result.switchToSessionId) {
             const switched = await app.switchSession(result.switchToSessionId);
             output(switched ? 'Session switched.' : switchLeftForStop(app.sessionManager.getActiveSession()), 'system');
+            const unsaved = switched ? app.sessionManager.unsavedWarning() : null;
+            if (unsaved) output(unsaved, 'system');
           }
           quit = result.quit === true;
         } catch (error) {

@@ -726,6 +726,8 @@ function setupSynesthete(app: AppContext): void {
       if (name) {
         app.sessionManager.renameSession(session.id, name, false);
       }
+    }).catch((error: unknown) => {
+      console.error(`[host] the name of session ${session.id} wasn't saved: ${error instanceof Error ? error.message : String(error)}`);
     });
   });
 }
@@ -819,7 +821,15 @@ async function runPiped(app: AppContext) {
     const trimmed = line.trim();
     if (!trimmed) return false;
     if (trimmed.startsWith('/')) {
-      const result = handleCommand(trimmed, app, { lineByLine: true });
+      let result: ReturnType<typeof handleCommand>;
+      try {
+        result = handleCommand(trimmed, app, { lineByLine: true });
+      } catch (error) {
+        // Such as /session new when the session index can't be written: the session that runs goes on.
+        if (batch) throw error;
+        say(`${trimmed.split(/\s/)[0]} failed: ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
       if (result.quit) return true;
       for (const l of result.lines) console.log(l.text);
       if (result.asyncWork) {
@@ -848,6 +858,8 @@ async function runPiped(app: AppContext) {
           return false;
         }
         console.log(switched ? 'Session switched.' : switchLeftForStop(app.sessionManager.getActiveSession()));
+        const unsaved = switched ? app.sessionManager.unsavedWarning() : null;
+        if (unsaved && !batch) say(unsaved); // A batch has it on stderr, from switchSession.
         if (switched) await afterSwitch();
       }
     } else {
@@ -1406,6 +1418,8 @@ async function main() {
     extensionWork,
 
     async switchSession(id: string) {
+      const target = sessionManager.findSession(id);
+      if (target?.id !== id) throw new Error(`Session "${id}" not found`);
       const leaving = this.framework;
       const earlier = lastOpened;
       const earlierName = sessionManager.findSession(earlier)?.name ?? '';
@@ -1443,14 +1457,21 @@ async function main() {
           setupMcplStderrLog(this, sessionManager.getStorePath(session));
           getWebUiModule(next)?.setApp(this);
           // Last, so the index never names a session that didn't open; going back finds it unchanged.
-          if (!goingBack) sessionManager.setActiveSession(session);
+          if (!goingBack) {
+            sessionManager.activateOpened(target);
+            const unsaved = sessionManager.unsavedWarning();
+            if (unsaved) console.error(`[framework] ${unsaved}`);
+          }
           lastOpened = session;
         },
       });
       return switchSessionSteps(this, {
         stopOld: async () => {
-          // With no session open there is nothing to export, and the framework's store may be closed.
-          if (!this.noSession) handleExport(this);
+          // With no session open there is none to keep running, and nothing to export: the framework's store may be closed.
+          if (!this.noSession) {
+            sessionManager.checkWritable();
+            handleExport(this);
+          }
           // Between the two sessions the beacon follows neither; a switch that leaves none open leaves it saying so.
           detachBeacon();
           await stopForSessionSwitch(this.framework, id);

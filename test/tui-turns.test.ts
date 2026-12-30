@@ -199,6 +199,7 @@ describe("the TUI's session switch, through runTui", () => {
 
       const after = steps.get('after the switch')!;
       if (scenario !== 'switch') expect(after.frame).toContain('Session switch failed');
+      expect(after.frame.includes("Warning: that choice wasn't saved")).toBe(scenario === 'switch');
       if (scenario === 'switch-goes-back') {
         expect(after.frame).toContain('Session: first');
         expect(after.frame).toContain('the child lost a server');

@@ -1404,12 +1404,21 @@ still running on this host.
 
 A session becomes the active one, which the next start opens, once its
 framework has started. When that framework can't be made or started, the
-switch says what failed, and the host opens the earlier session again. If that
-fails too, the switch says so, and no session is open: headless and in the
-TUI, `/session switch` can try either one, readline mode ends with exit 1, and
-the Web UI answers "host not ready". A session that `/session new` made stays
-in the list. A batch run whose switch fails ends with exit 1 and opens nothing
-again.
+switch says what failed, and the host, unless it is stopping, opens the
+earlier session again. If that fails too, the switch says so, and no session
+is open: headless and in the TUI, `/session switch` can try either one, a
+switch typed in readline mode ends the host with exit 1, and the Web UI
+answers "host not ready". A session that `/session new` made stays in the
+list. In batch mode nothing is opened again: a failed switch in the input ends
+the run with exit 1, and one from the Web UI leaves no session open.
+
+A running session is stopped for a switch only if `sessions.json` can be
+written; otherwise the switch is refused, and that session goes on. If the
+file can't be written once the new session has started, the new session stays
+open and is the active one until the host stops. The switch and `/session`
+then warn that the choice wasn't saved and that a restart would open the
+earlier session. The next change to `sessions.json` that succeeds, such as
+`/session rename`, saves the choice too.
 
 ## TUI controls
 

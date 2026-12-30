@@ -893,6 +893,8 @@ function handleSessionInfo(app: AppContext): CommandResult {
   if (session.messageCount !== undefined) {
     lines.push({ text: `  Messages: ${session.messageCount}`, style: 'system' });
   }
+  const unsaved = app.sessionManager.unsavedWarning();
+  if (unsaved) lines.push({ text: `  ${unsaved}`, style: 'system' });
 
   return { lines };
 }
@@ -928,7 +930,6 @@ function handleSessionNew(app: AppContext, name?: string): CommandResult {
   const running = stillRunning(app);
   if (running) return running;
   const session = app.sessionManager.createSession(name, false);
-  resetBranchState(app.branchState);
 
   return {
     lines: [{ text: `Switching to new session: ${session.name} [${session.id}]...`, style: 'system' }],
@@ -956,7 +957,6 @@ function handleSessionSwitch(app: AppContext, nameOrId?: string): CommandResult 
   if (running) return running;
   const noStore = noStoreRefusal(app.sessionManager.getStorePath(session.id), { kind: app.noSession ? 'start' : 'switch', session });
   if (noStore !== null) return { lines: [{ text: noStore, style: 'system' }], refused: true };
-  resetBranchState(app.branchState);
 
   return {
     lines: [{ text: `Switching to session: ${session.name} [${session.id}]...`, style: 'system' }],

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, statSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { JsStore } from '@animalabs/chronicle';
@@ -80,10 +80,14 @@ function noStoreWords(dir: string, look: StoreLook, reason: string): string {
   }
 }
 
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+
 export class SessionManager {
   private readonly dataDir: string;
   private readonly indexPath: string;
   private readonly sessionsDir: string;
+  /** The session a switch opened that the index couldn't be given: the active one in this process until a save holds it. */
+  private unsaved: { session: SessionMeta; reason: string } | null = null;
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -92,6 +96,14 @@ export class SessionManager {
   }
 
   load(): SessionIndex {
+    const index = this.read();
+    const open = this.unsaved?.session.id;
+    if (open !== undefined && index.sessions[open]) index.activeSessionId = open;
+    return index;
+  }
+
+  /** The index as it is on disk, which the next start reads. */
+  private read(): SessionIndex {
     if (!existsSync(this.indexPath)) {
       return { version: 1, activeSessionId: '', sessions: {} };
     }
@@ -102,6 +114,23 @@ export class SessionManager {
   save(index: SessionIndex): void {
     mkdirSync(this.dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
     writeFileSync(this.indexPath, JSON.stringify(index, null, 2) + '\n');
+    if (index.activeSessionId === this.unsaved?.session.id) this.unsaved = null;
+  }
+
+  /** Throws unless the index can be written. The write adds spaces and takes them away again, so one that fails
+   *  midway leaves the index readable. */
+  checkWritable(): void {
+    try {
+      const { size } = statSync(this.indexPath);
+      try {
+        appendFileSync(this.indexPath, ' '.repeat(size));
+      } finally {
+        truncateSync(this.indexPath, size);
+      }
+      if (this.unsaved) this.save(this.load());
+    } catch (error) {
+      throw new Error(`the session index can't be written, so the switch isn't started: ${reasonOf(error)}`, { cause: error });
+    }
   }
 
   private generateId(): string {
@@ -142,6 +171,8 @@ export class SessionManager {
       throw new Error('Cannot delete the active session');
     }
 
+    // Until the choice of the open session is saved, `id` may be the session the next start opens.
+    if (this.unsaved) this.save(index);
     const storePath = this.getStorePath(id);
     if (existsSync(storePath)) {
       rmSync(storePath, { recursive: true, force: true });
@@ -182,6 +213,14 @@ export class SessionManager {
   }
 
   getActiveSession(): SessionMeta | null {
+    if (this.unsaved) {
+      const { session } = this.unsaved;
+      try {
+        return this.read().sessions[session.id] ?? session;
+      } catch {
+        return session;
+      }
+    }
     const index = this.load();
     if (!index.activeSessionId) return null;
     return index.sessions[index.activeSessionId] ?? null;
@@ -195,6 +234,34 @@ export class SessionManager {
     index.activeSessionId = id;
     index.sessions[id]!.lastAccessedAt = new Date().toISOString();
     this.save(index);
+  }
+
+  /** Makes `session`, which a switch has opened, the active one, whether or not the index can be written. */
+  activateOpened(session: SessionMeta): void {
+    this.unsaved = null;
+    try {
+      this.setActiveSession(session.id);
+    } catch (error) {
+      if (this.nextStartOpens()?.id !== session.id) this.unsaved = { session, reason: reasonOf(error) };
+    }
+  }
+
+  private nextStartOpens(): SessionMeta | undefined {
+    try {
+      const index = this.read();
+      return index.sessions[index.activeSessionId];
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What to say while the index doesn't name the session a switch opened, or null. */
+  unsavedWarning(): string | null {
+    if (!this.unsaved) return null;
+    const { session, reason } = this.unsaved;
+    const next = this.nextStartOpens();
+    return `Warning: session ${session.name} [${session.id}] is open, but that choice wasn't saved (${reason}). A restart ` +
+      (next ? `would open the earlier session, ${next.name} [${next.id}].` : "wouldn't open this session.");
   }
 
   findSession(nameOrId: string): SessionMeta | null {
