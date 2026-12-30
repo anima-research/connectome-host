@@ -214,7 +214,9 @@ export function createChat(
       arrived();
     },
     updateToolStatus: (callId, status, durationMs) => change((list) => {
-      for (let i = list.length - 1; i >= 0 && i >= list.length - 12; i--) {
+      // Answers and errors below the call don't count: any number may stand there.
+      for (let i = list.length - 1, left = 12; i >= 0 && left > 0; i--) {
+        if (list[i]!.participant !== 'command' && list[i]!.participant !== 'system') left--;
         for (const b of list[i]!.blocks ?? []) {
           if (b.kind === 'tool_use' && b.id === callId) {
             b.status = status;

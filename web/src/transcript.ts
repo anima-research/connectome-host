@@ -199,11 +199,13 @@ export interface Place { session: string; branch: string }
 /** What the host's chat shows once a welcome to `to` has come, where it showed
  *  `from` (null: nothing yet). Within a session the answers to commands and the
  *  errors, which only the page has, stay. Down to the last stored row that is
- *  shown before and after, they stand as `keepLocal` puts them. Those below it
- *  stand over what came since; after a branch move, or where rows between are
- *  missing, at the end, so that the answer of the command that moved there is
- *  the last thing said. What else isn't stored goes: a message sent here has
- *  no id to know its stored row by, and would show twice. */
+ *  shown before and after, they stand as `keepLocal` puts them, though none
+ *  goes where all of the branch's rows are shown. Those below it stand over
+ *  what came since; after a branch move, or where rows between are missing, at
+ *  the end. There the answer of the command that moved is the last thing said,
+ *  unless a row that the new branch has too came in before the welcome. What
+ *  else isn't stored goes: a message sent here has no id to know its stored
+ *  row by, and would show twice. */
 export function takeWelcome(
   rows: readonly Message[],
   from: Place | null,
@@ -216,8 +218,10 @@ export function takeWelcome(
   const sameBranch = sameSession && from?.branch === to.branch;
   const next = joinNewest(rows, sameBranch ? shown : null, newest, history);
   if (!sameSession) return next;
-  const kept = rows.filter((m) => m.storeId !== undefined || m.participant === 'command' || m.participant === 'system');
   const ids = new Set(next.rows.map((m) => m.storeId));
+  const kept = rows.filter((m) => m.storeId === undefined
+    ? m.participant === 'command' || m.participant === 'system'
+    : ids.has(m.storeId) || next.history.startIndex > 0);
   const split = kept.map((m) => m.storeId !== undefined && ids.has(m.storeId)).lastIndexOf(true) + 1;
   const all = keepLocal(kept.slice(0, split), next.rows);
   const since = next.joined ? all.findIndex((m) => m.index! >= shown!.totalCount) : -1;

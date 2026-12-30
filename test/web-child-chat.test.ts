@@ -717,6 +717,16 @@ describe("the parent's chat, whose rows go by the base's rules", () => {
       expect(texts(parent)).toEqual(['user: q', 'user: more', 'command: idle', 'assistant: b', 'user: last']);
     });
 
+    test('to a branch that lacks the first rows, the answers from among them stay', () => {
+      const parent = parentWith(row(0, 'user', 'q'), row(1, 'assistant', 'a'));
+      answer(parent, 'idle');
+      parent.store(row(2, 'user', 'more'));
+      answer(parent, 'saved');
+      parent.store(row(3, 'assistant', 'b'));
+      welcome(parent, { ...at, branch: '2' }, [row(0, 'assistant', 'b', { id: 'r3' })]);
+      expect(texts(parent)).toEqual(['command: idle', 'command: saved', 'assistant: b']);
+    });
+
     test('that no longer sends the rows an answer stood among, the answer goes with them', () => {
       const parent = parentWith(row(0, 'user', 'q'));
       answer(parent, 'early');
@@ -733,6 +743,15 @@ describe("the parent's chat, whose rows go by the base's rules", () => {
       answer(parent, 'Session switched.');
       welcome(parent, { session: 's2', branch: '1' }, [row(0, 'user', 'new')]);
       expect(texts(parent)).toEqual(['user: new']);
+    });
+
+    test('a call that ends after it is marked, however many answers stand below', () => {
+      const parent = parentWith(row(0, 'assistant', '', { blocks: [{ kind: 'tool_use', id: 't1', name: 'read', inputJson: '{}' }] }));
+      for (let i = 0; i < 12; i++) answer(parent, `idle ${i}`);
+      welcome(parent, at, [row(0, 'assistant', '', { blocks: [{ kind: 'tool_use', id: 't1', name: 'read', inputJson: '{}' }] })]);
+      parent.live.updateToolStatus('t1', 'done', 7);
+      expect(parent.rows).toHaveLength(13);
+      expect(parent.rows[0]!.blocks).toMatchObject([{ status: 'done', durationMs: 7 }]);
     });
 
     test.each([['the same branch', '1'], ['another branch', '2']])('to %s, a sent message and a cut reply show only as the record has them', (_, branch) => {
