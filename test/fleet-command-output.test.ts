@@ -22,7 +22,6 @@ test('command replies survive fleet narrowing and an empty direct-client subscri
   }));
   const fleet = new FleetModule({
     childIndexPath: new URL('../src/index.ts', import.meta.url).pathname,
-    childCommands: ['/unknown-fleet-response'],
     gracefulShutdownMs: 1_000,
     sigtermEscalationMs: 500,
   });

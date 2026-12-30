@@ -569,7 +569,7 @@ test('fleet--await on a child last seen idle, whose connection is lost and not w
   const dir = mkdtempSync(join(tmpdir(), 'fleet-reattach-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const { fleet, call, failed } = setup({
-    childIndexPath: join(import.meta.dir, 'mock-fleet-lifecycle-child.ts'), childCommands: ['/drop-closed'],
+    childIndexPath: join(import.meta.dir, 'mock-fleet-lifecycle-child.ts'),
     socketWaitTimeoutMs: 10_000, readyTimeoutMs: 10_000, gracefulShutdownMs: 100, sigtermEscalationMs: 100,
   });
   cleanups.push(() => fleet.stop());

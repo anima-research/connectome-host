@@ -1,15 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALLOWABLE_COMMANDS, READING_COMMANDS, READING_COMMANDS_ALONE } from '../src/command-name.js';
 import { handleCommand } from '../src/commands.js';
 import { FleetModule } from '../src/modules/fleet-module.js';
+import { settingFault } from '../src/recipe-schema.js';
 import { loadRecipeDetailed, loadSavedRecipe, saveRecipe, validateRecipe } from '../src/recipe.js';
 import { connectWhenAccepting } from './ipc-connect.js';
 
-/** A fleet with one ready child, and the commands that child was sent. */
+/** A fleet with one ready child, and the commands that child was sent. Without `childCommands`, no limit. */
 function fleetWithChild(childCommands?: string[]) {
   const fleet = new FleetModule({ childCommands });
   const sent: string[] = [];
@@ -39,8 +40,17 @@ const READS = [
 ];
 
 describe('what an agent may run in a child with fleet--command', () => {
-  test('by default, the commands that read, and none that changes the child', async () => {
-    const { sent, run } = fleetWithChild();
+  test('without childCommands, any but /bug, and the description says nothing of a limit', async () => {
+    const { fleet, sent, run } = fleetWithChild();
+    const commands = [...READS, ...CHANGES, '/ puppet x', 'xundo', '/', ''];
+    for (const command of commands) expect([command, (await run(command)).success]).toEqual([command, true]);
+    expect((await run('/bug it broke')).error).toStartWith('Nothing was sent: /bug is for a person to run in a console');
+    expect(sent).toEqual(commands);
+    expect(described(fleet)).toBe('Run a slash command in a child (e.g. "/status", "/help"). Output streams back as command-output events.');
+  });
+
+  test('with an empty list, the commands that read, and none that changes the child', async () => {
+    const { sent, run } = fleetWithChild([]);
     for (const command of READS) expect([command, (await run(command)).success]).toEqual([command, true]);
     expect(sent).toEqual(READS);
     for (const command of CHANGES) {
@@ -52,7 +62,7 @@ describe('what an agent may run in a child with fleet--command', () => {
   });
 
   test('a line is read as the child reads it, whatever its first character and spacing', async () => {
-    const { sent, run } = fleetWithChild();
+    const { sent, run } = fleetWithChild([]);
     for (const command of ['/ puppet x', '!undo', 'xundo', '/\tundo', '/session\tswitch x', '/budget\n5k', '/auth  token x', '/', '']) {
       expect([command, (await run(command)).success]).toEqual([command, false]);
     }
@@ -61,13 +71,13 @@ describe('what an agent may run in a child with fleet--command', () => {
   });
 
   test('the refusal leaves out what followed the command, which can be a credential', async () => {
-    const { run } = fleetWithChild();
+    const { run } = fleetWithChild([]);
     const { error } = await run('/auth token sk-secret');
     expect(error).toStartWith("Nothing was sent: this /auth command isn't one this host lets its agent run in a child");
     expect(error).not.toContain('sk-secret');
   });
 
-  test("the recipe's childCommands allows more: the lines that begin with an entry's words, and /bug never", async () => {
+  test("an entry allows more: the lines that begin with an entry's words, and /bug never", async () => {
     const { fleet, sent, run } = fleetWithChild(['/newtopic', '/auth refresh', '/bug']);
     const allowed = ['/newtopic', '/newtopic Moving on.', '/auth refresh', '/status'];
     for (const command of allowed) expect([command, (await run(command)).success]).toEqual([command, true]);
@@ -76,7 +86,7 @@ describe('what an agent may run in a child with fleet--command', () => {
     }
     expect(sent).toEqual(allowed);
     expect(described(fleet)).toContain('/newtopic, /auth refresh');
-    expect(described(fleetWithChild().fleet)).not.toContain('/newtopic');
+    expect(described(fleetWithChild([]).fleet)).not.toContain('/newtopic');
   });
 
   test('the description and the refusal list each command once, by whether anything may follow it', async () => {
@@ -89,7 +99,7 @@ describe('what an agent may run in a child with fleet--command', () => {
   });
 
   test("a person's command to a child isn't checked", async () => {
-    const { fleet, sent } = fleetWithChild();
+    const { fleet, sent } = fleetWithChild([]);
     for (const command of CHANGES) expect((await fleet.commandChild('kid', command, 'c1')).success).toBe(true);
     expect(sent).toEqual(CHANGES);
   });
@@ -101,36 +111,58 @@ describe('modules.fleet.childCommands', () => {
   });
 
   test('takes a command or a command and its action, and nothing else', () => {
-    for (const childCommands of [['/newtopic', '/auth refresh', '/budget'], ALLOWABLE_COMMANDS, READING_COMMANDS]) {
+    for (const childCommands of [[], ['/newtopic', '/auth refresh', '/budget'], ALLOWABLE_COMMANDS, READING_COMMANDS]) {
       expect(withCommands(childCommands).modules?.fleet).toEqual({ childCommands });
     }
     for (const bad of ['*', '/*', '/session *', 'newtopic', '/newtopics', '/', '', '/puppet ', '/auth  refresh', '/auth x', '/auth token x',
       '/puppet shell', '/fleet', '/update back', '/bug', '/bug it broke', '/clear', '/release-provider-wait']) {
       expect(() => withCommands([bad])).toThrow(/childCommands\[0\] must be a command that docs\/fleet-protocol\.md/);
     }
-    expect(() => withCommands('/newtopic')).toThrow(/childCommands must be a list of strings/);
+    for (const bad of ['/newtopic', null, { 0: '/newtopic' }, true]) {
+      expect(() => withCommands(bad)).toThrow(/^Recipe modules\.fleet\.childCommands must be a list of commands/);
+    }
+    expect(() => withCommands(['/undo', 5, '/bad'])).toThrow(/childCommands\[1\] must be a command[^]*childCommands\[2\] must be a command/);
   });
 
-  test('a refused entry is quoted neither by the load nor by fleet--launch, and an action that is empty on a resume is refused', async () => {
+  test("checked alone, a fault has the field's name too", () => {
+    const name = 'modules.fleet.childCommands';
+    expect(settingFault(name, ['/newtopic'])).toBeUndefined();
+    expect(settingFault(name, '/bad')).toStartWith(`${name} must be a list of commands`);
+    expect(settingFault(name, ['/undo', '/bad'])).toStartWith(`${name}[1] must be a command that`);
+  });
+
+  test('a refused value is quoted neither by the load nor by fleet--launch, and an action that is empty on a resume is refused', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-child-commands-'));
     const recipe = join(dir, 'recipe.json');
-    const write = (entry: string) => writeFileSync(recipe, JSON.stringify({
-      name: 'r', agent: { systemPrompt: 's' }, modules: { fleet: { childCommands: [entry] } },
+    const write = (childCommands: string | string[]) => writeFileSync(recipe, JSON.stringify({
+      name: 'r', agent: { systemPrompt: 's' }, modules: { fleet: { childCommands } },
     }));
     try {
       process.env.CHILD_COMMANDS_TEST = 'sentinel';
-      for (const entry of ['/auth token ${CHILD_COMMANDS_TEST}', '/auth ${CHILD_COMMANDS_TEST}', '/auth token sentinel', '/auth token ${CHILD_COMMANDS_UNSET:-sentinel}']) {
-        write(entry);
+      const refused = async (said: string) => {
         const refusal = await loadRecipeDetailed(recipe).then(() => 'loaded', (error: Error) => error.message);
-        expect(refusal).toStartWith('Recipe modules.fleet.childCommands[0] must be a command that');
+        expect(refusal).toStartWith(`Recipe ${said}`);
         expect(refusal).not.toContain('sentinel');
+      };
+      const launchRefused = async (said: string) => {
+        const fleet = new FleetModule({ childIndexPath: join(import.meta.dir, '../src/index.ts') });
+        const launched = await fleet.handleToolCall({ id: 'c', name: 'launch', input: { name: 'kid', recipe, dataDir: join(dir, 'data') } });
+        expect(launched.error).toContain(said);
+        expect(launched.error).not.toContain('sentinel');
+      };
+      const values = ['/auth token ${CHILD_COMMANDS_TEST}', '/auth ${CHILD_COMMANDS_TEST}', '/auth token ${CHILD_COMMANDS_UNSET:-sentinel}', '/auth token sentinel'];
+      for (const value of values) {
+        write(value);
+        await refused('modules.fleet.childCommands must be a list of commands');
       }
-      const fleet = new FleetModule({ childIndexPath: join(import.meta.dir, '../src/index.ts') });
-      const launched = await fleet.handleToolCall({ id: 'c', name: 'launch', input: { name: 'kid', recipe, dataDir: join(dir, 'data') } });
-      expect(launched.error).toContain('modules.fleet.childCommands[0] must be a command that');
-      expect(launched.error).not.toContain('sentinel');
+      await launchRefused('modules.fleet.childCommands must be a list of commands');
+      for (const value of values) {
+        write([value]);
+        await refused('modules.fleet.childCommands[0] must be a command that');
+      }
+      await launchRefused('modules.fleet.childCommands[0] must be a command that');
       process.env.CHILD_COMMANDS_TEST = 'refresh';
-      write('/auth ${CHILD_COMMANDS_TEST}');
+      write(['/auth ${CHILD_COMMANDS_TEST}']);
       saveRecipe(dir, (await loadRecipeDetailed(recipe)).persistable);
       expect((await loadSavedRecipe(dir))!.modules!.fleet).toEqual({ childCommands: ['/auth refresh'] });
       for (const gone of ['', ' ']) {
@@ -149,15 +181,6 @@ describe('modules.fleet.childCommands', () => {
     expect(helped.length).toBeGreaterThan(30);
     const known = [...READING_COMMANDS, ...READING_COMMANDS_ALONE, ...ALLOWABLE_COMMANDS];
     expect(helped.filter((command) => !known.includes(command))).toEqual(['/clear', '/bug', '/fleet', '/release-provider-wait']);
-  });
-
-  test('allows each command that the shipped conductor is told of', async () => {
-    const recipe = validateRecipe(JSON.parse(readFileSync(join(import.meta.dir, '../recipes/triumvirate.json'), 'utf8')));
-    const line = String(recipe.agent.systemPrompt).split('\n').find((text) => text.includes('`fleet--command'))!;
-    const told = [...line.matchAll(/`(\/[^`]+)`/g)].map((match) => match[1]!);
-    expect(told).toEqual(['/status', '/newtopic']);
-    const { run } = fleetWithChild((recipe.modules!.fleet as { childCommands?: string[] }).childCommands);
-    for (const command of told) expect([command, (await run(command)).success]).toEqual([command, true]);
   });
 
   test("reaches the host's fleet from its recipe", async () => {

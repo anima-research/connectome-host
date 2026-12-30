@@ -25,7 +25,7 @@ import { type IncomingCommand, type WireEvent, type PanelResponseEvent, type Upd
 import type { SwitchRequest } from '../update/quiesce.js';
 import { loadRecipeDetailed } from '../recipe.js';
 import { REDUCER_REQUIRED_EVENTS } from '../state/agent-tree-reducer.js';
-import { agentMayRunInChild, parseCommand, READING_COMMANDS, READING_COMMANDS_ALONE } from '../command-name.js';
+import { agentMayRunInChild, allowedChildCommands, parseCommand } from '../command-name.js';
 import { AGENT_OVERLAY_FILE_ENV, AGENT_OVERLAY_FILE_NAME } from '../mcpl-config.js';
 import { CHILD_AGENT_OVERLAY_FILE_NAME, seedChildAgentOverlay } from '../child-agent-overlay.js';
 import { unknownToolResult } from './unknown-tool.js';
@@ -81,8 +81,9 @@ export interface FleetModuleConfig {
   childRuntimePath?: string;
   autoStart?: AutoStartChild[];
   allowedRecipes?: string[];
-  /** Commands this host's agent may run in a child besides those that only
-   *  read: entries that the recipe's load took, since the agent is shown them. */
+  /** Limits this host's agent, in a child, to the commands that only read and
+   *  these: entries that the recipe's load took, since the agent is shown
+   *  them. Unset, it may run any but /bug. */
   childCommands?: string[];
   childrenFile?: string;
   /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window and the reopen window are measured on it. */
@@ -267,7 +268,7 @@ export class FleetModule implements Module {
   private readonly restartFlapCap = 3;
   private allowlist: string[];
   private allowlistEnabled: boolean;
-  private readonly childCommands: readonly string[];
+  private readonly childCommands: readonly string[] | undefined;
   private readonly childrenWatchers = new Set<() => void>();
   private childrenNoted = false;
   private connections = 0;
@@ -296,7 +297,7 @@ export class FleetModule implements Module {
     const implicit = this.autoStartChildren.map((c) => c.recipe);
     this.allowlistEnabled = explicit !== undefined || implicit.length > 0;
     this.allowlist = [...(explicit ?? []), ...implicit];
-    this.childCommands = config.childCommands ?? [];
+    this.childCommands = config.childCommands;
   }
 
   /** The 'exit' listener doesn't fire on a hard crash or a SIGKILL of the parent,
@@ -1002,8 +1003,8 @@ export class FleetModule implements Module {
       },
       {
         name: 'command',
-        description: 'Run a slash command in a child (e.g. "/status", "/help"). Output streams back as command-output ' +
-          `events. Allowed ${this.allowedChildCommands()}. Any other is refused.`,
+        description: 'Run a slash command in a child (e.g. "/status", "/help"). Output streams back as command-output events.' +
+          (this.childCommands ? ` Allowed ${allowedChildCommands(this.childCommands)}. Any other is refused.` : ''),
         inputSchema: {
           type: 'object',
           properties: {
@@ -1713,24 +1714,17 @@ export class FleetModule implements Module {
           'words, never a session\'s, so calling it again won\'t change that. Ask the user to run /bug themselves.',
       };
     }
-    if (typeof input.command === 'string' && !agentMayRunInChild(input.command, this.childCommands)) {
+    if (this.childCommands && typeof input.command === 'string' && !agentMayRunInChild(input.command, this.childCommands)) {
       return {
         success: false,
         isError: true,
         error: `Nothing was sent: this /${parseCommand(input.command).name} command isn't one this host lets its agent run ` +
-          `in a child, so calling again with it won't change that. Allowed ${this.allowedChildCommands()}. Use one ` +
+          `in a child, so calling again with it won't change that. Allowed ${allowedChildCommands(this.childCommands)}. Use one ` +
           'of those, or ask the user to run this one themselves. If docs/fleet-protocol.md §4.1 lists it for ' +
           "modules.fleet.childCommands, the user can also allow it there, in this host's recipe.",
       };
     }
     return this.commandChild(input.name, input.command);
-  }
-
-  private allowedChildCommands(): string {
-    const whole = [...new Set([...READING_COMMANDS, ...this.childCommands])];
-    const alone = READING_COMMANDS_ALONE.filter((command) => !whole.includes(command));
-    return `with anything or nothing after them: ${whole.join(', ')}` +
-      (alone.length > 0 ? `. Allowed only with nothing after them: ${alone.join(', ')}` : '');
   }
 
   /** Run a slash command in a child. With a `corrId`, as a person's has it, the

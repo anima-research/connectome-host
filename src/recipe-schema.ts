@@ -68,7 +68,8 @@ const textNumberOrBoolean = () =>
 type Exact<S extends z.core.$ZodShape> = z.output<z.ZodObject<S>>;
 
 type Show = (subpath: string, value: unknown) => string;
-type Sentence = (words: { readonly at: (subpath?: string) => string; readonly show: Show }) => string;
+/** `at` is a path in what the check reads; `name` is that path as the message's subject. */
+type Sentence = (words: { readonly at: (subpath?: string) => string; readonly name: (subpath?: string) => string; readonly show: Show }) => string;
 
 const pathOf = (dotted: string): PropertyKey[] =>
   (dotted === '' ? [] : dotted.split('.').map((key) => (/^\d+$/.test(key) ? Number(key) : key)));
@@ -295,6 +296,7 @@ function sentences(issues: readonly z.core.$ZodIssue[], base: readonly PropertyK
       const sub = (subpath = '') => [...path, ...pathOf(subpath)];
       out.push((sentence as Sentence)({
         at: (subpath) => dotted(sub(subpath)),
+        name: (subpath) => subject(dotted(sub(subpath))),
         show: (subpath, value) => printed(value, sub(subpath), origin),
       }));
       continue;
@@ -1936,16 +1938,23 @@ const fleetShape = {
   allowedRecipes: listOf(textWhere('a recipe path, with a "*" only at its end (prefix match) or alone (allow all)',
     (p) => p === '*' || !p.includes('*') || p.indexOf('*') === p.length - 1), 'a list of strings').optional(),
   /**
-   * Slash commands this host's agent may run in a child with `fleet--command`,
-   * besides those that only read (`READING_COMMANDS`, command-name.ts). An
-   * entry is a command or a command and its action, `"/newtopic"` or
+   * Limits what this host's agent may run in a child with `fleet--command` to
+   * the commands that only read (`READING_COMMANDS`, command-name.ts) and
+   * these; an empty list allows only the former. Without the key there is no
+   * limit. An entry is a command or a command and its action, `"/newtopic"` or
    * `"/auth refresh"`, never with an argument, and allows it with anything
    * after it. A person's commands to a child aren't checked against it.
+   * No message quotes what the key holds: an argument could be a credential.
    */
-  childCommands: listOf(text().check(rule<string>([''], (c) => (ALLOWABLE_COMMANDS.includes(c) || READING_COMMANDS.includes(c)
-    ? undefined
-    : ({ at }) => `Recipe ${at()} must be a command that docs/fleet-protocol.md §4.1 lists, such as "/newtopic" or "/auth refresh", ` +
-      "with no argument. What it holds isn't shown, since it can be a credential."))), 'a list of strings').optional(),
+  childCommands: z.custom<string[]>().check(rule<unknown>([''], (value) => {
+    if (!Array.isArray(value)) {
+      return ({ name }) => `${name()} must be a list of commands, such as ["/newtopic"]. What it holds isn't shown, since it can be a credential.`;
+    }
+    return value.flatMap((entry: unknown, i): Sentence[] => (typeof entry === 'string' && [...ALLOWABLE_COMMANDS, ...READING_COMMANDS].includes(entry)
+      ? []
+      : [({ name }) => `${name(String(i))} must be a command that docs/fleet-protocol.md §4.1 lists, such as "/newtopic" or "/auth refresh", ` +
+        "with no argument. What it holds isn't shown, since it can be a credential."]));
+  })).optional(),
   /** Default subscription sent to each child at handshake if they don't specify their own. */
   defaultSubscription: textList().optional(),
   /**

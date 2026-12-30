@@ -661,7 +661,7 @@ the agent may launch any recipe. The object form:
     "noteDirectMessages": false       // default false; true = note for the parent's agent what a person writes to this child (§4.8)
   }],
   "allowedRecipes": ["recipes/*", "https://trusted.example.com/*"],
-  "childCommands": ["/newtopic"],     // default none; what fleet--command may run besides commands that read (below)
+  "childCommands": ["/newtopic"],     // default no limit; limits fleet--command to commands that read, and these (below)
   "defaultSubscription": ["*"],       // default ['*']
   "socketWaitTimeoutMs": 15000, "readyTimeoutMs": 10000,
   "gracefulShutdownMs": 10000, "sigtermEscalationMs": 5000
@@ -684,21 +684,24 @@ then contains `allowedRecipes` plus every declared child recipe (including
 agent to ask the user to extend `allowedRecipes` — there is no interactive
 prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 
-**Child commands.** The agent's `fleet--command` runs only commands that read:
+**Child commands.** Without `childCommands`, the agent's `fleet--command` runs
+any slash command in a child but `/bug`, which only a person runs. That includes
+`/puppet`, `/undo` and `/session delete`. With `childCommands`, it runs only
+commands that read, and the ones listed; `[]` allows only those that read:
 `/help`, `/status`, `/usage`, `/history`, `/find`, `/lessons`, `/branches`,
 `/tools`, `/recipe`, `/session list` (or `ls`), `/auth status`, `/fast status`
 and `/update check`; and, with nothing after them, `/session`, `/auth`, `/fast`,
-`/update`, `/budget`, `/checkpoint` and `/restore`. Any other command returns a
-tool error that names the allowed ones and tells the agent to ask the user;
-`/bug` has its own, which says that only a person runs it.
+`/update`, `/budget`, `/checkpoint` and `/restore`. The tool's description then
+lists what is allowed. Any other command but `/bug` returns a tool error that
+lists it too and tells the agent to ask the user.
 
-`childCommands` allows more. An entry is a command or a command and its action,
-and allows it with anything after it: `"/auth refresh"` allows that action,
-`"/auth"` all of them. So leave the defaults out: `"/session"` as an entry also
-allows `/session delete`, and its short form `/session rm`. An entry matches
-whole words, spelled and cased as it is: `"/session delete"` doesn't allow
-`/session rm`, nor `"/quit"` `/q`. The entries it takes, besides those
-always allowed with anything after them:
+An entry is a command or a command and its action, and allows it with anything
+after it: `"/auth refresh"` allows that action, `"/auth"` all of them. So leave
+out the commands that read: `"/session"` as an entry also allows
+`/session delete`, and its short form `/session rm`. An entry matches whole
+words, spelled and cased as it is: `"/session delete"` doesn't allow
+`/session rm`, nor `"/quit"` `/q`. The entries it takes, besides the commands
+that read whatever follows them:
 
 - `/puppet`, `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`, `/nudge`,
   `/checkpoint`, `/restore`, `/budget`, `/export`, `/quit`
@@ -716,9 +719,10 @@ then stops the load, where `"/auth${ACTION}"` would become `"/auth"`.
 With `/puppet`, the parent's agent can run a tool as the idle child's agent, and
 the call and its result are stored in the child's window. The child's own tool
 restrictions still apply; the parent's don't follow the call into the child.
-`/mcp list` is refused by default because it prints the entries of the working
-directory's `mcpl-servers.json`, `env` values included, and a child shares that
-directory with its parent. `/mcp add`, `remove` and `env` edit that file.
+`/mcp list` isn't among the commands that read, because it prints the entries of
+the working directory's `mcpl-servers.json`, `env` values included, and a child
+shares that directory with its parent. `/mcp add`, `remove` and `env` edit that
+file.
 
 The list is one for all the parent's children. It doesn't cover the commands
 that a person sends a child in the Web UI, nor what another client writes to the
@@ -732,7 +736,7 @@ child's socket.
 | `fleet--list` | — | One row per known child. |
 | `fleet--status` | `name?` | Detailed record (shows the *requested* subscription, before the forced union below). |
 | `fleet--send` | `name, content` | Send a `text` command. |
-| `fleet--command` | `name, command` | Send a `command`, one that reads or that `childCommands` allows (§4.1); returns immediately — output arrives as `command-output` events (see `fleet--peek`). For a command that the fleet sent, `/auth` leaves out the credential's two messages, which can hold the provider's words. |
+| `fleet--command` | `name, command` | Send a `command`: any but `/bug`, or only those that `childCommands` allows (§4.1); returns immediately — output arrives as `command-output` events (see `fleet--peek`). For a command that the fleet sent, `/auth` leaves out the credential's two messages, which can hold the provider's words. |
 | `fleet--peek` | `name, lines?=50` | Last N events from the child's 500-event ring buffer, each without a failure's own text: an `error` or `attemptError` at any depth that holds text or an object reads `"left out"`, but for a `tool:failed` event's own `error`, which shows, and `stack`, `providerErrorCode`, an alert's `message` and `data`, and an `errorType` of `safety` are left out. The buffer keeps no streamed chunk (`inference:tokens`). When a round with text ends, this host puts its text into the buffer as an `inference:round_text` (`agentName, content`), just before the event that ended the round. Where the child then sends an `inference:speech` for that round, the speech takes its place. A round whose start this host didn't see has none. A reply that the provider refused at its end can still show in either. A `note` in the result says so. The buffer keeps each event that it holds whole, and holds no `panel-response`, which goes only to its request. |
 | `fleet--kill` | `name` | `shutdown`, wait `gracefulShutdownMs`, SIGTERM, wait `sigtermEscalationMs`, SIGKILL. |
 | `fleet--restart` | `name` | Kill, then relaunch with the same recipe, dataDir, subscription, `env` and `autoRestart`. Cancels a pending automatic restart and starts a fresh retry budget (§4.6), as a `fleet--launch` of the same name does. |

@@ -11,7 +11,6 @@ const MOCK_CHILD_PATH = join(TEST_DIR, 'mock-headless-child.ts');
 function makeFleet(overrides: Partial<FleetModuleConfig> = {}): FleetModule {
   return new FleetModule({
     childIndexPath: MOCK_CHILD_PATH,
-    childCommands: ['/crash', '/exit-after-idle', '/hang', '/turn-later'],
     socketWaitTimeoutMs: 10_000,
     readyTimeoutMs: 5_000,
     gracefulShutdownMs: 3_000,

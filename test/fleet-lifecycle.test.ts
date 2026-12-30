@@ -33,7 +33,6 @@ function fixture(options: object = {}, config: FleetModuleConfig = {}) {
   writeFileSync(recipe, JSON.stringify(options));
   const fleet = new FleetModule({
     childIndexPath: join(import.meta.dir, 'mock-fleet-lifecycle-child.ts'),
-    childCommands: ['/crash'],
     socketWaitTimeoutMs: 10_000,
     readyTimeoutMs: 10_000,
     gracefulShutdownMs: 100,

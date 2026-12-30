@@ -4,9 +4,10 @@ export function parseCommand(command: string): { name: string; rest: string } {
   return { name: match?.[1] ?? '', rest: match?.[2] ?? '' };
 }
 
-/** The commands a fleet parent's agent may run in a child whatever its recipe
- *  says: those that only read, with anything after them. A new command is
- *  refused until it's here; a new action of one listed whole isn't.
+/** The commands a fleet parent's agent may always run in a child where the
+ *  recipe limits it with `modules.fleet.childCommands`: those that only read,
+ *  with anything after them. A new command is refused there until it's here; a
+ *  new action of one listed whole isn't.
  *  `/mcp list` only reads too, but isn't here: it prints the `env` of every
  *  server in the working directory's mcpl-servers.json, which can hold
  *  credentials. */
@@ -33,9 +34,9 @@ export const ALLOWABLE_COMMANDS = [
   '/mcp', '/mcp list', '/mcp add', '/mcp remove', '/mcp env',
 ];
 
-/** Whether a fleet parent's agent may run `command` in a child: it only reads,
- *  or it begins with the words of an entry of `more`, the recipe's
- *  `modules.fleet.childCommands`. */
+/** Whether `more`, the recipe's `modules.fleet.childCommands`, lets a fleet
+ *  parent's agent run `command` in a child: it only reads, or it begins with
+ *  the words of an entry. */
 export function agentMayRunInChild(command: string, more: readonly string[]): boolean {
   const words = (line: string): string[] => {
     const { name, rest } = parseCommand(line);
@@ -45,4 +46,12 @@ export function agentMayRunInChild(command: string, more: readonly string[]): bo
   const begins = (entry: string): boolean => words(entry).every((word, i) => given[i] === word);
   return [...READING_COMMANDS, ...more].some(begins)
     || (given.length === 1 && READING_COMMANDS_ALONE.some(begins));
+}
+
+/** What `agentMayRunInChild` allows with `more`, in the words the agent reads. */
+export function allowedChildCommands(more: readonly string[]): string {
+  const whole = [...new Set([...READING_COMMANDS, ...more])];
+  const alone = READING_COMMANDS_ALONE.filter((command) => !whole.includes(command));
+  return `with anything or nothing after them: ${whole.join(', ')}` +
+    (alone.length > 0 ? `. Allowed only with nothing after them: ${alone.join(', ')}` : '');
 }
