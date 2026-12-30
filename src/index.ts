@@ -95,9 +95,8 @@ import { opsAlertLine, opsAlertOf, type OpsAlertEntry } from './state/ops-alerts
 import { TURN_SETTLED_TRACES } from './state/turn-trace.js';
 import { readHostVersions, setCallLogPath, type HostVersions } from './bug-report.js';
 import { SessionManager, noStoreRefusal } from './session-manager.js';
-import { parseCommand } from './command-name.js';
 import { startFramework } from './start-framework.js';
-import { stopAfterFailedSetup } from './stop-after-failed-setup.js';
+import { CLEANUP_STOP_BUDGET_MS, stopAfterFailedSetup } from './stop-after-failed-setup.js';
 import { stopFramework } from './stop-framework.js';
 import { StartRefusal, currentForStart, releaseHere, type ReleaseHere } from './update/host.js';
 import { installCommandAt } from './update/install-command-name.js';
@@ -819,9 +818,9 @@ async function runPiped(app: AppContext) {
   async function processLine(line: string): Promise<boolean> {
     const trimmed = line.trim();
     if (!trimmed) return false;
-    // The framework a switch has stopped refuses a text, and a command can read its closed store.
-    if (app.switching && !batch && !['quit', 'q'].includes(parseCommand(trimmed).name)) {
-      say('A session switch is under way, so that did nothing; try again once it has finished.');
+    // The framework a switch has stopped throws at a text, which would end the host with the switch half done.
+    if (app.switching && !batch && !trimmed.startsWith('/')) {
+      say('A session switch is under way, so your message was not sent; send it again once the switch has finished.');
       return false;
     }
     if (trimmed.startsWith('/')) {
@@ -1429,7 +1428,7 @@ async function main() {
             sessionManager.setActiveSession(id);
           } else {
             // A stop that failed leaves the store open, and only one that succeeds lets another framework use it.
-            if (!leaving.getStore().isClosed()) await stopFramework(leaving);
+            if (!leaving.getStore().isClosed()) await stopFramework(leaving, CLEANUP_STOP_BUDGET_MS);
             // A framework is made on a store directory that is gone or empty by beginning a new store there.
             if (!existsSync(store)) throw new Error(`its store directory, ${store}, is gone`);
             const noStore = noStoreRefusal(store, { kind: 'start', session: { id: earlier, name: earlierName } });

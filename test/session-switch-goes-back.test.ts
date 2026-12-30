@@ -169,7 +169,7 @@ for (const [first, second] of [['make', 'make'], ['make', 'start'], ['start', 'm
       await withHost({ 2: first, 3: second }, async (host) => {
         const { error } = await host.command('/session new later');
         expect(error).toMatch(new RegExp(`^injected ${first} failure 2, and going back to session Session 1 \\[[0-9a-f]{8}\\] failed too: ` +
-          `injected ${second} failure 3\\. No session is open: switch to either one, or restart the host\\.$`));
+          `injected ${second} failure 3\\. No session is open: try /session switch, or restart the host\\.$`));
         expect(host.active()).toBe('Session 1');
         host.text('sent with none open');
 
@@ -195,10 +195,13 @@ test('a switch goes back once a second stop of the earlier framework, whose firs
 }, 60_000);
 
 test('a switch doesn\'t go back while the earlier framework can\'t be stopped, since that one may still use the store', async () => {
-  await withHost({ 1: 'stop', 2: 'make' }, async (host) => {
-    expect((await host.command('/session new later')).error).toMatch(/^injected make failure 2, and going back to session Session 1 \[\w+\] failed too: injected stop failure 1\. No session is open/);
-    expect(host.active()).toBe('Session 1');
-  });
+  await Promise.all(([['stop', 'injected stop failure 1'], ['stop-once hang', 'Shutdown timed out after 5000 ms']] as const).map(([stop, reason]) =>
+    withHost({ 1: stop, 2: 'make' }, async (host) => {
+      const { error } = await host.command('/session new later');
+      expect(error).toMatch(/^injected make failure 2, and going back to session Session 1 \[\w+\] failed too: .*\. No session is open/);
+      expect(error).toContain(`failed too: ${reason}`);
+      expect(host.active()).toBe('Session 1');
+    })));
 }, 60_000);
 
 for (const [stores, reason] of [['stores-gone', 'its store directory, .*, is gone'], ['stores-empty', '.*no store opened in it']] as const) {
@@ -286,8 +289,10 @@ test('readline mode goes on after a switch that went back, refuses a text while 
     await until(() => screen.includes('Type /help for commands'), 'the prompt', () => screen);
     terminal.write('/session new later\r');
     await until(() => screen.includes('Switching to new session'), 'the switch to start', () => screen);
-    terminal.write('a text\r');
-    await until(() => screen.includes('A session switch is under way, so that did nothing'), 'the refusal', () => screen);
+    for (const [at, line] of ['a text', 'I quit'].entries()) {
+      terminal.write(`${line}\r`);
+      await until(() => screen.split('so your message was not sent').length === at + 2, `the refusal of ${line}`, () => screen);
+    }
     await until(() => screen.includes('Session switch failed: injected make failure 2. The host went back to session Session 1'), 'the failure', () => screen);
     expect(active()).toBe('Session 1');
     terminal.write('/session switch later\r');
@@ -297,7 +302,7 @@ test('readline mode goes on after a switch that went back, refuses a text while 
     terminal.write('/session switch Session 1\r');
     expect(await child.exited).toBe(1);
     expect(active()).toBe('later');
-    expect(screen).toContain('No session is open: switch to either one, or restart the host.');
+    expect(screen).toContain('No session is open: try /session switch, or restart the host.');
   } finally {
     child.kill('SIGKILL');
     await child.exited;

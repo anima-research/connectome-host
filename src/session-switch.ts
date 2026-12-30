@@ -95,7 +95,7 @@ export async function switchSessionSteps<F extends FailedSetupFramework>(
         await steps.stopServer();
         return failure;
       }
-      return new Error(`${why}, and ${second}. No session is open: switch to either one, or restart the host.`, { cause: failure });
+      return new Error(`${why}, and ${second}. No session is open: try /session switch, or restart the host.`, { cause: failure });
     }
   };
 

@@ -6,6 +6,6 @@
   sent to a headless host meanwhile waited for a switch back. If the earlier
   session can't be opened either, the switch says both failures, and
   `/session switch` can try either one. Readline mode goes on after a switch
-  that went back, and refuses what is typed while a switch is under way, where
+  that went back, and refuses a text typed while a switch is under way, where
   each ended the host. A fleet parent's agent, whose commands carry no
   `corrId`, is told that a switch failed.

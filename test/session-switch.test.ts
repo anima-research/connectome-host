@@ -194,7 +194,7 @@ for (const [what, fails, error, calls, noSession] of [
   ['whose start fails stops the new framework, then opens the earlier session again', { install: true }, `injected install failure. ${WENT_BACK}`,
     ['stopOld', 'make', 'install', 'stop next', 'mark s1', 'make s1', 'install s1'], false],
   ['that can\'t go back either says both failures and that no session is open, and stops what it made', { make: true, 'install s1': true },
-    'injected make failure, and going back to session first [s1] failed too: injected install s1 failure. No session is open: switch to either one, or restart the host.',
+    'injected make failure, and going back to session first [s1] failed too: injected install s1 failure. No session is open: try /session switch, or restart the host.',
     ['stopOld', 'make', 'mark s1', 'make s1', 'install s1', 'stop s1'], true],
   ['that fails before the earlier framework has stopped leaves it running, and its session active', { stopOld: true }, 'injected stopOld failure',
     ['stopOld', 'mark s1'], undefined],
