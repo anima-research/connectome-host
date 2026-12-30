@@ -1,9 +1,13 @@
-/** The deepest level the server takes (isClientMessage's `pin-add`). */
+/** The deepest level the server takes over the WebSocket (isClientMessage's
+ *  `pin-add`). */
 export const MAX_PIN_LEVEL = 32;
 
-/** The level typed into the Pins panel, or undefined when it isn't one. Blank
- *  isn't level 0, which would pin the messages raw. */
-export function pinLevel(text: string): number | undefined {
+/** The level fields of a `pin-add` for the panel's choice, or undefined when
+ *  the text typed in isn't a level. Blank isn't level 0, which would pin the
+ *  messages raw. */
+export function pinBound(mode: 'raw' | 'max' | 'at', text: string): { level?: number; maxLevel?: number } | undefined {
+  if (mode === 'raw') return {};
   const n = text.trim() === '' ? NaN : Number(text);
-  return Number.isSafeInteger(n) && n >= 0 && n <= MAX_PIN_LEVEL ? n : undefined;
+  if (!Number.isSafeInteger(n) || n < 0 || n > MAX_PIN_LEVEL) return undefined;
+  return mode === 'at' ? { level: n } : { maxLevel: n };
 }

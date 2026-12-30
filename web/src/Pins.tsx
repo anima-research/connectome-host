@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
-import { MAX_PIN_LEVEL, pinLevel } from './pin-level';
+import { MAX_PIN_LEVEL, pinBound } from './pin-level';
 
 export interface PinRow {
   id: string;
@@ -84,17 +84,17 @@ export function PinsPanel(props: {
     return hit.slice(-200);
   };
 
-  const levelOk = () => mode() === 'raw' || pinLevel(lvl()) !== undefined;
+  const bound = () => pinBound(mode(), lvl());
 
   const submit = () => {
     const f = first().trim();
-    if (!f || !levelOk()) return;
+    const levels = bound();
+    if (!f || !levels) return;
     props.onAdd({
       kind: asDoc() ? 'document' : 'pin',
       firstMessageId: f,
       ...(asDoc() || !last().trim() ? {} : { lastMessageId: last().trim() }),
-      ...(mode() === 'at' ? { level: pinLevel(lvl()) } : {}),
-      ...(mode() === 'max' ? { maxLevel: pinLevel(lvl()) } : {}),
+      ...levels,
       ...(name().trim() ? { name: name().trim() } : {}),
     });
     setFirst(''); setLast(''); setName('');
@@ -135,9 +135,10 @@ export function PinsPanel(props: {
           <div class="mb-2 px-2 py-1 rounded bg-amber-950/40 border border-amber-800
                       text-[10px] text-amber-200 leading-relaxed">
             This agent's folding does not read pin levels, so
-            <b> "at L<sub>k</sub>" and "max L<sub>k</sub>" pins keep their messages raw</b> — a safe
-            superset, but not what you asked for. Levels need <span class="font-mono">kv-unified</span> or
-            <span class="font-mono"> kv-stable</span> folding with adaptive resolution on.
+            <b> "at L<sub>k</sub>" and "max L<sub>k</sub>" pins keep their messages raw</b>, which can use
+            more context than you asked for. Levels need <span class="font-mono">kv-unified</span> or
+            <span class="font-mono"> kv-stable</span> folding with adaptive resolution on. For a strategy
+            type an extension adds, this is an estimate from the recipe.
           </div>
         </Show>
 
@@ -232,7 +233,7 @@ export function PinsPanel(props: {
               <Show when={props.state!.deepestLevel !== undefined}>
                 <span class="text-neutral-600">deepest present: L{props.state!.deepestLevel}</span>
               </Show>
-              <Show when={!levelOk()}>
+              <Show when={!bound()}>
                 <span class="text-amber-400/80">Enter a whole level from 0 to {MAX_PIN_LEVEL}.</span>
               </Show>
             </Show>
@@ -243,7 +244,7 @@ export function PinsPanel(props: {
           </div>
 
           <div class="flex items-center gap-2 mb-3">
-            <button type="button" disabled={!first().trim() || !levelOk()}
+            <button type="button" disabled={!first().trim() || !bound()}
               class="px-2 py-0.5 text-[10px] rounded font-mono bg-cyan-900/50 hover:bg-cyan-900/70
                      text-cyan-200 disabled:opacity-30"
               onClick={submit}>

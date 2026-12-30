@@ -15,7 +15,7 @@ import { buildFrameworkStrategy, standardKvUnifiedConfig } from '../src/framewor
 import { SubagentModule } from '../src/modules/subagent-module.js';
 import { validateRecipe } from '../src/recipe.js';
 import { buildPinsSnapshot, runPanelOp, type PanelAppRef, type PinsSnapshotData } from '../src/web/panel-data.js';
-import { pinLevel } from '../web/src/pin-level';
+import { pinBound } from '../web/src/pin-level';
 
 const CASES: Array<[name: string, strategy: Record<string, unknown> | undefined, honored: boolean]> = [
   ['no strategy block', undefined, true],
@@ -134,13 +134,20 @@ describe('the Pins panel', () => {
       .replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
     expect(warning).toContain('"at Lk" and "max Lk" pins keep their messages raw');
     expect(warning).toContain('Levels need kv-unified or kv-stable folding with adaptive resolution on.');
+    expect(warning).toContain('For a strategy type an extension adds, this is an estimate from the recipe.');
     expect(warning).not.toContain('Prefer');
   });
 
-  test('it adds no pin at a level the server refuses, and a blank field is no level, not raw', () => {
-    expect(panel).toContain("const levelOk = () => mode() === 'raw' || pinLevel(lvl()) !== undefined;");
-    expect(panel).toContain('disabled={!first().trim() || !levelOk()}');
-    expect(['0', '3', '32'].map(pinLevel)).toEqual([0, 3, 32]);
-    expect(['', ' ', '33', '-1', '1.5', 'x'].map(pinLevel)).toEqual(Array(6).fill(undefined));
+  test('its form sends "at" as level and "max" as maxLevel, and adds no pin at a level the server refuses or a blank one', () => {
+    expect(['0', '3', '32'].map((text) => pinBound('at', text))).toEqual([{ level: 0 }, { level: 3 }, { level: 32 }]);
+    expect(['0', '3', '32'].map((text) => pinBound('max', text))).toEqual([{ maxLevel: 0 }, { maxLevel: 3 }, { maxLevel: 32 }]);
+    for (const text of ['', ' ', '33', '-1', '1.5', 'x']) {
+      expect([pinBound('at', text), pinBound('max', text), pinBound('raw', text)]).toEqual([undefined, undefined, {}]);
+    }
+    // The form itself isn't rendered here: this only holds it to that rule.
+    expect(panel).toContain('const bound = () => pinBound(mode(), lvl());');
+    expect(panel).toContain('if (!f || !levels) return;');
+    expect(panel).toContain('...levels,');
+    expect(panel).toContain('disabled={!first().trim() || !bound()}');
   });
 });
