@@ -754,18 +754,18 @@ any event the tree reducer needs that no existing pattern covers. That set,
 `REDUCER_REQUIRED_EVENTS`, is derived from the reducer's handlers in `src/state/agent-tree-reducer.ts` — adding a handler
 extends it with no recipe edits — plus the events the host forces:
 `usage:updated`; `window:undone` and `presentation:retracted`, at which
-the Web UI reads the child's panels again; and `inference:started`,
+the Web UI reads the child's panels again; `inference:started`,
 `inference:stream_resumed`, `inference:tokens`, `inference:tool_calls_yielded`,
 `inference:completed`, `inference:failed`, `inference:aborted` and
 `inference:exhausted`, from which this host assembles each round's text for
-`fleet--peek`; and `record:appended` and `record:changed`, which the child's
-chat tab in the Web UI shows and `fleet--peek` leaves out. A recipe's `subscription`
+`fleet--peek`; `record:appended` and `record:changed`, which the child's
+chat tab in the Web UI shows and `fleet--peek` leaves out; and `ops:alert`,
+which the parent's TUI shows beside its own alerts. A recipe's `subscription`
 therefore means "events I want *in addition to* what rendering needs".
 
-**Not forced:** `lifecycle` (needed by `fleet--await`), `inference:speech`
-(needed by `fleet--relay`) and `ops:alert`. A narrowed recipe must list the
-ones it wants. `command-output` needs no entry: it bypasses the child's filter
-(§2.3).
+**Not forced:** `lifecycle` (needed by `fleet--await`) and `inference:speech`
+(needed by `fleet--relay`). A narrowed recipe must list the ones it wants.
+`command-output` needs no entry: it bypasses the child's filter (§2.3).
 
 ### 4.5 Persistence, adoption, detach
 
@@ -951,9 +951,6 @@ Behavior of the code as it stands, worth knowing before relying on it:
   values** in the session's Chronicle history and in backups. Current
   snapshots don't, but nothing prunes the old ones, so rotate any credentials
   they carried.
-- **Narrow subscriptions hide things.** `recipes/triumvirate.json` does not
-  subscribe its children to `ops:alert`, so child ops alerts don't reach the
-  parent's TUI.
 
 ---
 

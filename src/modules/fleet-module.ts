@@ -40,13 +40,15 @@ import { socketRefusesConnection } from './fleet-socket-probe.js';
 /** Events every child sends whatever its subscription asks for, for the
  *  host's own readers: its usage, the window traces at which the Web UI
  *  reads the child's panels again (agent-streams.ts WindowFrames), the
- *  events from which the host assembles each round's text, and the changes of
- *  its record, which its chat tab shows. */
+ *  events from which the host assembles each round's text, the changes of
+ *  its record, which its chat tab shows, and its ops alerts, which the TUI
+ *  shows beside the host's own. */
 export const HOST_FORCED_TELEMETRY_EVENTS: readonly string[] = [
   'usage:updated', 'window:undone', 'presentation:retracted',
   'inference:started', 'inference:stream_resumed', 'inference:tokens', 'inference:tool_calls_yielded',
   'inference:completed', 'inference:failed', 'inference:aborted', 'inference:exhausted',
   'record:appended', 'record:changed',
+  'ops:alert',
 ];
 const NOTED_TEXT_MAX = 8_000;
 const FANNED_OUT_ONLY: ReadonlySet<string> = new Set(['inference:tokens', 'record:appended', 'record:changed']);
