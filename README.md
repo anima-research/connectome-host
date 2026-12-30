@@ -1411,14 +1411,19 @@ switch typed in readline mode ends the host with exit 1, and the Web UI
 answers "host not ready". A session that `/session new` made stays in the
 list. In batch mode nothing is opened again: a failed switch in the input ends
 the run with exit 1, and one from the Web UI leaves no session open.
+`/session delete` refuses the active session, and any other whose store the
+host still has open, as after a failed switch or a framework that didn't stop.
 
-A running session is stopped for a switch only if `sessions.json` can be
-written; otherwise the switch is refused, and that session goes on. If the
-file can't be written once the new session has started, the new session stays
-open and is the active one in this process. The switch and `/session` then
-warn that the choice wasn't saved and that a restart would open the
-earlier session. The next change to `sessions.json` that succeeds, such as
-`/session rename`, saves the choice too.
+A running session is stopped for a switch only if `sessions.json` is there and
+can be opened for writing; otherwise the switch is refused, and that session
+goes on. If the file can't be written once the new session has started, the
+new session stays open and is the active one in this process. The switch and
+`/session` then warn that the choice wasn't saved and that a restart would
+open the earlier session; the host's log says why. The next change to
+`sessions.json` that succeeds, such as `/session rename`, saves the choice too.
+If the file is lost or damaged while the host runs, the open session goes on,
+but `/session list`, `new`, `switch`, `rename` and `delete` don't work until
+the file is back. Put it back before a restart.
 
 ## TUI controls
 

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBranchState, handleCommand } from '../src/commands.js';
@@ -241,21 +241,38 @@ test('/session switch opens the session the index names active when a failed swi
   expect(refused).toStartWith(`Session "only" [${only.id}] wasn't started: its store directory, `);
 });
 
-test.skipIf(process.getuid?.() === 0)('a choice the index couldn\'t be given is saved by the check before the next switch, for a start that follows', () => {
+test.skipIf(process.getuid?.() === 0)('a choice the index couldn\'t be given is saved by the check before the next switch, with when it was opened, for a start that follows', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'session-switch-'));
   const sessions = new SessionManager(dir);
   const first = sessions.createSession('first');
   const opened = sessions.createSession('opened', false);
   const onDisk = () => new SessionManager(dir).getActiveSession()?.id;
+  await Bun.sleep(5);
   chmodSync(join(dir, 'sessions.json'), 0o444);
   sessions.activateOpened(opened);
-  expect(sessions.getActiveSession()?.id).toBe(opened.id);
+  const { id, lastAccessedAt } = sessions.getActiveSession()!;
+  expect(id).toBe(opened.id);
+  expect(lastAccessedAt > opened.lastAccessedAt).toBe(true);
   expect(() => sessions.checkWritable()).toThrow('can\'t be written');
   expect(onDisk()).toBe(first.id);
   chmodSync(join(dir, 'sessions.json'), 0o644);
   sessions.checkWritable();
   expect(onDisk()).toBe(opened.id);
   expect(sessions.unsavedWarning()).toBeNull();
+  expect(new SessionManager(dir).getActiveSession()!.lastAccessedAt).toBe(lastAccessedAt);
+});
+
+test('the check before a switch writes nothing to an index that can be written, and refuses one that is gone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-switch-'));
+  const sessions = new SessionManager(dir);
+  sessions.createSession('first');
+  const index = join(dir, 'sessions.json');
+  utimesSync(index, 1, 1);
+  sessions.checkWritable();
+  expect(statSync(index).mtimeMs).toBe(1000);
+  rmSync(index);
+  expect(() => sessions.checkWritable()).toThrow('can\'t be written');
+  expect(existsSync(index)).toBe(false);
 });
 
 test('/session new and /session switch during a switch are refused before any session is made or made active', () => {

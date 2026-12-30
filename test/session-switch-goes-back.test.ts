@@ -7,7 +7,8 @@ import { connectWhenAccepting } from './ipc-connect.js';
 
 const INDEX = fileURLToPath(new URL('../src/index.ts', import.meta.url));
 
-/** What goes wrong with the frameworks `fails` names by their number, 1 being the boot's: words of `Fails`. */
+/** What goes wrong with the frameworks `fails` names by their number, 1 being the boot's: words of `Fault`. The index
+ *  goes or turns read-only while the framework is made: after the check before the switch, and before the start. */
 const EXTENSION = `
 import { chmodSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 let made = 0;
@@ -218,7 +219,7 @@ for (const [stores, reason] of [['stores-gone', 'its store directory, .*, is gon
 }
 
 const unwritable = test.skipIf(process.getuid?.() === 0);
-const WARNING = /^Warning: session later \[[0-9a-f]{8}\] is open, but that choice wasn't saved \(EACCES.*\)\. A restart would open the earlier session, Session 1 \[[0-9a-f]{8}\]\.$/;
+const WARNING = /^Warning: session later \[[0-9a-f]{8}\] is open, but that choice wasn't saved \(the host logged why\)\. A restart would open the earlier session, Session 1 \[[0-9a-f]{8}\]\.$/;
 
 unwritable('a switch is refused while the index can\'t be written, and the session that runs goes on', async () => {
   await withHost({}, async (host) => {
@@ -249,6 +250,7 @@ unwritable('a session that has started stays open when the index can\'t name it:
     expect(of('command-output').map((e) => e.text)).toEqual([expect.stringMatching(/^Switching/), 'Session switched.', expect.stringMatching(WARNING)]);
     expect(of('command-done')[0]!.error).toBeUndefined();
     expect(host.active()).toBe('Session 1');
+    expect(host.log()).toMatch(/Warning: session later .* The reason: EACCES/);
 
     const later = (await host.command('/session')).said.find((line) => line.startsWith('  ID: '))!.slice(6);
     expect(later).not.toBe(first);
@@ -271,6 +273,7 @@ test('a session that has started stays open when the index is gone, and is the a
     const { said, error } = await host.command('/session new later');
     expect(error).toBeUndefined();
     expect(said.at(-1)).toEndWith("A restart wouldn't open this session.");
+    expect((await host.command('/session')).said).toContain('  Name: later');
     renameSync(join(host.dir, 'aside.json'), join(host.dir, 'sessions.json'));
     expect((await host.command('/session switch later')).said).toEqual(['Already on session "later".']);
     expect((await host.command('/session switch Session 1')).said).toContain('Session switched.');
@@ -292,21 +295,55 @@ unwritable('with no session open, a switch goes on without a writable index, and
   }
 }, 90_000);
 
-unwritable('on a batch host, a Web UI page is warned after the welcome of a session the index can\'t name, and that session answers it', async () => {
-  const { dir, active, spawn } = setUp({ 2: 'index-readonly' }, { webui: { port: 0, host: '127.0.0.1' } });
+interface BatchPage {
+  dir: string;
+  active(): string;
+  frames: Event[];
+  send(message: object): void;
+  command(text: string): void;
+  said(corrId: string): string[];
+  /** Gives the batch its lines and ends its input; resolves with what it printed once it has stopped its framework. */
+  finish(lines: string): Promise<string>;
+}
+
+/** A batch host whose input is held open, with a Web UI page connected. */
+async function withBatchPage(fails: Fails, body: (page: BatchPage) => Promise<void>): Promise<void> {
+  const { dir, active, spawn } = setUp(fails, { webui: { port: 0, host: '127.0.0.1' } });
   const child = spawn(['--no-tui'], 'pipe');
   let out = '';
-  void (async () => { for await (const chunk of child.stdout) out += new TextDecoder().decode(chunk); })();
+  for (const stream of [child.stdout, child.stderr]) {
+    void (async () => { for await (const chunk of stream) out += new TextDecoder().decode(chunk); })();
+  }
   try {
     const listening = (): string | undefined => /\[webui\] listening on http:\/\/([^/\s]+)/.exec(out)?.[1];
     await until(() => listening() !== undefined, 'the web UI', () => out);
     const ws = new WebSocket(`ws://${listening()}/ws`, { headers: { origin: `http://${listening()}` } } as unknown as string[]);
     const frames: Event[] = [];
     ws.onmessage = ({ data }) => { frames.push(JSON.parse(String(data)) as Event); };
-    const command = (text: string): void => { ws.send(JSON.stringify({ type: 'command', command: text, corrId: text })); };
-    const said = (corrId: string): string[] => frames.filter((f) => f.type === 'command-result' && f.corrId === corrId)
-      .flatMap((f) => (f.lines as { text: string }[]).map((l) => l.text));
+    const send = (message: object): void => { ws.send(JSON.stringify(message)); };
     await until(() => frames.some((f) => f.type === 'welcome'), 'the welcome', () => frames);
+    await body({
+      dir, active, frames, send,
+      command: (text) => { send({ type: 'command', command: text, corrId: text }); },
+      said: (corrId) => frames.filter((f) => f.type === 'command-result' && f.corrId === corrId)
+        .flatMap((f) => (f.lines as { text: string }[]).map((l) => l.text)),
+      finish: async (lines) => {
+        child.stdin!.write(lines);
+        await child.stdin!.end();
+        await until(() => child.exitCode !== null || out.includes('[batch] webui stays up'), 'the end of the batch', () => out);
+        return out;
+      },
+    });
+    ws.close();
+  } finally {
+    child.kill('SIGKILL');
+    await child.exited;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+unwritable('on a batch host, a Web UI page is warned after the welcome of a session the index can\'t name, and that session answers it', async () => {
+  await withBatchPage({ 2: 'index-readonly' }, async ({ active, frames, send, command, said }) => {
     command('/session new later');
     await until(() => said('/session new later').length === 2, 'the warning', () => frames);
     expect(said('/session new later')[1]).toMatch(WARNING);
@@ -317,17 +354,38 @@ unwritable('on a batch host, a Web UI page is warned after the welcome of a sess
     command('/session delete later --confirm');
     await until(() => said('/session delete later --confirm').length === 1, 'the refusal', () => frames);
     expect(said('/session delete later --confirm')).toEqual(['Delete failed: Cannot delete the active session']);
-    ws.send(JSON.stringify({ type: 'user-message', content: 'typed in the page' }));
+    send({ type: 'user-message', content: 'typed in the page' });
     await until(() => frames.filter((f) => f.type === 'message-appended').length === 2, 'the message and its answer', () => frames);
     command('/session switch Session 1');
     await until(() => frames.some((f) => f.type === 'error'), 'the refused switch', () => frames);
     expect(frames.find((f) => f.type === 'error')!.message).toStartWith("the session index can't be written");
     expect(active()).toBe('Session 1');
-    ws.close();
-  } finally {
-    child.kill('SIGKILL');
-    await child.exited;
-    rmSync(dir, { recursive: true, force: true });
+  });
+}, 60_000);
+
+const STILL_OPEN = 'Delete failed: Cannot delete a session whose store this host still has open; try again after a restart';
+
+for (const fault of ['start', 'start stop-once'] as const) {
+  test(`a batch doesn't delete the session that a failed switch from the Web UI left its framework on (${fault})`, async () => {
+    await withBatchPage({ 2: fault }, async ({ dir, frames, command, finish }) => {
+      command('/session new later');
+      await until(() => frames.some((f) => f.type === 'error'), 'the failed switch', () => frames);
+      const out = await finish('/session rm later --confirm\n');
+      expect(out).toContain(STILL_OPEN);
+      expect(out).not.toContain('Final sync error');
+      expect(readdirSync(join(dir, 'sessions'))).toHaveLength(2);
+    });
+  }, 60_000);
+}
+
+test('a session whose framework didn\'t stop can\'t be deleted while its store is open, whether the switch from it or to it left it so', async () => {
+  for (const [fails, held] of [[{ 1: 'stop-once' }, 'Session 1'], [{ 2: 'start stop-once' }, 'later']] as const) {
+    await withHost(fails, async (host) => {
+      await host.command('/session new later');
+      expect(host.active()).not.toBe(held);
+      expect((await host.command(`/session delete ${held} --confirm`)).said).toEqual([STILL_OPEN]);
+      expect(readdirSync(join(host.dir, 'sessions'))).toHaveLength(2);
+    });
   }
 }, 60_000);
 

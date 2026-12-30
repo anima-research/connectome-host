@@ -1399,6 +1399,7 @@ async function main() {
     route: `${provider} ${process.env.ANTHROPIC_BASE_URL ?? ''}`.trim(),
   });
   const framework = await createFramework(membrane, storePath, recipe, agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate, extensions);
+  sessionManager.storeOpened(activeSession.id, framework.getStore());
 
   let lastOpened = activeSession.id;
   const app: AppContext = {
@@ -1437,8 +1438,10 @@ async function main() {
             const noStore = noStoreRefusal(store, { kind: 'start', session: { id: session, name: earlierName } });
             if (noStore !== null) throw new Error(noStore);
           }
-          return createFramework(membrane, store, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
+          const made = await createFramework(membrane, store, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
             credentials, !!codexGate, reloaded, onCleanupStopFailed);
+          sessionManager.storeOpened(session, made.getStore());
+          return made;
         },
         install: async (next: AgentFramework) => {
           this.framework = next;
@@ -1458,9 +1461,8 @@ async function main() {
           getWebUiModule(next)?.setApp(this);
           // Last, so the index never names a session that didn't open; going back finds it unchanged.
           if (!goingBack) {
-            sessionManager.activateOpened(target);
-            const unsaved = sessionManager.unsavedWarning();
-            if (unsaved) console.error(`[framework] ${unsaved}`);
+            const unsaved = sessionManager.activateOpened(target);
+            if (unsaved !== null) console.error(`[framework] ${sessionManager.unsavedWarning()} The reason: ${unsaved}.`);
           }
           lastOpened = session;
         },
