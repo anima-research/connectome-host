@@ -165,7 +165,7 @@ export const sameContent = (a: Message, b: Message): boolean => {
   return content(a) === content(b);
 };
 
-/** `next`, a child's record read again, with what only the page shows of it.
+/** `next`, a record read again, with what only the page shows of it.
  *  A reply under way and the messages that the record doesn't hold yet stand
  *  at the end; a command's answer or an error under the stored row it stood
  *  under, else over the one it stood over. With neither in `next`, it belongs
@@ -191,4 +191,36 @@ export function keepLocal(rows: Message[], next: Message[]): Message[] {
   }
   if (rows.some((m) => m.storeId !== undefined)) unplaced = [];
   return [...next.flatMap((m, i) => [...before[i]!, m]), ...before[next.length]!, ...unplaced, ...end];
+}
+
+/** The session and branch whose rows a page shows. */
+export interface Place { session: string; branch: string }
+
+/** What the host's chat shows once a welcome to `to` has come, where it showed
+ *  `from` (null: nothing yet). Within a session the answers to commands and the
+ *  errors, which only the page has, stay. Down to the last stored row that is
+ *  shown before and after, they stand as `keepLocal` puts them. Those below it
+ *  stand over what came since; after a branch move, or where rows between are
+ *  missing, at the end, so that the answer of the command that moved there is
+ *  the last thing said. What else isn't stored goes: a message sent here has
+ *  no id to know its stored row by, and would show twice. */
+export function takeWelcome(
+  rows: readonly Message[],
+  from: Place | null,
+  to: Place,
+  shown: HistoryInfo | null,
+  newest: Message[],
+  history: HistoryInfo,
+): { rows: Message[]; history: HistoryInfo; joined: boolean } {
+  const sameSession = from?.session === to.session;
+  const sameBranch = sameSession && from?.branch === to.branch;
+  const next = joinNewest(rows, sameBranch ? shown : null, newest, history);
+  if (!sameSession) return next;
+  const kept = rows.filter((m) => m.storeId !== undefined || m.participant === 'command' || m.participant === 'system');
+  const ids = new Set(next.rows.map((m) => m.storeId));
+  const split = kept.map((m) => m.storeId !== undefined && ids.has(m.storeId)).lastIndexOf(true) + 1;
+  const all = keepLocal(kept.slice(0, split), next.rows);
+  const since = next.joined ? all.findIndex((m) => m.index! >= shown!.totalCount) : -1;
+  all.splice(since < 0 ? all.length : since, 0, ...kept.slice(split).filter((m) => m.storeId === undefined));
+  return { ...next, rows: all };
 }

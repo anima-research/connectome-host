@@ -5,7 +5,7 @@ import { operatorFrame, parseRoute, sendFromComposer, unsentNote } from './compo
 import { createTreeStore, type StreamSource, type UiNode } from './tree';
 import { TreeSidebar } from './TreeSidebar';
 import { createChat, createChildChat, type Chat, type ChildChat } from './chat';
-import { commandRow, entryToMessage, joinNewest, nextMessageId, type Message } from './transcript';
+import { commandRow, entryToMessage, nextMessageId, takeWelcome, type Message, type Place } from './transcript';
 import { ChatPane, CommandSuggestions } from './ChatPane';
 import { ChildBar, ChildEmpty, NoteChoice, ViewTabs, type View } from './AgentTabs';
 import { StreamPanel } from './Stream';
@@ -76,7 +76,7 @@ export function App() {
   const { setRows: setMessages } = parent;
   const [welcome, setWelcome] = createSignal<WelcomeMessage | null>(null);
   const [protoMismatch, setProtoMismatch] = createSignal<number | null>(null);
-  let welcomeKey: string | null = null;
+  let shownPlace: Place | null = null;
   /** The page's socket closed since the last welcome, so events were missed. */
   let socketLost = false;
   const [shownSession, setShownSession] = createSignal<string | null>(null);
@@ -792,10 +792,10 @@ export function App() {
     // first welcome) none was planned yet, as a read answered before it may
     // be another session's: read the waits that hold this one's agents now.
     if (otherSession || firstWelcome) refreshLocalUpdate();
-    const key = `${msg.session.id}/${msg.branch.id}`;
-    const next = joinNewest(parent.rows, key === welcomeKey ? parent.history() : null, msg.messages.map(entryToMessage), msg.history);
+    const place = { session: msg.session.id, branch: msg.branch.id };
+    const next = takeWelcome(parent.rows, shownPlace, place, parent.history(), msg.messages.map(entryToMessage), msg.history);
     parent.show(next.rows, next.history, next.joined);
-    welcomeKey = key;
+    shownPlace = place;
     applyFleet(msg.fleet ?? [], socketLost);
     socketLost = false;
   };

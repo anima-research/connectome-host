@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createChat, createChildChat, type Chat, type ChildChat } from '../web/src/chat.js';
-import { commandRow, entryToMessage, joinNewest } from '../web/src/transcript.js';
+import { commandRow, entryToMessage, takeWelcome } from '../web/src/transcript.js';
 import type { FleetChildWire, WelcomeMessageEntry } from '../src/web/protocol.js';
 
 type Sent = Record<string, any>;
@@ -638,17 +638,113 @@ describe("the parent's chat, whose rows go by the base's rules", () => {
     expect(texts(parent)).toEqual(['user: q', 'user: noted: hi', 'assistant: one two']);
   });
 
-  test("a streamed round settles in place with what its calls became, and a welcome drops what the record hasn't got", () => {
+  test('a streamed round settles in place with what its calls became', () => {
     const parent = parentWith(row(0, 'user', 'q'));
     parent.live.appendStreamToken('let me look');
     parent.live.appendToolUseBlocks([{ id: 't1', name: 'read', input: {} }]);
     parent.live.updateToolStatus('t1', 'done', 7);
     parent.store(row(1, 'assistant', 'let me look', { blocks: [{ kind: 'tool_use', id: 't1', name: 'read', inputJson: '{}' }] }));
     expect(parent.rows[1]!.blocks).toMatchObject([{ status: 'done', durationMs: 7 }]);
-    parent.append(commandRow([{ text: 'idle' }]));
-    const next = joinNewest(parent.rows, parent.history(), [entryToMessage(row(1, 'assistant', 'let me look'))], { startIndex: 1, totalCount: 2 });
-    parent.show(next.rows, next.history, next.joined);
-    expect(texts(parent)).toEqual(['user: q', 'assistant: let me look']);
+  });
+
+  describe('at a welcome', () => {
+    const at = { session: 's1', branch: '1' };
+    const answer = (chat: Chat, text: string): void => chat.append(commandRow([{ text }]));
+    const welcome = (chat: Chat, to: typeof at, entries: WelcomeMessageEntry[], from: typeof at | null = at): void => {
+      const history = { startIndex: entries[0]?.index ?? 0, totalCount: (entries.at(-1)?.index ?? -1) + 1 };
+      const next = takeWelcome(chat.rows, from, to, chat.history(), entries.map(entryToMessage), history);
+      chat.show(next.rows, next.history, next.joined);
+    };
+
+    test('to an earlier point of the session, the answers stay, and the one of the command that moved there is last', () => {
+      const parent = parentWith(row(0, 'user', 'q'), row(1, 'assistant', 'a'));
+      answer(parent, 'saved qa2');
+      parent.store(row(2, 'user', 'GAMMA?'));
+      parent.store(row(3, 'assistant', 'GAMMA'));
+      answer(parent, 'branches: 2');
+      answer(parent, 'restored qa2');
+      welcome(parent, { ...at, branch: '2' }, [row(0, 'user', 'q'), row(1, 'assistant', 'a')]);
+      expect(texts(parent)).toEqual(['user: q', 'assistant: a', 'command: saved qa2', 'command: branches: 2', 'command: restored qa2']);
+    });
+
+    test('to a branch that goes on from the shown rows, or shares none, the answer stands under its rows', () => {
+      const parent = parentWith(row(0, 'user', 'q'), row(1, 'assistant', 'a'));
+      answer(parent, 'on main');
+      welcome(parent, { ...at, branch: '2' }, [row(0, 'user', 'q'), row(1, 'assistant', 'a'), row(2, 'user', 'more')]);
+      expect(texts(parent)).toEqual(['user: q', 'assistant: a', 'user: more', 'command: on main']);
+      welcome(parent, { ...at, branch: '3' }, [row(8, 'user', 'far')], { ...at, branch: '2' });
+      expect(texts(parent)).toEqual(['user: far', 'command: on main']);
+    });
+
+    test('to the same branch, answers and errors keep their places, also between rows older than the ones sent', () => {
+      const parent = parentWith(row(0, 'user', 'q'));
+      answer(parent, 'idle');
+      parent.store(row(1, 'assistant', 'a'));
+      parent.append({ participant: 'system', text: 'Error: no such command' });
+      const missed = [row(1, 'assistant', 'a'), row(2, 'user', 'meanwhile')];
+      const shown = ['user: q', 'command: idle', 'assistant: a', 'system: Error: no such command', 'user: meanwhile'];
+      welcome(parent, at, missed);
+      expect(texts(parent)).toEqual(shown);
+      welcome(parent, at, missed);
+      expect(texts(parent)).toEqual(shown);
+      expect(parent.history()).toEqual({ startIndex: 0, totalCount: 3 });
+    });
+
+    test('to the same branch, an answer given on a cleared page stands above what came since', () => {
+      const parent = parentWith(row(0, 'user', 'q'));
+      parent.clear();
+      answer(parent, 'branches: 2');
+      welcome(parent, at, [row(0, 'user', 'q'), row(1, 'user', 'meanwhile')]);
+      expect(texts(parent)).toEqual(['user: q', 'command: branches: 2', 'user: meanwhile']);
+    });
+
+    test.each([['', false], [' and the page was cleared', true]])('to the same branch, where rows between are missing%s, an answer stands at the end', (_, cleared) => {
+      const parent = parentWith(row(0, 'user', 'q'));
+      if (cleared) parent.clear();
+      answer(parent, 'idle');
+      welcome(parent, at, [row(6, 'user', 'later')]);
+      expect(texts(parent)).toEqual(['user: later', 'command: idle']);
+    });
+
+    test('to a branch that lacks rows from the middle, an answer stays under its row', () => {
+      const parent = parentWith(row(0, 'user', 'q'), row(1, 'assistant', 'a'), row(2, 'user', 'more'));
+      answer(parent, 'idle');
+      parent.store(row(3, 'assistant', 'b'));
+      parent.store(row(4, 'user', 'last'));
+      welcome(parent, { ...at, branch: '2' }, [
+        row(0, 'user', 'q'), row(1, 'user', 'more', { id: 'r2' }), row(2, 'assistant', 'b', { id: 'r3' }), row(3, 'user', 'last', { id: 'r4' }),
+      ]);
+      expect(texts(parent)).toEqual(['user: q', 'user: more', 'command: idle', 'assistant: b', 'user: last']);
+    });
+
+    test('that no longer sends the rows an answer stood among, the answer goes with them', () => {
+      const parent = parentWith(row(0, 'user', 'q'));
+      answer(parent, 'early');
+      parent.store(row(1, 'assistant', 'a'));
+      answer(parent, 'over b');
+      parent.store(row(2, 'assistant', 'b'));
+      answer(parent, 'late');
+      welcome(parent, { ...at, branch: '2' }, [row(2, 'assistant', 'b'), row(3, 'user', 'more')]);
+      expect(texts(parent)).toEqual(['command: over b', 'assistant: b', 'user: more', 'command: late']);
+    });
+
+    test('to another session, none of the rows of the one before stay', () => {
+      const parent = parentWith(row(0, 'user', 'q'));
+      answer(parent, 'Session switched.');
+      welcome(parent, { session: 's2', branch: '1' }, [row(0, 'user', 'new')]);
+      expect(texts(parent)).toEqual(['user: new']);
+    });
+
+    test.each([['the same branch', '1'], ['another branch', '2']])('to %s, a sent message and a cut reply show only as the record has them', (_, branch) => {
+      const parent = parentWith(row(0, 'user', 'q'));
+      parent.append({ participant: 'user', text: 'stored meanwhile' });
+      parent.append({ participant: 'user', text: 'never stored' });
+      parent.live.appendStreamToken('a reply under w');
+      answer(parent, 'idle');
+      welcome(parent, { ...at, branch }, [row(0, 'user', 'q'), row(1, 'user', 'stored meanwhile'), row(2, 'assistant', 'a reply under way')]);
+      expect(texts(parent).filter((t) => !t.startsWith('command'))).toEqual(['user: q', 'user: stored meanwhile', 'assistant: a reply under way']);
+      expect(texts(parent).filter((t) => t.startsWith('command'))).toEqual(['command: idle']);
+    });
   });
 });
 

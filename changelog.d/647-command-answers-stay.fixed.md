@@ -1,0 +1,7 @@
+- The Web UI keeps the answers to commands, and errors, when the host's chat is
+  redrawn within a session (#647). After a command that moved the branch, such
+  as `/restore`, `/checkout` or `/branchto`, its own answer and every earlier
+  one were gone, and a reconnect took them too. After a branch move the
+  command's answer now stands below the new branch's rows. A session switch
+  still clears the old session's answers, and one from among rows too old to be
+  sent again can go with them.
