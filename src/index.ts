@@ -1297,12 +1297,13 @@ async function main() {
   sessionManager.migrateIfNeeded();
 
   // A session whose saved reasoning_enabled is on sends adaptive thinking in place of the recipe's budget.
-  const budgetRefusal = budgetThinkingRefusal(recipe, resolveModel(recipe));
+  const refusedBudget = budgetThinkingRefusal(recipe, resolveModel(recipe));
+  const budgetRefusal = refusedBudget && refusedBudget + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe));
   const thinkingRefusalIn = (store: string | null): string | null =>
     budgetRefusal === undefined
       || (store !== null && modelAcceptsAdaptiveThinking(resolveModel(recipe)) && savedReasoningEnabled(store))
       ? null
-      : budgetRefusal + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe));
+      : budgetRefusal;
 
   let activeSession = sessionManager.getActiveSession();
   if (!activeSession) {
@@ -1354,8 +1355,8 @@ async function main() {
   const thinkingRefusal = thinkingRefusalIn(storePath);
   if (thinkingRefusal !== null) throw new StartRefusal(thinkingRefusal);
   if (budgetRefusal !== undefined) {
-    const warning = `${budgetRefusal} The host starts because this session's saved reasoning_enabled setting is on, which sends ` +
-      'adaptive thinking in place of the recipe\'s. With it off, every turn is refused, and so is the next start.';
+    const warning = 'The host starts because this session\'s saved reasoning_enabled setting is on, which sends adaptive thinking ' +
+      `in place of the recipe's. With it off, every turn is refused, and so is the next start: ${budgetRefusal}`;
     console.warn(warning);
     noteRecipeWarning(warning);
   }

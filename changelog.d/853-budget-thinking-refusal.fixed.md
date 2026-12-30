@@ -1,7 +1,7 @@
 - The start refuses a recipe whose `agent.thinking` asks a thinking budget (`type: "enabled"`,
   or no `type`, which means the same) of a model Anthropic's Models API says takes none, such
   as Opus 5.6, and says what to write instead (#853). Until now the host started and every
-  turn failed with a 400. It still starts, with a warning, when the session's saved
+  turn that sent the budget failed with a 400. It still starts, with a warning, when the session's saved
   `reasoning_enabled` setting is on and the model takes adaptive thinking, since that goes in
   the recipe's place; `/session new` and `/session switch` then refuse a session where it
   isn't on. Nothing changes where the Models API's facts aren't known (`MODEL_FACTS=off`,

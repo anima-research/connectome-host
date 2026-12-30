@@ -66,9 +66,11 @@ describe('a recipe\'s thinking budget on a model the Models API says takes none'
   });
 });
 
-/** A stand-in for Anthropic's API that refuses a thinking budget as the API does. `thinking` has each Messages call's type. */
+/** A stand-in for Anthropic's API that refuses a thinking budget as the API does, while `types` says so. `thinking` has each
+ *  Messages call's type; with `models.down`, the Models API can't be read. */
 function standInApi() {
   const thinking: unknown[] = [];
+  const models = { down: false };
   const types = { adaptive: { supported: true }, enabled: { supported: false } };
   const server = Bun.serve({
     port: 0,
@@ -76,11 +78,12 @@ function standInApi() {
     async fetch(request) {
       const { pathname } = new URL(request.url);
       if (pathname.startsWith('/v1/models/')) {
+        if (models.down) return new Response(null, { status: 503 });
         return Response.json({ id: MODEL, capabilities: { thinking: { types } } });
       }
       const body = await request.json() as { stream?: boolean; thinking?: { type?: string } };
       thinking.push(body.thinking?.type);
-      if (body.thinking?.type === 'enabled') {
+      if (body.thinking?.type === 'enabled' && !types.enabled.supported) {
         return Response.json({ type: 'error', error: { type: 'invalid_request_error', message: '"thinking.type.enabled" is not supported for this model.' } }, { status: 400 });
       }
       const usage = { input_tokens: 10, output_tokens: 1 };
@@ -97,7 +100,7 @@ function standInApi() {
       return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
     },
   });
-  return { thinking, types, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
+  return { thinking, types, models, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 }
 
 describe('a real host start', () => {
@@ -175,13 +178,44 @@ describe('a real host start', () => {
     expect(api.thinking).toEqual([]);
   }, START_LIMIT_MS);
 
-  test('refuses a saved session without touching it, its pending restart, its fleet children or its MCP servers', async () => {
+  test('decides on the facts an earlier start kept where the Models API can\'t be read, and on a new read where it can', async () => {
+    const recipe = { thinking: { ...BUDGET, type: 'enabled' } };
+    const kept = `This rests on what ${data('model-facts.json')} kept from a read at `;
+    saveReasoning(false);
+    const read = await start('hello\n', recipe);
+    expect(read.code, read.output).toBe(1);
+    expect(read.output).not.toContain(kept);
+    api.models.down = true;
+    const refused = await start('hello\n', recipe);
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain('[fit] Recipe agent.thinking.type is "enabled"');
+    expect(refused.output).toContain(kept);
+    expect(api.thinking).toEqual([]);
+    saveReasoning(true);
+    const warned = await start('hello\n', recipe);
+    expect(warned.code, warned.output).toBe(0);
+    expect(warned.output).toContain('The host starts because');
+    expect(warned.output).toContain(kept);
+    expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
+    saveReasoning(false);
+    api.models.down = false;
+    api.types.enabled.supported = true;
+    const takes = await start('hello\n', recipe);
+    expect(takes.code, takes.output).toBe(0);
+    expect(takes.output).not.toContain('[fit] Recipe');
+    expect(takes.output).toContain('pong');
+    expect(api.thinking.at(-1)).toBe('enabled');
+  }, 4 * START_LIMIT_MS);
+
+  test('refuses a saved session without advancing its branch, taking its pending restart, adopting its fleet children or starting its MCP servers', async () => {
     const childDir = join(dir, 'child');
     const options = join(dir, 'child.json');
     const restart = JSON.stringify({ requestedAt: '2026-12-30T00:00:00.000Z', reason: 'x', bootId: 'an-earlier-boot' });
     mkdirSync(childDir);
-    writeFileSync(options, JSON.stringify({ ready: true, idle: true }));
+    const connections = join(dir, 'connections');
+    writeFileSync(options, JSON.stringify({ ready: true, idle: true, connections }));
     const child = spawn(process.execPath, [resolve('test/mock-fleet-lifecycle-child.ts'), options], { env: { ...process.env, DATA_DIR: childDir }, stdio: 'ignore' });
+    const closed = new Promise((done) => child.once('close', done));
     try {
       const socketPath = join(childDir, 'ipc.sock');
       for (const end = Date.now() + 10_000; !existsSync(socketPath) && Date.now() < end;) await Bun.sleep(20);
@@ -207,9 +241,11 @@ describe('a real host start', () => {
       expect(readFileSync(data('self-restart.json'), 'utf8')).toBe(restart);
       expect(existsSync(marker)).toBe(false);
       expect(api.thinking).toEqual([]);
-      expect(child.exitCode).toBeNull();
+      expect(existsSync(connections)).toBe(false);
+      expect([child.exitCode, child.signalCode]).toEqual([null, null]);
     } finally {
       child.kill('SIGKILL');
+      await closed;
     }
   }, 3 * START_LIMIT_MS);
 
