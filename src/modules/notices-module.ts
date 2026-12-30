@@ -672,7 +672,7 @@ export class NoticesModule implements Module {
     }
     if (!r.ok) return;
     if (live?.seq === k.seq) { heard.add(kind); return; }
-    // Raised again meanwhile: the end of that owes this clear.
+    // Raised again meanwhile: its recovery posts this clear.
     if (live) { getSet(ep.statusOwedClear, channelId).add(kind); this.scheduleStatus(ep); return; }
     const still = this.episodes.get(ep.id) === ep && ep.kinds.size > 0 ? primaryKind(ep).kind : undefined;
     const line = { text: statusClearText(subject, kind, still), key: ep.key, clearedKind: kind };
