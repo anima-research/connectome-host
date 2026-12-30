@@ -211,6 +211,32 @@ describe("the web UI's own entry during a session switch", () => {
     }
   }, TEST_MS);
 
+  test('a page whose switch failed and went back is told so after its new welcome, which would clear the error, also while that welcome waits for the fleet', async () => {
+    const fleet = {
+      name: 'fleet', getChildren: () => new Map(), autoStartLaunching: () => new Set(['kid']), autoStartRecorded: () => Bun.sleep(100),
+      onChildEvent: () => () => {}, onChildrenChange: () => () => {},
+    };
+    const app = {
+      ...hostApp({}, false),
+      switchSession: async () => {
+        webUiModule.announceDetached();
+        webUiModule.setApp(hostApp({ getAllModules: () => [fleet] }, false) as never);
+        throw new Error('it failed. The host went back.');
+      },
+    };
+    webUiModule.setApp(app as never);
+    const client = await connect();
+    try {
+      await client.next('the first welcome', (r) => r.type === 'welcome');
+      client.send({ type: 'command', command: '/session switch second', corrId: 'switch' });
+      const either = (r: Reply) => r.type === 'welcome' || r.type === 'error';
+      expect((await client.next('the new welcome', either)).type).toBe('welcome');
+      expect(await client.next('the error', either)).toEqual({ type: 'error', corrId: 'switch', message: 'session switch failed: it failed. The host went back.' });
+    } finally {
+      client.close();
+    }
+  }, TEST_MS);
+
   test('a refused host-quiesce is answered with its error, then the host mode, which releases the toggle', async () => {
     webUiModule.setApp(hostApp({}, true) as never);
     const client = await connect();

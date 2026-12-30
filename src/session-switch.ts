@@ -13,8 +13,8 @@ interface OpeningSteps<F> {
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
 
 /** Resolves true once it has installed the switched-to session's framework, and false when the host began to
- *  stop first, having installed none. When making or installing that framework fails, it opens the earlier session
- *  again (`back`) and rejects, saying what failed and whether that session is open. `app.noSession` is true from
+ *  stop first, having installed none. When making or installing that framework fails, it rejects; given `back`, it
+ *  first opens the earlier session again, and says whether that session is open. `app.noSession` is true from
  *  the old framework's stop until a session is open. While it runs, `app.switchSettled` resolves when it settles,
  *  either way, to whether stopping a framework it had made failed. */
 export async function switchSessionSteps<F extends FailedSetupFramework>(
