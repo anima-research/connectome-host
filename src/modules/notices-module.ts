@@ -442,12 +442,10 @@ export class NoticesModule implements Module {
         return;
       case 'mcpl:server-reconnected':
       case 'module:added': {
-        // A connect or restart the host asks for emits only `module:added`, naming
-        // a server's module `mcpl:<id>`; its episode is keyed by the bare id. A name
-        // without the prefix is no server's, even when it equals an id.
-        const serverId = type === 'mcpl:server-reconnected'
-          ? typeof event.serverId === 'string' ? event.serverId : undefined
-          : typeof event.moduleName === 'string' && event.moduleName.startsWith('mcpl:') ? event.moduleName.slice('mcpl:'.length) : undefined;
+        // A connect or restart the host asked for signals recovery only by
+        // `module:added`, naming the server `mcpl:<id>`; its episode's key is the id.
+        const serverId = typeof event.serverId === 'string' ? event.serverId
+          : typeof event.moduleName === 'string' ? event.moduleName.replace(/^mcpl:/, '') : undefined;
         if (serverId) {
           const ep = this.episodes.get(serverId);
           if (ep) {
@@ -670,7 +668,10 @@ export class NoticesModule implements Module {
     if (live?.seq === k.seq) { heard.add(kind); return; }
     if (live) { this.scheduleStatus(ep); return; }
     const still = this.episodes.get(ep.id) === ep && ep.kinds.size > 0 ? primaryKind(ep).kind : undefined;
-    void this.post(channelId, statusClearText(subject, kind, still), ep, { track: false, owe: { key: ep.key, clearedKind: kind } });
+    const line = { text: statusClearText(subject, kind, still), key: ep.key, clearedKind: kind };
+    // The same outage may be on again as a new episode, whose end then owes this clear.
+    if (this.absorbIfOvertaken(channelId, line)) return;
+    void this.post(channelId, line.text, ep, { track: false, owe: { key: ep.key, clearedKind: kind } });
   }
 
   private async postReply(ep: Episode, channelId: string): Promise<void> {
