@@ -28,13 +28,13 @@ const CHANGES = [
   '/checkpoint cp', '/restore cp', '/budget 5k', '/fast on', '/export', '/quit', '/q',
   '/session new', '/session create', '/session switch other', '/session sw other', '/session rename x', '/session delete x --confirm', '/session rm x',
   '/mcp add x sh', '/mcp remove x', '/mcp env x A=b', '/mcp', '/mcp list',
-  '/fleet stop x', '/fleet kill x', '/fleet restart x',
+  '/fleet', '/fleet list', '/fleet stop x', '/fleet kill x', '/fleet restart x',
   '/auth login', '/auth refresh', '/auth recheck', '/auth token x',
   '/update install', '/update restart', '/update back', '/update back keep', '/update back restore', '/release-provider-wait', '/a-command-added-later',
 ];
 const READS = [
   '/help', '/status', '/usage', '/history', '/history 5', '/find some words', '/lessons', '/branches', '/tools', '/tools kid', '/recipe',
-  '/session', '/session list', '/session ls', '/fleet', '/fleet list', '/fleet status x',
+  '/session', '/session list', '/session ls',
   '/auth', '/auth status', '/fast', '/fast status', '/update', '/update check', '/budget', '/checkpoint', '/restore',
 ];
 
@@ -82,8 +82,8 @@ describe('what an agent may run in a child with fleet--command', () => {
   test('the description and the refusal list each command once, by whether anything may follow it', async () => {
     const { fleet, run } = fleetWithChild(['/auth', '/budget', '/status']);
     const lists = 'llowed with anything or nothing after them: /help, /status, /usage, /history, /find, /lessons, /branches, /tools, ' +
-      '/recipe, /session list, /session ls, /fleet list, /fleet ls, /fleet status, /auth status, /fast status, /update check, ' +
-      '/auth, /budget. Allowed only with nothing after them: /session, /fleet, /fast, /update, /checkpoint, /restore. ';
+      '/recipe, /session list, /session ls, /auth status, /fast status, /update check, ' +
+      '/auth, /budget. Allowed only with nothing after them: /session, /fast, /update, /checkpoint, /restore. ';
     expect(described(fleet)).toContain(lists);
     expect((await run('/undo')).error).toContain(lists);
   });
@@ -105,7 +105,7 @@ describe('modules.fleet.childCommands', () => {
       expect(withCommands(childCommands).modules?.fleet).toEqual({ childCommands });
     }
     for (const bad of ['*', '/*', '/session *', 'newtopic', '/newtopics', '/', '', '/puppet ', '/auth  refresh', '/auth x', '/auth token x',
-      '/puppet shell', '/update back keep', '/bug', '/bug it broke', '/clear', '/release-provider-wait']) {
+      '/puppet shell', '/fleet', '/update back', '/bug', '/bug it broke', '/clear', '/release-provider-wait']) {
       expect(() => withCommands([bad])).toThrow(/childCommands\[0\] must be a command that docs\/fleet-protocol\.md/);
     }
     expect(() => withCommands('/newtopic')).toThrow(/childCommands must be a list of strings/);
@@ -139,12 +139,12 @@ describe('modules.fleet.childCommands', () => {
     }
   });
 
-  test('each command in /help is one that reads or one that an entry can allow, but for three', () => {
+  test('each command in /help is one that reads or one that an entry can allow, but for four', () => {
     const { lines } = handleCommand('/help', { recipe: {} } as Parameters<typeof handleCommand>[1]);
     const helped = lines.flatMap(({ text }) => /^  (\/[a-z-]+(?: [a-z]+)?)(?=[\s,]|$)/.exec(text)?.[1] ?? []);
     expect(helped.length).toBeGreaterThan(30);
     const known = [...READING_COMMANDS, ...READING_COMMANDS_ALONE, ...ALLOWABLE_COMMANDS];
-    expect(helped.filter((command) => !known.includes(command))).toEqual(['/clear', '/bug', '/release-provider-wait']);
+    expect(helped.filter((command) => !known.includes(command))).toEqual(['/clear', '/bug', '/fleet', '/release-provider-wait']);
   });
 
   test('allows each command that the shipped conductor is told of', async () => {

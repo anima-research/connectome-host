@@ -1718,7 +1718,8 @@ export class FleetModule implements Module {
         isError: true,
         error: `Nothing was sent: this /${parseCommand(input.command).name} command isn't one this host lets its agent run ` +
           `in a child, so calling again with it won't change that. Allowed ${this.allowedChildCommands()}. Use one ` +
-          "of those, or ask the user to run this one themselves or to add it to modules.fleet.childCommands in this host's recipe.",
+          "of those, or ask the user to run this one themselves or to allow it with modules.fleet.childCommands in this host's " +
+          'recipe, which takes the commands that docs/fleet-protocol.md §4.1 lists.',
       };
     }
     return this.commandChild(input.name, input.command);

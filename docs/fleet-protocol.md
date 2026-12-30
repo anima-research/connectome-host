@@ -686,15 +686,15 @@ prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 
 **Child commands.** The agent's `fleet--command` runs only commands that read:
 `/help`, `/status`, `/usage`, `/history`, `/find`, `/lessons`, `/branches`,
-`/tools`, `/recipe`, `/session list` (or `ls`), `/fleet list` (or `ls`),
-`/fleet status`, `/auth status`, `/fast status` and `/update check`; and, with
-nothing after them, `/session`, `/fleet`, `/auth`, `/fast`, `/update`,
-`/budget`, `/checkpoint` and `/restore`. Any other command returns a tool error
-that names the allowed ones and tells the agent to ask the user.
+`/tools`, `/recipe`, `/session list` (or `ls`), `/auth status`, `/fast status`
+and `/update check`; and, with nothing after them, `/session`, `/auth`, `/fast`,
+`/update`, `/budget`, `/checkpoint` and `/restore`. Any other command returns a
+tool error that names the allowed ones and tells the agent to ask the user.
 
 `childCommands` allows more. An entry is a command or a command and its action,
 and allows it with anything after it: `"/auth refresh"` allows that action,
-`"/auth"` all of them. The entries it takes besides the commands above:
+`"/auth"` all of them. It doesn't allow a short form, such as `/q` for `/quit`.
+The entries it takes besides those that read:
 
 - `/puppet`, `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`, `/nudge`,
   `/checkpoint`, `/restore`, `/budget`, `/export`, `/quit`
@@ -702,8 +702,6 @@ and allows it with anything after it: `"/auth refresh"` allows that action,
 - `/auth`, or its `login`, `refresh`, `recheck`, `token`
 - `/session`, or its `new`, `switch`, `rename`, `delete`
 - `/mcp`, or its `list`, `add`, `remove`, `env`
-- `/fleet`, or its `stop`, `restart`
-- `/update`, or its `install`, `restart`, `back`
 
 The load refuses any other entry, one with an argument included: the parent's
 agent reads the list, so to allow a token's replacement, list `"/auth token"`,

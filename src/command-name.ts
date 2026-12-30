@@ -6,23 +6,24 @@ export function parseCommand(command: string): { name: string; rest: string } {
 
 /** The commands a fleet parent's agent may run in a child whatever its recipe
  *  says: those that only read, with anything after them. A new command is
- *  refused until it's here. `/mcp list` only reads too, but isn't here: it
- *  prints the `env` of every server in the working directory's
- *  mcpl-servers.json, which can hold credentials. */
+ *  refused until it's here; a new action of one listed whole isn't.
+ *  `/mcp list` only reads too, but isn't here: it prints the `env` of every
+ *  server in the working directory's mcpl-servers.json, which can hold
+ *  credentials. */
 export const READING_COMMANDS = [
   '/help', '/status', '/usage', '/history', '/find', '/lessons', '/branches', '/tools', '/recipe',
-  '/session list', '/session ls', '/fleet list', '/fleet ls', '/fleet status',
+  '/session list', '/session ls',
   '/auth status', '/fast status', '/update check',
 ];
 /** The ones that only read when nothing follows them. */
 export const READING_COMMANDS_ALONE = [
-  '/session', '/fleet', '/auth', '/fast', '/update', '/budget', '/checkpoint', '/restore',
+  '/session', '/auth', '/fast', '/update', '/budget', '/checkpoint', '/restore',
 ];
 /** What `modules.fleet.childCommands` can allow besides: a command, or a
  *  command and its action, and no argument, since the agent reads the list.
- *  `/bug`, `/clear` and `/release-provider-wait` aren't here: only a person
- *  runs the first, the second does nothing in a child, and a child refuses
- *  its parent's third. */
+ *  Not here: `/bug`, which only a person runs, and what does nothing in a
+ *  child: `/clear`, `/fleet`, `/release-provider-wait` and the actions of
+ *  `/update`. */
 export const ALLOWABLE_COMMANDS = [
   '/puppet', '/undo', '/redo', '/checkout', '/branchto', '/newtopic', '/nudge', '/checkpoint', '/restore', '/budget',
   '/export', '/quit',
@@ -30,8 +31,6 @@ export const ALLOWABLE_COMMANDS = [
   '/auth', '/auth login', '/auth refresh', '/auth recheck', '/auth token',
   '/session', '/session new', '/session switch', '/session rename', '/session delete',
   '/mcp', '/mcp list', '/mcp add', '/mcp remove', '/mcp env',
-  '/fleet', '/fleet stop', '/fleet restart',
-  '/update', '/update install', '/update restart', '/update back',
 ];
 
 /** Whether a fleet parent's agent may run `command` in a child: it only reads,
