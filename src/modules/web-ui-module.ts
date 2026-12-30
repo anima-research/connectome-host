@@ -191,6 +191,7 @@ interface ClientState {
 const DEFAULT_PORT = 7340;
 
 const STOPPING = 'the host is stopping, so nothing was done; try again once it is back';
+const ROUTE_FAILED = "the request failed; the host's log says why";
 const SERVICE_RESTART_CLOSE_CODE = 1012;
 
 const REPLY_FLUSH_BEFORE_SIGTERM_MS = 150;
@@ -579,6 +580,13 @@ export class WebUiModule implements Module {
         open: (ws) => this.onWsOpen(ws as ServerWebSocket<WsData>),
         message: (ws, msg) => this.onWsMessage(ws as ServerWebSocket<WsData>, msg),
         close: (ws) => this.onWsClose(ws as ServerWebSocket<WsData>),
+      },
+      // Unless NODE_ENV is production, Bun answers a failed request with its
+      // development page, which shows the error's text and source to anyone.
+      development: false,
+      error: (err) => {
+        console.error('[webui] request failed:', err);
+        return Response.json({ error: ROUTE_FAILED }, { status: 500 });
       },
     });
     // With port 0 the OS picks the port, and Bun.serve gives it as `.port`,
