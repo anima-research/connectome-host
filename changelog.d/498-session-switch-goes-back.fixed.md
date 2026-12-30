@@ -19,5 +19,6 @@
   session. If the choice can't be saved once the new session has started, that
   session stays open, and the switch and `/session` warn that a restart
   wouldn't open it.
-- `/session delete` refuses a session whose store the host still has open, as
-  after a switch to it that failed or a framework that didn't stop.
+- `/session delete` refuses a session while the host still holds the store it
+  opened for it, as after a switch to it that failed or a framework that didn't
+  stop.

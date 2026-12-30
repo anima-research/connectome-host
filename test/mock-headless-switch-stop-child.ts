@@ -60,7 +60,6 @@ const app: Record<string, unknown> & { framework: ReturnType<typeof framework>; 
       else await written('make-go');
       order('make settled');
       if (process.env.FIXTURE_MAKE === 'fail') throw new Error('making the next framework failed');
-      sessionManager.setActiveSession(id);
       return framework('next');
     },
     install: async (next) => {
@@ -71,6 +70,7 @@ const app: Record<string, unknown> & { framework: ReturnType<typeof framework>; 
         mark('installing');
         await written('install-go');
       }
+      sessionManager.setActiveSession(id);
     },
     stopServer: async () => {},
   }),

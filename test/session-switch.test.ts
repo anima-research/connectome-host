@@ -209,6 +209,7 @@ for (const [when, stopsAt, fails, calls, madeStopFailed] of [
   ['the earlier session\'s framework, which then fails to stop, is made again', 'make old', ['make new', 'stop old'],
     ['stopOld', 'make new', 'stopFailed', 'make old', 'stop old', 'stopServer'], true],
   ['the earlier session\'s framework fails to be made again', 'make old', ['make new', 'make old'], ['stopOld', 'make new', 'stopFailed', 'make old', 'stopServer'], false],
+  ['the earlier session\'s framework fails to start again', 'install old', ['make new', 'install old'], ['stopOld', 'make new', 'stopFailed', 'make old', 'install old'], false],
 ] as const) {
   test(`a stop of the host that begins while ${when} wins over going back`, async () => {
     const back = returning({ stopsAt, fails: [...fails] });
@@ -220,6 +221,13 @@ for (const [when, stopsAt, fails, calls, madeStopFailed] of [
     expect(await back.app.switchSettled).toEqual({ madeStopFailed });
   });
 }
+
+test('a stop of the host that begins while the earlier session\'s framework starts again lets it finish, and the switch says it went back', async () => {
+  const back = returning({ stopsAt: 'install old', fails: ['make new'] });
+  await expect(back.run()).rejects.toThrow(`injected make new failure. ${WENT_BACK}`);
+  expect(back.calls).toEqual(['stopOld', 'make new', 'stopFailed', 'make old', 'install old']);
+  expect(back.app.noSession).toBe(false);
+});
 
 test('/session new leaves the session that runs active until the switch has opened the new one', () => {
   const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
@@ -301,7 +309,11 @@ test('a session is deleted only once its store is closed or collected, and the r
   const { stores } = sessions as unknown as { stores: Map<string, unknown> };
   expect([...stores.keys()]).toEqual([owner.id]);
   owner.store.close();
+  const latest = open('latest');
+  expect([...stores.keys()]).toEqual([latest.id]);
   sessions.deleteSession(owner.id);
+  latest.store.close();
+  sessions.deleteSession(latest.id);
   expect(stores.size).toBe(0);
 });
 
