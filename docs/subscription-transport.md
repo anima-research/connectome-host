@@ -160,7 +160,8 @@ Agent inference success does not establish recovery of an auxiliary call.
 
 Other episodes close on the kind's `-clear` alert, or, for framework kinds with no
 clear (`hard-down`, agent refusals), on the agent's next completed inference; an
-`mcpl-down` episode closes when that server reconnects. Channel ids are opaque
+`mcpl-down` episode closes when that server reconnects, on its own or by a
+connect or restart such as `mcpl-admin--mcpl_restart`. Channel ids are opaque
 and resolved at post time: a notice whose chat server is itself down is parked
 on the episode and delivered if the server comes back while the outage is
 still on, else dropped. The publish path carries no topic, so on Zulip a

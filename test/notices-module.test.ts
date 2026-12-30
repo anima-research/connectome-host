@@ -783,6 +783,31 @@ describe('status channels', () => {
     expect(h.module.episodeState()).toEqual([]);
     expect(h.posts[1]!.text).toBe(statusClearText('discord', 'mcpl-down'));
   });
+
+  test('a connect or restart, which emits only module:added, closes that server\'s mcpl-down and says so', async () => {
+    const h = await started({ statusChannels: ['zulip:ops'] });
+    h.alert('mcpl-down', 'unreachable', undefined, 'discord');
+    h.alert('mcpl-down', 'unreachable', undefined, 'gitlab');
+    await h.settle();
+    expect(h.posts.length).toBe(2);
+    h.emit({ type: 'module:added', moduleName: 'mcpl:discord' });
+    await h.settle();
+    expect(h.module.episodeState().map((e) => e.key)).toEqual(['gitlab']);
+    expect(h.posts.slice(2).map((p) => p.text)).toEqual([statusClearText('discord', 'mcpl-down')]);
+  });
+
+  test('a module:added that isn\'t the server closes no mcpl-down, even under the server\'s id', async () => {
+    const h = await started({ statusChannels: ['zulip:ops'] });
+    h.alert('mcpl-down', 'unreachable', undefined, 'discord');
+    await h.settle();
+    h.emit({ type: 'module:added', moduleName: 'discord' });
+    h.emit({ type: 'module:added', moduleName: 'notices' });
+    // a changed tool list, which a server lost for good also emits
+    h.emit({ type: 'module:added', moduleName: 'mcpl:discord:tools-refreshed' });
+    await h.settle();
+    expect(h.module.episodeState().map((e) => e.key)).toEqual(['discord']);
+    expect(h.posts.length).toBe(1);
+  });
 });
 
 describe('absent chat server', () => {
@@ -822,7 +847,7 @@ describe('absent chat server', () => {
     expect(h.posts).toEqual([]);
     expect(h.module.episodeState()[0]!.pending.sort()).toEqual(['zulip:dev', 'zulip:ops']);
     h.broken.clear();
-    h.emit({ type: 'module:added', moduleName: 'zulip' });
+    h.emit({ type: 'module:added', moduleName: 'mcpl:zulip' });
     await h.settle();
     expect(h.posts.map((p) => p.channelId).sort()).toEqual(['zulip:dev', 'zulip:ops']);
     expect(h.module.episodeState()[0]!.pending).toEqual([]);
@@ -1247,7 +1272,7 @@ describe('process off-path refusal notices', () => {
       h.setTime(t);
       h.alert('refusal-offpath', `diagnostic ${t}`, undefined, 'host');
       h.emit({ type: 'mcpl:server-reconnected', serverId: 'zulip' });
-      h.emit({ type: 'module:added', moduleName: 'zulip' });
+      h.emit({ type: 'module:added', moduleName: 'mcpl:zulip' });
       h.module.setFramework(h.framework as never);
       await h.settle();
       expect(h.posts).toHaveLength(1);

@@ -442,8 +442,12 @@ export class NoticesModule implements Module {
         return;
       case 'mcpl:server-reconnected':
       case 'module:added': {
-        const serverId = typeof event.serverId === 'string' ? event.serverId
-          : typeof event.moduleName === 'string' ? event.moduleName : undefined;
+        // A connect or restart the host asks for emits only `module:added`, naming
+        // a server's module `mcpl:<id>`; its episode is keyed by the bare id. A name
+        // without the prefix is no server's, even when it equals an id.
+        const serverId = type === 'mcpl:server-reconnected'
+          ? typeof event.serverId === 'string' ? event.serverId : undefined
+          : typeof event.moduleName === 'string' && event.moduleName.startsWith('mcpl:') ? event.moduleName.slice('mcpl:'.length) : undefined;
         if (serverId) {
           const ep = this.episodes.get(serverId);
           if (ep) {
