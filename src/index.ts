@@ -111,6 +111,7 @@ import { generateSessionName, namingSummary } from './synesthete.js';
 import {
   adaptiveThinkingRefusal,
   budgetThinkingRefusal,
+  envModelNote,
   type Recipe,
   DEFAULT_RECIPE,
   envText,
@@ -1067,7 +1068,7 @@ async function main() {
   if (!fit.checked) console.log(fit.line);
   const adaptiveRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe));
   if (adaptiveRefusal !== undefined) {
-    console.error(adaptiveRefusal + keptFactsNote(resolveModel(recipe)));
+    console.error(adaptiveRefusal + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe)));
     process.exit(1);
   }
   // Once per process, before the runtimes own stderr, and into their logs:
@@ -1301,7 +1302,7 @@ async function main() {
     budgetRefusal === undefined
       || (store !== null && modelAcceptsAdaptiveThinking(resolveModel(recipe)) && savedReasoningEnabled(store))
       ? null
-      : budgetRefusal + keptFactsNote(resolveModel(recipe));
+      : budgetRefusal + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe));
 
   let activeSession = sessionManager.getActiveSession();
   if (!activeSession) {

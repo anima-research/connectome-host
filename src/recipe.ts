@@ -259,13 +259,16 @@ export function membraneBuildsNoThinkingFrom(model: string): boolean {
 
 export function runningFit(recipe: Recipe, envModel: string | undefined): RecipeFit {
   const fit = recipeFit(recipe, recipeModel(recipe, envModel));
+  if (!fit.checked || fit.fits) return fit;
+  return { ...fit, refusal: fit.refusal + envModelNote(recipe, envModel) };
+}
+
+/** Where MODEL in the environment replaces the recipe's model, a refusal's sentence saying so. */
+export function envModelNote(recipe: Recipe, envModel: string | undefined): string {
   const own = recipeModel(recipe, undefined);
-  if (!envModel || envModel === own || !fit.checked || fit.fits) return fit;
+  if (!envModel || envModel === own) return '';
   const replaced = recipe.agent.model ? 'agent.model' : `its default, ${own}`;
-  return {
-    ...fit,
-    refusal: `${fit.refusal} ${envModel} is MODEL in the environment, which the host runs in place of ${replaced}.`,
-  };
+  return ` ${envModel} is MODEL in the environment, which the host runs in place of ${replaced}.`;
 }
 
 function refuseUnfit(recipe: Recipe, env: Record<string, string | undefined> = process.env): Recipe {

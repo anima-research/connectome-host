@@ -117,16 +117,17 @@ describe('a real host start', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function start(input = 'hello\n', { thinking = BUDGET as unknown, modules = {}, ...rest }: Record<string, unknown> = {}) {
+  async function start(input = 'hello\n', { thinking = BUDGET as unknown, modules = {}, ...rest }: Record<string, unknown> = {}, model?: string) {
     const path = join(dir, 'recipe.json');
     writeFileSync(path, JSON.stringify({
-      name: 'Budget', agent: { name: 'agent', provider: 'anthropic', model: MODEL, systemPrompt: 'x', thinking },
+      name: 'Budget', agent: { name: 'agent', provider: 'anthropic', model: model === undefined ? MODEL : 'claude-sonnet-4-5', systemPrompt: 'x', thinking },
       modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: false, ...modules as object }, ...rest,
     }));
     const env: Record<string, string | undefined> = {
       ...process.env, DATA_DIR: data(), MODEL_FACTS: 'on', ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: 'test',
     };
     for (const name of ['MODEL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_CREDENTIALS_FILE']) delete env[name];
+    if (model !== undefined) env.MODEL = model;
     const host = Bun.spawn([process.execPath, resolve('src/index.ts'), path], {
       cwd: dir, env, stdin: new TextEncoder().encode(input), stdout: 'pipe', stderr: 'pipe', timeout: START_LIMIT_MS, killSignal: 'SIGKILL',
     });
@@ -159,8 +160,20 @@ describe('a real host start', () => {
       expect(existsSync(data('sessions.json'))).toBe(false);
       expect(existsSync(data('sessions'))).toBe(false);
     }
+    const fromEnv = await start('hello\n', {}, MODEL);
+    expect(fromEnv.code, fromEnv.output).toBe(1);
+    expect(fromEnv.output).toContain(`${MODEL} is MODEL in the environment, which the host runs in place of agent.model.`);
     expect(api.thinking).toEqual([]);
-  }, 2 * START_LIMIT_MS);
+  }, 3 * START_LIMIT_MS);
+
+  test('refuses a saved session whose reasoning_enabled is on, where the model takes no adaptive thinking to send instead', async () => {
+    api.types.adaptive.supported = false;
+    saveReasoning(true);
+    const refused = await start();
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain('The API lists no adaptive thinking type for it either');
+    expect(api.thinking).toEqual([]);
+  }, START_LIMIT_MS);
 
   test('refuses a saved session without touching it, its pending restart, its fleet children or its MCP servers', async () => {
     const childDir = join(dir, 'child');
@@ -203,16 +216,23 @@ describe('a real host start', () => {
   test('goes ahead while the saved reasoning_enabled replaces the budget, and opens no session where it doesn\'t', async () => {
     saveReasoning(false);
     const off = new SessionManager(data()).getActiveSession()!;
+    const unread = new SessionManager(data()).createSession('unread');
+    mkdirSync(new SessionManager(data()).getStorePath(unread.id));
+    writeFileSync(join(new SessionManager(data()).getStorePath(unread.id), 'MANIFEST'), 'not one');
+    const other = new SessionManager(data()).createSession('other');
+    saveReasoning(true);
     const on = new SessionManager(data()).createSession('on');
     saveReasoning(true);
-    const started = await start(`/session new two\n/session switch ${off.id}\nhello\n`);
+    const started = await start(`/session new two\n/session switch ${off.id}\n/session switch ${unread.id}\nhello\n/session switch ${other.id}\nhello\n`);
     expect(started.code, started.output).toBe(0);
     expect(started.output).toContain('The host starts because this session\'s saved reasoning_enabled setting is on');
     expect(started.output.match(/Not switched, and the session that runs goes on\. \[fit\] Recipe agent\.thinking has no type/g)).toHaveLength(2);
-    expect(started.output).toContain('pong');
+    expect(started.output).toContain('Not switched, and the session that runs goes on. Its store couldn\'t be read: ');
+    expect(started.output.match(/Session switched\./g)).toHaveLength(1);
+    expect(started.output.match(/pong/g)).toHaveLength(2);
     expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
     const sessions = new SessionManager(data());
-    expect(sessions.listSessions().map((session) => session.id).sort()).toEqual([off.id, on.id].sort());
-    expect(sessions.getActiveSession()!.id).toBe(on.id);
+    expect(sessions.listSessions().map((session) => session.id).sort()).toEqual([off.id, unread.id, other.id, on.id].sort());
+    expect(sessions.getActiveSession()!.id).toBe(other.id);
   }, 2 * START_LIMIT_MS);
 });

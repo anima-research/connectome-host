@@ -7,5 +7,7 @@
   isn't on. Nothing changes where the Models API's facts aren't known (`MODEL_FACTS=off`,
   another provider), or where the block sends no budget: `enabled: false`, a budget under
   1,024, the `anthropic-xml` formatter, Fable and Mythos.
+- The start's refusals of `agent.thinking` say when the model came from `MODEL` in the
+  environment (#853).
 - `scripts/evacuator.ts` writes adaptive thinking into the recipe for Opus 4.7 and later Opus 4
   models, which refuse the thinking budget it wrote (#853).
