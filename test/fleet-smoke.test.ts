@@ -309,7 +309,9 @@ describe('FleetModule — unresolved launch artifacts', () => {
           // At which the Web UI reads the child's panels again (#485 bot review 5, finding 18).
           'window:undone', 'presentation:retracted',
           // Which its chat tab shows.
-          'record:appended', 'record:changed'];
+          'record:appended', 'record:changed',
+          // Which the TUI shows.
+          'ops:alert'];
         for (const event of mandatory) expect(wire).toContain(event);
         expect(wire).toHaveLength(expected.length + mandatory.length);
         expect(wire.includes('inference:speech')).toBe(expected.includes('inference:speech'));

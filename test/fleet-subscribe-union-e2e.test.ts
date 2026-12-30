@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FleetModule } from '../src/modules/fleet-module.js';
+import type { WireEvent } from '../src/modules/fleet-types.js';
 import { REDUCER_REQUIRED_EVENTS } from '../src/state/agent-tree-reducer.js';
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -90,10 +91,25 @@ describe('FleetModule subscribe union e2e', () => {
     const lastSet = readFileSync(logPath, 'utf-8').split('\n').filter(l => l.includes('subscription set: ')).at(-1)!;
     const applied = lastSet.slice(lastSet.indexOf('subscription set: ') + 'subscription set: '.length).split(', ');
     // The host's own: its usage, the window moves at which the Web UI
-    // reads the child's panels again (#485 bot review 5, finding 18), and the
-    // changes of its record, which its chat tab shows.
+    // reads the child's panels again (#485 bot review 5, finding 18), the
+    // changes of its record, which its chat tab shows, and its ops alerts,
+    // which the TUI shows.
     const expected = [...new Set([...narrowSubscription, ...REDUCER_REQUIRED_EVENTS, 'usage:updated', 'window:undone', 'presentation:retracted',
-      'record:appended', 'record:changed'])];
+      'record:appended', 'record:changed', 'ops:alert'])];
     expect(applied.sort()).toEqual(expected.sort());
+  });
+
+  test("a child's ops alert reaches the parent under a subscription that leaves it out (#61)", async () => {
+    const heard: WireEvent[] = [];
+    const unsubscribe = fleet.onChildEvent('*', (_name, event) => { heard.push(event); });
+    try {
+      await fleet.handleToolCall({ id: 'send', name: 'send', input: { name: 'narrow-child', content: 'raise it' } });
+      await waitFor(() => heard.some((event) => event.type === 'tool:completed'), 4_000, 'the event after the alert');
+    } finally {
+      unsubscribe();
+    }
+    expect(heard.filter((event) => event.type === 'ops:alert')).toMatchObject([
+      { kind: 'compression-quarantine', agentName: 'commander', message: '3 chunk(s) held' },
+    ]);
   });
 });
