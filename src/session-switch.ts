@@ -5,16 +5,26 @@ import { stopAfterFailedSetup, type FailedSetupFramework } from './stop-after-fa
 export const SWITCH_UNDER_WAY = 'a session switch is under way, so this one isn\'t started; try again once it has finished';
 export const HOST_STOPPING = 'the host is stopping, so it starts no session switch';
 
+const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
 /** Resolves true once it has installed the switched-to session's framework, and false when the host began to
- *  stop first, having installed none. While it runs, `app.switchSettled` resolves when it settles, either way,
- *  to whether stopping a framework it had made failed. */
+ *  stop first, having installed none. When that framework can't be made or started, it opens the earlier session
+ *  again (`back`) and rejects, saying what failed and which session is open; `app.noSession` is true from a
+ *  switch that left none open until one opens. A stop of the host that begins meanwhile still wins. While it
+ *  runs, `app.switchSettled` resolves when it settles, either way, to whether stopping a framework it had made
+ *  failed. */
 export async function switchSessionSteps<F extends FailedSetupFramework>(
-  app: { stopping?: boolean; switching?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }> },
+  app: {
+    stopping?: boolean; switching?: boolean; noSession?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }>;
+  },
   steps: {
     stopOld(): Promise<void>;
-    make(onCleanupStopFailed: () => void): Promise<F>;
-    install(next: F): Promise<void> | void;
+    /** `session` is the earlier session's id when the switch goes back to it, and left out otherwise. */
+    make(onCleanupStopFailed: () => void, session?: string): Promise<F>;
+    install(next: F, session?: string): Promise<void> | void;
     stopServer(): Promise<void>;
+    /** The session the switch leaves; none when that is the one switched to. */
+    back?: { id: string; name: string; markActive(): void };
   },
   log: (line: string) => void = (line) => console.error(line),
 ): Promise<boolean> {
@@ -24,36 +34,89 @@ export async function switchSessionSteps<F extends FailedSetupFramework>(
   let madeStopFailed = false;
   let settled!: (outcome: { madeStopFailed: boolean }) => void;
   app.switchSettled = new Promise((resolve) => { settled = resolve; });
+  const stopFailed = (): void => { madeStopFailed = true; };
+
+  const abandonForStop = async (made: F): Promise<void> => {
+    try {
+      const failed = await stopAfterFailedSetup(made, undefined, 'an abandoned session switch');
+      if (failed) throw failed.error;
+    } catch (error) {
+      madeStopFailed = true;
+      log(`[framework] the host began to stop during a session switch, and stopping the framework the switch had made failed: ${reasonOf(error)}`);
+      throw error;
+    } finally {
+      await steps.stopServer();
+    }
+  };
+
+  const install = async (made: F, session?: string): Promise<void> => {
+    try {
+      await steps.install(made, session);
+    } catch (error) {
+      await stopAfterFailedSetup(made, stopFailed, 'a session switch failed to start it');
+      throw error;
+    }
+    app.noSession = false;
+  };
+
+  /** Opens the earlier session again, unless the host is stopping, and gives the error the switch rejects with. */
+  const goBack = async (failure: unknown): Promise<unknown> => {
+    app.noSession = true;
+    const { back } = steps;
+    if (back) {
+      const named = `session ${back.name} [${back.id}]`;
+      const why = reasonOf(failure).replace(/\.$/, '');
+      try {
+        back.markActive();
+        if (!app.stopping) {
+          const again = await steps.make(stopFailed, back.id);
+          if (app.stopping) {
+            await abandonForStop(again).catch(() => { /* logged, and in madeStopFailed */ });
+            return failure;
+          }
+          await install(again, back.id);
+          return new Error(`${why}. The host went back to ${named}.`, { cause: failure });
+        }
+      } catch (error) {
+        const second = `opening ${named} again failed too: ${reasonOf(error).replace(/\.$/, '')}`;
+        if (!app.stopping) {
+          return new Error(`${why}, and ${second}. No session is open: switch to either one, or restart the host.`, { cause: failure });
+        }
+        log(`[framework] the host began to stop during a session switch that had failed, and ${second}`);
+      }
+    }
+    if (app.stopping) await steps.stopServer();
+    return failure;
+  };
+
+  let left = false;
   try {
     await steps.stopOld();
+    left = true;
     if (app.stopping) return false;
     let next: F;
     try {
-      next = await steps.make(() => { madeStopFailed = true; });
+      next = await steps.make(stopFailed);
     } catch (error) {
       if (app.stopping) {
-        const reason = error instanceof Error ? error.message : String(error);
-        log(`[framework] the host began to stop during a session switch, and making the switched-to session's framework failed: ${reason}`);
-        await steps.stopServer();
+        log(`[framework] the host began to stop during a session switch, and making the switched-to session's framework failed: ${reasonOf(error)}`);
       }
-      throw error;
+      throw await goBack(error);
     }
     if (app.stopping) {
-      try {
-        const failed = await stopAfterFailedSetup(next, undefined, 'an abandoned session switch');
-        if (failed) throw failed.error;
-      } catch (error) {
-        madeStopFailed = true;
-        const reason = error instanceof Error ? error.message : String(error);
-        log(`[framework] the host began to stop during a session switch, and stopping the framework the switch had made failed: ${reason}`);
-        throw error;
-      } finally {
-        await steps.stopServer();
-      }
+      await abandonForStop(next);
       return false;
     }
-    await steps.install(next);
+    try {
+      await install(next);
+    } catch (error) {
+      throw await goBack(error);
+    }
     return true;
+  } catch (error) {
+    // The earlier session still runs: /session new had marked the new one active.
+    if (!left) steps.back?.markActive();
+    throw error;
   } finally {
     app.switching = false;
     settled({ madeStopFailed });

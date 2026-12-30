@@ -103,11 +103,13 @@ for (const [label, stop, shutdown, boot = false] of [
         expect(await stderr).toMatch(new RegExp(`Fatal error:[\\s\\S]*[Ee]rror: ${SETUP_ERROR}`));
       } else {
         const { done } = await sessionCommand(socketPath, '/session new replacement');
-        expect(done).toHaveProperty('error', SETUP_ERROR);
+        expect(done.error).toMatch(shutdown ? new RegExp(`^${SETUP_ERROR}$`)
+          : new RegExp(`^${SETUP_ERROR}\\. The host went back to session Session 1 \\[[0-9a-f]{8}\\]\\.$`));
       }
       expect(readFileSync(stopped, 'utf8')).toBe('cleanup attempted');
       const pids = readFileSync(pidsPath, 'utf8').trim().split('\n').map(Number);
-      expect(pids).toHaveLength(boot ? 1 : 2);
+      // A switch that went back made a third framework; the host's stop lets it make none.
+      expect(pids).toHaveLength(boot ? 1 : shutdown ? 2 : 3);
       if (shutdown) {
         expect(await waitForEnd(host.pid, 5_000)).toBe(true);
         expect(await host.exited).toBe(1);
@@ -115,12 +117,9 @@ for (const [label, stop, shutdown, boot = false] of [
         // Check before killing the host: otherwise EOF alone can stop the MCP child.
         expect(await waitForEnd(pids[1]!, 5_000)).toBe(true);
         expect(host.exitCode).toBeNull();
-        // The failed make left replacement marked active, so switch away first.
-        for (const command of ['/session switch Session 1', '/session switch replacement']) {
-          const { done, output } = await sessionCommand(socketPath, command);
-          expect(done.error).toBeUndefined();
-          expect(output).toContain('Session switched.');
-        }
+        const { done, output } = await sessionCommand(socketPath, '/session switch replacement');
+        expect(done.error).toBeUndefined();
+        expect(output).toContain('Session switched.');
       }
     } finally {
       if (host.exitCode === null && host.signalCode === null) host.kill('SIGKILL');

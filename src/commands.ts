@@ -74,6 +74,7 @@ interface AppContext {
   } | null;
   stopping?: boolean;
   switching?: boolean;
+  noSession?: boolean;
   switchSession(id: string): Promise<unknown>;
 }
 
@@ -947,13 +948,13 @@ function handleSessionSwitch(app: AppContext, nameOrId?: string): CommandResult 
   }
 
   const active = app.sessionManager.getActiveSession();
-  if (active && session.id === active.id) {
+  if (active && session.id === active.id && !app.noSession) {
     return { lines: [{ text: `Already on session "${session.name}".`, style: 'system' }] };
   }
 
   const running = stillRunning(app);
   if (running) return running;
-  const noStore = noStoreRefusal(app.sessionManager.getStorePath(session.id), { kind: 'switch', session });
+  const noStore = noStoreRefusal(app.sessionManager.getStorePath(session.id), { kind: app.noSession ? 'start' : 'switch', session });
   if (noStore !== null) return { lines: [{ text: noStore, style: 'system' }], refused: true };
   resetBranchState(app.branchState);
 

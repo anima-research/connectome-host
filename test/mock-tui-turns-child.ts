@@ -91,7 +91,7 @@ function fakeFramework(name: string) {
     send(type: string, extra: Trace = {}) {
       for (const listener of [...listeners]) listener({ type, agentName: 'agent', ...extra });
     },
-    getAllModules: () => (scenario === 'compression-hold' ? [fleet]
+    getAllModules: () => (scenario === 'compression-hold' || (scenario === 'switch-goes-back' && name === 'second') ? [fleet]
       : ['subagents', 'subagent-exhausted', 'numbered-fork-failed', 'numbered-fork-exhausted', 'numbered-fork-failed-then-exhausted', 'numbered-fork-failed-then-started', 'fork-figures', 'fork-figures-reversed', 'fleet-parents'].includes(scenario) ? [subagents] : []),
     getAllAgents: () => (scenario === 'subagents' ? [{ name: 'agent' }, { name: 'spawn-1' }]
       : scenario.startsWith('async-branch') ? [{ name: 'agent', state: { status: 'idle' }, getContextManager: contextManager }]
@@ -158,7 +158,7 @@ const first = fakeFramework('first');
 const second = fakeFramework('second');
 const sessions = [{ id: 's1', name: 'first' }, { id: 's2', name: 'other' }];
 let active = sessions[0];
-let endSwitch!: (outcome: 'switched' | 'failed') => void;
+let endSwitch!: (outcome: 'switched' | 'failed' | 'went-back') => void;
 const app = {
   membrane: {},
   recipe: { name: 'tui-turns-test', agent: { name: 'agent' } },
@@ -173,7 +173,9 @@ const app = {
   switchSession(sessionId: string): Promise<void> {
     return new Promise((resolve, reject) => {
       endSwitch = (outcome) => {
-        if (outcome === 'failed') { reject(new Error('the new session would not open')); return; }
+        // A switch that went back holds a new framework of the session it left.
+        if (outcome === 'went-back') app.framework = second;
+        if (outcome !== 'switched') { reject(new Error('the new session would not open')); return; }
         active = sessions.find(s => s.id === sessionId)!;
         app.framework = second;
         resolve();
@@ -400,25 +402,26 @@ async function play(): Promise<void> {
     await step('no start, then failed');
     first.send('inference:exhausted', { error: 'a turn the TUI never saw start' });
     await step('no start, failed, then exhausted');
-  } else if (scenario === 'switch' || scenario === 'switch-fails') {
+  } else if (scenario === 'switch' || scenario === 'switch-fails' || scenario === 'switch-goes-back') {
     first.send('inference:started');
     await command('/session switch other');
     await until(async () => (await frame()).includes('switching'), 'the switch to start');
     await escape();
     await step('switching, Escape');
-    endSwitch(scenario === 'switch' ? 'switched' : 'failed');
+    endSwitch(scenario === 'switch' ? 'switched' : scenario === 'switch-goes-back' ? 'went-back' : 'failed');
     const settled = scenario === 'switch' ? 'Session: other' : 'Session switch failed';
     await until(async () => (await frame()).includes(settled), 'the switch to end');
     await step('switch ended');
-    (scenario === 'switch' ? second : first).send('inference:aborted', { reason: 'from before the switch' });
+    const [gone, held] = scenario === 'switch-fails' ? [second, first] : [first, second];
+    held.send('inference:aborted', { reason: 'from before the switch' });
     await step('late end');
-    (scenario === 'switch' ? second : first).send('inference:failed', { error: 'a late failure' });
+    held.send('inference:failed', { error: 'a late failure' });
     await step('late failure');
-    const [gone, held] = scenario === 'switch' ? [first, second] : [second, first];
     gone.send('inference:started');
     gone.send('inference:failed', { error: 'from the framework the TUI left' });
     held.send('inference:started');
     held.send('inference:failed', { error: 'from the framework the host holds' });
+    for (const listener of fleetListeners) listener('kid', { type: 'ops:alert', kind: 'mcpl-down', agentName: 'kid', message: 'the child lost a server' });
     await step('after the switch');
   } else if (scenario === 'subagents') {
     first.send('inference:started');

@@ -1402,6 +1402,14 @@ is installed, as before. `/session new` and `/session switch` also start no
 switch while a command above, given earlier, or one of these actions is
 still running on this host.
 
+When the session switched to can't be opened, the switch says what failed and
+the host opens the earlier session again. A session that `/session new` made
+stays in the list, so `/session switch` can try it again. If the earlier
+session can't be opened either, the switch says that too and no session is
+open: `/session switch` can try either one, except from the Web UI, which
+answers "host not ready", and a restart opens the earlier one. A batch run
+whose switch fails ends there and exits 1.
+
 ## TUI controls
 
 | Key | Action |

@@ -288,6 +288,7 @@ interface AppContext {
   subscriptionUnmetered?: boolean;
   stopping?: boolean;
   switching?: boolean;
+  noSession?: boolean;
   switchSession(id: string): Promise<unknown>;
 }
 
@@ -2976,8 +2977,8 @@ export async function runTui(app: AppContext): Promise<void> {
           follow: (source: Parameters<typeof rootTraces.follow>[0]) => { if (!stopping) rootTraces.follow(source); },
           stop: () => rootTraces.stop(),
         };
-        void switchFollowing(follower, async () => {
-          await app.switchSession(sessionId);
+        const left = app.framework;
+        const followSession = (): void => {
           leaveBackground();
           attemptStart = 0;
           if (stopping) return;
@@ -2985,9 +2986,8 @@ export async function runTui(app: AppContext): Promise<void> {
           fleetMod = app.framework.getAllModules().find(m => m.name === 'fleet') as FleetModule | undefined;
           subscribeFleetOps();
           resetObservabilityState();
-        }, () => app.framework).then(() => {
-          sentDuringSwitch = undefined;
-          if (stopping) return;
+        };
+        const showSession = (): void => {
           const session = app.sessionManager.getActiveSession();
           refreshFromStore();
           addLine(`Session: ${session?.name ?? 'unknown'}`, GRAY);
@@ -2996,14 +2996,27 @@ export async function runTui(app: AppContext): Promise<void> {
           state.ctxTokens = 0;
           opsAlerts.clear();
           updateStatus();
+        };
+        void switchFollowing(follower, async () => {
+          try {
+            await app.switchSession(sessionId);
+          } finally {
+            // A failed switch that went back has made the session it left a new framework too.
+            if (app.framework !== left) followSession();
+          }
+        }, () => app.framework).then(() => {
+          sentDuringSwitch = undefined;
+          if (!stopping) showSession();
         }).catch(err => {
           // The messages sent while it ran went to the framework it stopped,
-          // or one it never started: none is stored, and the history isn't
-          // drawn again, so their entries go here.
+          // or one it never started: none is stored, and the history is
+          // drawn again only if the switch went back, so their entries go here.
           if (sentDuringSwitch) dropEntries(sentDuringSwitch);
           sentDuringSwitch = undefined;
+          const wentBack = app.framework !== left && !app.noSession;
+          if (wentBack && !stopping) showSession();
           addLine(`Session switch failed: ${err}`, RED);
-          state.status = 'error';
+          if (!wentBack) state.status = 'error';
           updateStatus();
         });
       }
