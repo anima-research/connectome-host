@@ -1942,8 +1942,10 @@ const fleetShape = {
    * `"/auth refresh"`, never with an argument, and allows it with anything
    * after it. A person's commands to a child aren't checked against it.
    */
-  childCommands: listOf(textWhere('a command that docs/fleet-protocol.md §4.1 lists, such as "/newtopic" or "/auth refresh", with no argument',
-    (c) => ALLOWABLE_COMMANDS.includes(c) || READING_COMMANDS.includes(c)), 'a list of strings').optional(),
+  childCommands: listOf(text().check(rule<string>([''], (c) => (ALLOWABLE_COMMANDS.includes(c) || READING_COMMANDS.includes(c)
+    ? undefined
+    : ({ at }) => `Recipe ${at()} must be a command that docs/fleet-protocol.md §4.1 lists, such as "/newtopic" or "/auth refresh", ` +
+      "with no argument. What it holds isn't shown, since it can be a credential."))), 'a list of strings').optional(),
   /** Default subscription sent to each child at handshake if they don't specify their own. */
   defaultSubscription: textList().optional(),
   /**

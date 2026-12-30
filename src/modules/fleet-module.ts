@@ -81,7 +81,8 @@ export interface FleetModuleConfig {
   childRuntimePath?: string;
   autoStart?: AutoStartChild[];
   allowedRecipes?: string[];
-  /** Commands this host's agent may run in a child besides those that only read. */
+  /** Commands this host's agent may run in a child besides those that only
+   *  read: entries that the recipe's load took, since the agent is shown them. */
   childCommands?: string[];
   childrenFile?: string;
   /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window and the reopen window are measured on it. */
@@ -1718,8 +1719,8 @@ export class FleetModule implements Module {
         isError: true,
         error: `Nothing was sent: this /${parseCommand(input.command).name} command isn't one this host lets its agent run ` +
           `in a child, so calling again with it won't change that. Allowed ${this.allowedChildCommands()}. Use one ` +
-          "of those, or ask the user to run this one themselves or to allow it with modules.fleet.childCommands in this host's " +
-          'recipe, which takes the commands that docs/fleet-protocol.md §4.1 lists.',
+          'of those, or ask the user to run this one themselves. If docs/fleet-protocol.md §4.1 lists it for ' +
+          "modules.fleet.childCommands, the user can also allow it there, in this host's recipe.",
       };
     }
     return this.commandChild(input.name, input.command);

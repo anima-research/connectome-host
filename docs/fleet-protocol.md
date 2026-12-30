@@ -689,12 +689,16 @@ prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 `/tools`, `/recipe`, `/session list` (or `ls`), `/auth status`, `/fast status`
 and `/update check`; and, with nothing after them, `/session`, `/auth`, `/fast`,
 `/update`, `/budget`, `/checkpoint` and `/restore`. Any other command returns a
-tool error that names the allowed ones and tells the agent to ask the user.
+tool error that names the allowed ones and tells the agent to ask the user;
+`/bug` has its own, which says that only a person runs it.
 
 `childCommands` allows more. An entry is a command or a command and its action,
 and allows it with anything after it: `"/auth refresh"` allows that action,
-`"/auth"` all of them. It doesn't allow a short form, such as `/q` for `/quit`.
-The entries it takes besides those that read:
+`"/auth"` all of them. So leave the defaults out: `"/session"` as an entry also
+allows `/session delete`, and its short form `/session rm`. An entry matches
+whole words, spelled and cased as it is: `"/session delete"` doesn't allow
+`/session rm`, nor `"/quit"` `/q`. The entries it takes, besides those
+always allowed with anything after them:
 
 - `/puppet`, `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`, `/nudge`,
   `/checkpoint`, `/restore`, `/budget`, `/export`, `/quit`
@@ -703,9 +707,11 @@ The entries it takes besides those that read:
 - `/session`, or its `new`, `switch`, `rename`, `delete`
 - `/mcp`, or its `list`, `add`, `remove`, `env`
 
-The load refuses any other entry, one with an argument included: the parent's
-agent reads the list, so to allow a token's replacement, list `"/auth token"`,
-never the token.
+The load refuses any other entry, `"/update"` and one with an argument included,
+and doesn't quote it: the parent's agent reads the list, so to allow a token's
+replacement, list `"/auth token"`, never the token. If an action comes from the
+environment, write the space in the recipe, `"/auth ${ACTION}"`: an empty value
+then stops the load, where `"/auth${ACTION}"` would become `"/auth"`.
 
 With `/puppet`, the parent's agent can run a tool as the idle child's agent, and
 the call and its result are stored in the child's window. The child's own tool

@@ -111,7 +111,7 @@ describe('modules.fleet.childCommands', () => {
     expect(() => withCommands('/newtopic')).toThrow(/childCommands must be a list of strings/);
   });
 
-  test('an environment value in an entry neither reaches the agent nor, once empty, widens the entry on a resume', async () => {
+  test('a refused entry is quoted neither by the load nor by fleet--launch, and an action that is empty on a resume is refused', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-child-commands-'));
     const recipe = join(dir, 'recipe.json');
     const write = (entry: string) => writeFileSync(recipe, JSON.stringify({
@@ -119,12 +119,16 @@ describe('modules.fleet.childCommands', () => {
     }));
     try {
       process.env.CHILD_COMMANDS_TEST = 'sentinel';
-      for (const entry of ['/auth token ${CHILD_COMMANDS_TEST}', '/auth ${CHILD_COMMANDS_TEST}', '/puppet ${CHILD_COMMANDS_TEST}']) {
+      for (const entry of ['/auth token ${CHILD_COMMANDS_TEST}', '/auth ${CHILD_COMMANDS_TEST}', '/auth token sentinel', '/auth token ${CHILD_COMMANDS_UNSET:-sentinel}']) {
         write(entry);
         const refusal = await loadRecipeDetailed(recipe).then(() => 'loaded', (error: Error) => error.message);
-        expect(refusal).toContain(`got ${JSON.stringify(entry)}`);
+        expect(refusal).toStartWith('Recipe modules.fleet.childCommands[0] must be a command that');
         expect(refusal).not.toContain('sentinel');
       }
+      const fleet = new FleetModule({ childIndexPath: join(import.meta.dir, '../src/index.ts') });
+      const launched = await fleet.handleToolCall({ id: 'c', name: 'launch', input: { name: 'kid', recipe, dataDir: join(dir, 'data') } });
+      expect(launched.error).toContain('modules.fleet.childCommands[0] must be a command that');
+      expect(launched.error).not.toContain('sentinel');
       process.env.CHILD_COMMANDS_TEST = 'refresh';
       write('/auth ${CHILD_COMMANDS_TEST}');
       saveRecipe(dir, (await loadRecipeDetailed(recipe)).persistable);
@@ -137,11 +141,11 @@ describe('modules.fleet.childCommands', () => {
       delete process.env.CHILD_COMMANDS_TEST;
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
-  test('each command in /help is one that reads or one that an entry can allow, but for four', () => {
+  test('each command that begins a line of /help is one that reads or one that an entry can allow, but for four', () => {
     const { lines } = handleCommand('/help', { recipe: {} } as Parameters<typeof handleCommand>[1]);
-    const helped = lines.flatMap(({ text }) => /^  (\/[a-z-]+(?: [a-z]+)?)(?=[\s,]|$)/.exec(text)?.[1] ?? []);
+    const helped = lines.flatMap(({ text }) => /^  (\/[^\s,]+(?: [a-z]+)?)(?=[\s,]|$)/.exec(text)?.[1] ?? []);
     expect(helped.length).toBeGreaterThan(30);
     const known = [...READING_COMMANDS, ...READING_COMMANDS_ALONE, ...ALLOWABLE_COMMANDS];
     expect(helped.filter((command) => !known.includes(command))).toEqual(['/clear', '/bug', '/fleet', '/release-provider-wait']);
