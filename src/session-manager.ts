@@ -88,8 +88,9 @@ export class SessionManager {
   private readonly sessionsDir: string;
   /** The session a switch opened that the index couldn't be given: the active one in this process until a save holds it. */
   private unsaved: SessionMeta | null = null;
-  /** The store last opened for each session. One stays open past its session when its framework didn't stop. */
-  private readonly stores = new Map<string, { isClosed(): boolean }>();
+  /** The store last opened for each session. One stays open past its session when its framework didn't stop. Held
+   *  weakly: such a store is unlocked only once it is collected, which this record mustn't prevent. */
+  private readonly stores = new Map<string, WeakRef<{ isClosed(): boolean }>>();
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -164,7 +165,15 @@ export class SessionManager {
 
   /** Told of each store the host opens, so that its session isn't deleted while it is open. */
   storeOpened(id: string, store: { isClosed(): boolean }): void {
-    this.stores.set(id, store);
+    for (const known of [...this.stores.keys()]) this.storeIsOpen(known);
+    this.stores.set(id, new WeakRef(store));
+  }
+
+  /** Forgets the store of `id` once it is closed or collected. */
+  private storeIsOpen(id: string): boolean {
+    if (this.stores.get(id)?.deref()?.isClosed() === false) return true;
+    this.stores.delete(id);
+    return false;
   }
 
   deleteSession(id: string): void {
@@ -175,7 +184,7 @@ export class SessionManager {
     if (index.activeSessionId === id) {
       throw new Error('Cannot delete the active session');
     }
-    if (this.stores.get(id)?.isClosed() === false) {
+    if (this.storeIsOpen(id)) {
       throw new Error('Cannot delete a session whose store this host still has open; try again after a restart');
     }
 

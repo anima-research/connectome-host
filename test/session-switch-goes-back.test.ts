@@ -8,11 +8,15 @@ import { connectWhenAccepting } from './ipc-connect.js';
 const INDEX = fileURLToPath(new URL('../src/index.ts', import.meta.url));
 
 /** What goes wrong with the frameworks `fails` names by their number, 1 being the boot's: words of `Fault`. The index
- *  goes or turns read-only while the framework is made: after the check before the switch, and before the start. */
+ *  goes or turns read-only while the framework is made: after the check before the switch, and before the start.
+ *  A `kept` framework stays referenced for good, as by an extension's timer; the others can be collected, which each
+ *  load of the extension asks for. */
 const EXTENSION = `
 import { chmodSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 let made = 0;
+const kept = [];
 export function register(api, { fails }) {
+  Bun.gc(true);
   for (const kind of ['stores-gone', 'stores-empty']) {
     if (fails[made + 1] !== kind) continue;
     for (const id of readdirSync('sessions')) {
@@ -41,6 +45,7 @@ export function register(api, { fails }) {
       async onProcess() { return {}; },
       setFramework(framework) {
         store = framework.getStore();
+        if (fault.includes('kept')) kept.push(framework);
         if (fault.includes('index-gone')) renameSync('sessions.json', 'aside.json');
         if (fault.includes('index-readonly')) chmodSync('sessions.json', 0o444);
         if (fault.includes('make')) throw new Error('injected make failure ' + number);
@@ -52,8 +57,8 @@ export function register(api, { fails }) {
 `;
 
 type Event = Record<string, unknown> & { type: string };
-type Fault = 'make' | 'start' | 'stop-once' | 'late-stop' | 'stores-gone' | 'stores-empty' | 'index-gone' | 'index-readonly';
-type Fails = Record<number, Fault | `${Fault} ${Fault}`>;
+type Fault = 'make' | 'start' | 'stop-once' | 'late-stop' | 'stores-gone' | 'stores-empty' | 'index-gone' | 'index-readonly' | 'kept';
+type Fails = Record<number, Fault | `${Fault} ${Fault}` | `${Fault} ${Fault} ${Fault}`>;
 
 function setUp(fails: Fails, modules: Record<string, unknown> = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'switch-back-')));
@@ -302,8 +307,9 @@ interface BatchPage {
   send(message: object): void;
   command(text: string): void;
   said(corrId: string): string[];
-  /** Gives the batch its lines and ends its input; resolves with what it printed once it has stopped its framework. */
-  finish(lines: string): Promise<string>;
+  /** Gives the batch its lines and ends its input; resolves once it has stopped its framework, with what it printed
+   *  and its exit code, or 'up' when the stop succeeded and its Web UI keeps it running. */
+  finish(lines: string): Promise<{ out: string; end: number | 'up' }>;
 }
 
 /** A batch host whose input is held open, with a Web UI page connected. */
@@ -311,9 +317,9 @@ async function withBatchPage(fails: Fails, body: (page: BatchPage) => Promise<vo
   const { dir, active, spawn } = setUp(fails, { webui: { port: 0, host: '127.0.0.1' } });
   const child = spawn(['--no-tui'], 'pipe');
   let out = '';
-  for (const stream of [child.stdout, child.stderr]) {
-    void (async () => { for await (const chunk of stream) out += new TextDecoder().decode(chunk); })();
-  }
+  const read = Promise.all([child.stdout, child.stderr].map(async (stream) => {
+    for await (const chunk of stream) out += new TextDecoder().decode(chunk);
+  }));
   try {
     const listening = (): string | undefined => /\[webui\] listening on http:\/\/([^/\s]+)/.exec(out)?.[1];
     await until(() => listening() !== undefined, 'the web UI', () => out);
@@ -330,8 +336,10 @@ async function withBatchPage(fails: Fails, body: (page: BatchPage) => Promise<vo
       finish: async (lines) => {
         child.stdin!.write(lines);
         await child.stdin!.end();
-        await until(() => child.exitCode !== null || out.includes('[batch] webui stays up'), 'the end of the batch', () => out);
-        return out;
+        const up = (): boolean => out.includes('[batch] webui stays up');
+        await until(() => child.exitCode !== null || up(), 'the end of the batch', () => out);
+        if (!up()) await read;
+        return { out, end: child.exitCode ?? 'up' };
       },
     });
     ws.close();
@@ -365,12 +373,16 @@ unwritable('on a batch host, a Web UI page is warned after the welcome of a sess
 
 const STILL_OPEN = 'Delete failed: Cannot delete a session whose store this host still has open; try again after a restart';
 
-for (const fault of ['start', 'start stop-once'] as const) {
+for (const [fault, ends] of [['start', 'up'], ['start stop-once', 1]] as const) {
   test(`a batch doesn't delete the session that a failed switch from the Web UI left its framework on (${fault})`, async () => {
     await withBatchPage({ 2: fault }, async ({ dir, frames, command, finish }) => {
       command('/session new later');
-      await until(() => frames.some((f) => f.type === 'error'), 'the failed switch', () => frames);
-      const out = await finish('/session rm later --confirm\n');
+      const failed = (): Event | undefined => frames.find((f) => f.type === 'error' && f.corrId === '/session new later');
+      await until(() => failed() !== undefined, 'the failed switch', () => frames);
+      expect(failed()!.message).toBe('session switch failed: injected start failure 2');
+      const { out, end } = await finish('/session rm later --confirm\n');
+      expect(end).toBe(ends);
+      expect(out.includes('injected stop failure 2')).toBe(ends === 1);
       expect(out).toContain(STILL_OPEN);
       expect(out).not.toContain('Final sync error');
       expect(readdirSync(join(dir, 'sessions'))).toHaveLength(2);
@@ -378,16 +390,36 @@ for (const fault of ['start', 'start stop-once'] as const) {
   }, 60_000);
 }
 
-test('a session whose framework didn\'t stop can\'t be deleted while its store is open, whether the switch from it or to it left it so', async () => {
-  for (const [fails, held] of [[{ 1: 'stop-once' }, 'Session 1'], [{ 2: 'start stop-once' }, 'later']] as const) {
+test('a session whose framework didn\'t stop can\'t be deleted while something holds its open store, whether the switch from it or to it left it so', async () => {
+  for (const [fails, held] of [[{ 1: 'stop-once kept' }, 'Session 1'], [{ 2: 'start stop-once kept' }, 'later']] as const) {
     await withHost(fails, async (host) => {
       await host.command('/session new later');
       expect(host.active()).not.toBe(held);
+      for (const next of ['third', 'fourth']) expect((await host.command(`/session new ${next}`)).error).toBeUndefined();
       expect((await host.command(`/session delete ${held} --confirm`)).said).toEqual([STILL_OPEN]);
-      expect(readdirSync(join(host.dir, 'sessions'))).toHaveLength(2);
+      expect(readdirSync(join(host.dir, 'sessions'))).toHaveLength(4);
     });
   }
 }, 60_000);
+
+for (const [which, fault, failure] of [['a switch left', 'stop-once', null], ['didn\'t start', 'start stop-once', 'start failure 2']] as const) {
+  test(`the host doesn't itself keep the store of a framework that ${which} and that didn't stop: once nothing else holds it, its session opens and can be deleted`, async () => {
+    await withHost({ 2: fault }, async (host) => {
+      const { error } = await host.command('/session new later');
+      if (failure === null) expect(error).toBeUndefined();
+      else expect(error).toMatch(wentBack(failure));
+      expect((await host.command('/session new other')).error).toBeUndefined();
+      let opened: string[] = [];
+      for (let turn = 0; turn < 10 && !opened.includes('Session switched.'); turn++) {
+        await host.command(`/session switch ${turn % 2 === 0 ? 'Session 1' : 'other'}`);
+        opened = (await host.command('/session switch later')).said;
+      }
+      expect(opened).toContain('Session switched.');
+      expect((await host.command('/session switch other')).said).toContain('Session switched.');
+      expect((await host.command('/session delete later --confirm')).said).toEqual([expect.stringMatching(/^Deleted session/)]);
+    });
+  }, 60_000);
+}
 
 unwritable('a batch goes on in a session the index can\'t name, and ends with exit 1 at a switch it refuses', async () => {
   const { dir, active, spawn } = setUp({ 2: 'index-readonly' });

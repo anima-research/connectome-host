@@ -87,7 +87,7 @@ extension's `register()`, or an MCPL server's tool listing under
 `requestTimeoutMs: 0`, isn't. Then it calls `framework.stop()`
 (which cancels in-flight streams rather than letting them finish), closes the
 server, unlinks the socket and pid file, and exits once `headless.log` has
-taken its last lines: 0 (75 for a self-restart or an update's switch), or 1 if `framework.stop()` failed, or stopping a framework that the switch made and didn't install. When an installed one doesn't start, a failure of its stop before the host goes back is only logged. It waits at
+taken its last lines: 0 (75 for a self-restart or an update's switch), or 1 if `framework.stop()` fails, or if the switch failed to stop a framework it had made and not installed, because its setup failed or the host's stop came first. When an installed one doesn't start, a failure of its stop before the host goes back is only logged. It waits at
 most 2 s, then exits anyway with a line on its stderr. What it writes
 through `process.stdout.write` and `process.stderr.write` once the log has
 ended goes to its stderr too; `console.*` writes to its stdout and

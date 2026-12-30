@@ -2,6 +2,7 @@ import { expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { JsStore } from '@animalabs/chronicle';
 import { createBranchState, handleCommand } from '../src/commands.js';
 import { NoticesModule } from '../src/modules/notices-module.js';
 import { SessionManager } from '../src/session-manager.js';
@@ -273,6 +274,35 @@ test('the check before a switch writes nothing to an index that can be written, 
   rmSync(index);
   expect(() => sessions.checkWritable()).toThrow('can\'t be written');
   expect(existsSync(index)).toBe(false);
+});
+
+test('a session is deleted only once its store is closed or collected, and the record of open stores doesn\'t hold one', async () => {
+  const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
+  sessions.createSession('running');
+  const open = (name: string) => {
+    const { id } = sessions.createSession(name, false);
+    const store = JsStore.openOrCreate({ path: sessions.getStorePath(id) });
+    sessions.storeOpened(id, store);
+    return { id, store };
+  };
+  const refused = 'whose store this host still has open';
+  const owner = open('owned');
+  const dropped = (() => open('dropped').id)();
+  expect(() => sessions.deleteSession(dropped)).toThrow(refused);
+  const released = (): boolean => {
+    try { JsStore.open({ path: sessions.getStorePath(dropped) }).close(); return true; } catch { return false; }
+  };
+  for (let i = 0; i < 100 && !released(); i++) { await Bun.sleep(10); Bun.gc(true); }
+  expect(released()).toBe(true);
+  sessions.deleteSession(dropped);
+  expect(existsSync(sessions.getStorePath(dropped))).toBe(false);
+
+  expect(() => sessions.deleteSession(owner.id)).toThrow(refused);
+  const { stores } = sessions as unknown as { stores: Map<string, unknown> };
+  expect([...stores.keys()]).toEqual([owner.id]);
+  owner.store.close();
+  sessions.deleteSession(owner.id);
+  expect(stores.size).toBe(0);
 });
 
 test('/session new and /session switch during a switch are refused before any session is made or made active', () => {

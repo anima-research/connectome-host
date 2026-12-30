@@ -1421,7 +1421,8 @@ async function main() {
     async switchSession(id: string) {
       const target = sessionManager.findSession(id);
       if (target?.id !== id) throw new Error(`Session "${id}" not found`);
-      const leaving = this.framework;
+      // Not the framework it leaves: what the next one holds reaches these steps, so it would keep that one alive.
+      let installed = false;
       const earlier = lastOpened;
       const earlierName = sessionManager.findSession(earlier)?.name ?? '';
       const opening = (session: string, goingBack: boolean) => ({
@@ -1445,6 +1446,7 @@ async function main() {
         },
         install: async (next: AgentFramework) => {
           this.framework = next;
+          installed = true;
           this.frameworkSessionId = session;
           this.onFrameworkReplaced?.();
           try {
@@ -1481,7 +1483,7 @@ async function main() {
         back: batch || earlier === id ? undefined : {
           session: `session ${earlierName} [${earlier}]`,
           stopFailed: async () => {
-            if (this.framework === leaving) return;
+            if (!installed) return;
             detachBeacon();
             await stopForSessionSwitch(this.framework, earlier);
           },

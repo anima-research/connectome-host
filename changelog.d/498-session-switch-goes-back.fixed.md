@@ -6,12 +6,13 @@
   to a headless host meanwhile waited for a switch back. If the earlier
   session can't be opened either, the switch says both failures, and
   `/session switch` can try either one. Readline mode goes on after a switch
-  that went back, where it ended. A batch host still opens nothing again, and
-  a failed switch in its input still ends the run.
+  that went back, where it ended. A batch host still opens nothing again: a
+  failed switch in its input ends the run, and one from its Web UI is reported
+  to the page.
 - A session switched to is marked active once it has started. A host stopped
   before the switch has installed the new framework opens the earlier session
   at its next start, not the one it was switching to.
-- A session switch is refused, and the running session goes on, when
+- A session switch is refused before the running session is stopped when
   `sessions.json` is missing or can't be opened for writing. `/session switch`
   used to stop the running session before it failed on a read-only file, and
   `/session new` replaced a missing file with one that listed only the new
