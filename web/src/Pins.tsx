@@ -133,10 +133,10 @@ export function PinsPanel(props: {
         <Show when={!props.state!.levelHonored}>
           <div class="mb-2 px-2 py-1 rounded bg-amber-950/40 border border-amber-800
                       text-[10px] text-amber-200 leading-relaxed">
-            This agent is not on <span class="font-mono">kv-stable</span> folding, so
-            <b> "at L<sub>k</sub>" degrades to raw</b> — a safe superset, but not what you asked
-            for. Prefer <span class="font-mono">raw</span> or <span class="font-mono">max L</span>
-            here.
+            This agent's folding does not read pin levels, so
+            <b> "at L<sub>k</sub>" and "max L<sub>k</sub>" pins keep their messages raw</b> — a safe
+            superset, but not what you asked for. Levels need <span class="font-mono">kv-unified</span> or
+            <span class="font-mono"> kv-stable</span> folding with adaptive resolution on.
           </div>
         </Show>
 

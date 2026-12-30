@@ -18,6 +18,7 @@ import {
   type ToolClassSource,
 } from '../tool-lifecycle-config.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from '../recipe-fit.js';
+import { kvUnifiedSelected } from '../recipe-schema.js';
 import { hostUpdate } from '../update/update.js';
 import { OBSERVER_SCOPES } from '../modules/web-ui-observers.js';
 import {
@@ -567,10 +568,11 @@ export function buildPinsSnapshot(
   let levelHonored = false;
   let deepestLevel: number | undefined;
   try {
-    const strategyCfg = (app.recipe.agent as unknown as {
-      strategy?: { foldingStrategy?: string };
-    }).strategy;
-    levelHonored = strategyCfg?.foldingStrategy === 'kv-stable';
+    // context-manager's rule (AutobiographicalStrategy.readsPinBounds), over
+    // the values buildFrameworkStrategy fills in for what the recipe omits.
+    const strategy = app.recipe.agent.strategy ?? {};
+    levelHonored = strategy.adaptiveResolution !== false
+      && (strategy.foldingStrategy === 'kv-stable' || kvUnifiedSelected(strategy));
     const agent = app.framework.getAgent(agentName);
     const cm = agent?.getContextManager() as unknown as {
       getSummaries?: () => Array<{ level?: number }>;

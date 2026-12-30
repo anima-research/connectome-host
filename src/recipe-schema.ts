@@ -592,7 +592,7 @@ const strategyShape = {
 };
 type StrategyShape = Exact<typeof strategyShape>;
 
-function kvUnifiedSelected(s: StrategyShape): boolean {
+export function kvUnifiedSelected(s: StrategyShape): boolean {
   const type = s.type ?? 'autobiographical';
   return s.foldingStrategy === 'kv-unified' || (
     s.foldingStrategy === undefined && s.adaptiveResolution !== false && (type === 'autobiographical' || type === 'frontdesk'));

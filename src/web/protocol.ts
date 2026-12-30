@@ -617,7 +617,7 @@ export interface PinsListMessage {
   }>;
   /** False when the active strategy has no pin support — panel goes read-only. */
   pinsSupported: boolean;
-  /** False when `level` would silently degrade to raw. */
+  /** False when `level` and `maxLevel` would silently degrade to raw. */
   levelHonored: boolean;
   /** Deepest fold level currently present, so the UI can bound level inputs. */
   deepestLevel?: number;
@@ -1104,10 +1104,10 @@ export interface RequestPinsMessage {
  * `kind: 'document'` marks a single message as a document instead of pinning a
  * range, and ignores `lastMessageId`.
  *
- * NOTE: context-manager honors `level` under `foldingStrategy` 'kv-stable' or
- * 'kv-unified' with adaptive resolution. Elsewhere it degrades to raw: a safe
- * superset, but not what was asked for. `pins-list.levelHonored` reports which
- * case the live agent is in.
+ * NOTE: context-manager honors `level` and `maxLevel` under `foldingStrategy`
+ * 'kv-stable' or 'kv-unified' with adaptive resolution. Elsewhere both degrade
+ * to raw: a safe superset, but not what was asked for.
+ * `pins-list.levelHonored` reports which case the recipe's agent is in.
  */
 export interface PinAddMessage {
   type: 'pin-add';
