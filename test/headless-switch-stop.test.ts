@@ -65,7 +65,7 @@ const done = (host: Host, corrId: string): Record<string, unknown> | undefined =
 
 for (const [what, env, answer, code] of [
   ['makes its framework: it stops what the switch made rather than starting it, says the switch didn\'t finish, and exits 0', {},
-    { said: 'The host began to stop during the session switch, so the switch didn\'t finish; the next start opens session later [s2].' }, 0],
+    { said: 'The host began to stop during the session switch, so the switch didn\'t finish; the next start opens session first [s1].' }, 0],
   ['fails to make its framework: it answers with the failure and exits 0', { FIXTURE_MAKE: 'fail' },
     { error: 'making the next framework failed' }, 0],
   ['makes a framework whose stop fails: it answers with the failure and exits 1', { FIXTURE_NEXT_STOP: 'fail' },

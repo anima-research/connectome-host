@@ -175,8 +175,10 @@ describe("the TUI's status line, through runTui", () => {
 });
 
 describe("the TUI's session switch, through runTui", () => {
-  for (const scenario of ['switch', 'switch-fails']) {
-    test(`${scenario === 'switch' ? 'a switch' : 'a failed switch'}: Escape does nothing while it's under way, and the status line follows the framework the host holds once it ends`, async () => {
+  for (const [scenario, what] of [
+    ['switch', 'a switch'], ['switch-fails', 'a failed switch'], ['switch-goes-back', 'a failed switch that went back'],
+  ] as const) {
+    test(`${what}: Escape does nothing while it's under way, and the status line follows the framework the host holds once it ends`, async () => {
       const steps = await play(scenario);
       const switching = steps.get('switching, Escape')!;
       expect(switching.aborts).toEqual([]);
@@ -185,7 +187,7 @@ describe("the TUI's session switch, through runTui", () => {
       expect(switching.frame).not.toContain('(interrupted');
 
       const ended = steps.get('switch ended')!;
-      const status = scenario === 'switch' ? '[✓ idle]' : '[✗ error]';
+      const status = scenario === 'switch-fails' ? '[✗ error]' : '[✓ idle]';
       expect(ended.frame).toContain(status);
 
       const late = steps.get('late end')!;
@@ -196,12 +198,23 @@ describe("the TUI's session switch, through runTui", () => {
       expect(lateFailure.frame).toContain('[… attempt-failed');
 
       const after = steps.get('after the switch')!;
-      if (scenario === 'switch-fails') expect(after.frame).toContain('Session switch failed');
+      if (scenario !== 'switch') expect(after.frame).toContain('Session switch failed');
+      expect(after.frame.includes("Warning: that choice wasn't saved")).toBe(scenario === 'switch');
+      if (scenario === 'switch-goes-back') {
+        expect(after.frame).toContain('Session: first');
+        expect(after.frame).toContain('the child lost a server');
+      }
       expect(after.frame).toContain('Error: from the framework the host holds');
       expect(after.frame).not.toContain('from the framework the TUI left');
     }, 40000);
   }
 });
+
+test("a session switch refused because the index can't be written leaves the running turn as it was in the TUI, and Escape interrupts it", async () => {
+  const steps = await play('switch-refused');
+  expect(steps.get('refused')!.frame).not.toContain('[✗ error]');
+  expect(steps.get('refused, Escape')!.aborts).toEqual(['first:agent']);
+}, 40000);
 
 describe("the TUI's Escape with a subagent running, through runTui", () => {
   test("takes the subagent's turn to the follower before its run is stopped, and aborts it once its call goes out", async () => {

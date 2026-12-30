@@ -180,6 +180,8 @@ interface ClientState {
   id: number;
   ws: ServerWebSocket<WsData>;
   welcomed: boolean;
+  /** The welcome to the newest app, settled once it is sent or given up. */
+  appWelcome?: Promise<void>;
   auth: 'full' | 'pending' | 'observer';
   scopes: Set<ObserverScope> | null;
   label?: string;
@@ -740,7 +742,7 @@ export class WebUiModule implements Module {
 
     for (const client of sharedServer!.clients.values()) {
       client.welcomed = false;
-      void this.sendWelcome(client);
+      client.appWelcome = this.sendWelcome(client);
     }
   }
 
@@ -2894,7 +2896,14 @@ export class WebUiModule implements Module {
         if (await app.switchSession(result.switchToSessionId) === false) {
           this.send(client, { type: 'error', corrId, message: switchLeftForStop(app.sessionManager.getActiveSession()) });
         }
+        const unsaved = app.sessionManager.unsavedWarning();
+        if (unsaved) {
+          await client.appWelcome;
+          this.send(client, { type: 'command-result', corrId, lines: [{ text: unsaved, style: 'system' }] });
+        }
       } catch (err) {
+        // A switch that went back has the page welcomed again, and a welcome clears the rows the record doesn't hold.
+        await client.appWelcome;
         this.send(client, {
           type: 'error',
           corrId,

@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { JsStore } from '@animalabs/chronicle';
 import { createBranchState, handleCommand } from '../src/commands.js';
 import { NoticesModule } from '../src/modules/notices-module.js';
 import { SessionManager } from '../src/session-manager.js';
@@ -150,6 +151,170 @@ test('a switch whose old framework\'s stop, install or server close throws doesn
     await switchSessionSteps(app, next.steps);
     expect(next.calls).toEqual(['stopOld', 'make', 'install']);
   }
+});
+
+/** A switch that can go back to its earlier session: the two sessions' steps, each failing as told. */
+function returning(opts: { fails: string[]; stopsAt?: string }) {
+  const app: Parameters<typeof switchSessionSteps>[0] = {};
+  const calls: string[] = [];
+  const lines: string[] = [];
+  const step = async (what: string): Promise<void> => {
+    calls.push(what);
+    if (opts.stopsAt === what) app.stopping = true;
+    if (opts.fails.includes(what)) throw new Error(`injected ${what} failure`);
+  };
+  const opening = (name: string) => ({
+    make: async () => {
+      await step(`make ${name}`);
+      return { getModule: () => undefined, getStore: () => ({ isClosed: () => true, close: () => {} }), stop: () => step(`stop ${name}`) };
+    },
+    install: () => step(`install ${name}`),
+  });
+  const run = () => switchSessionSteps(app, {
+    stopOld: () => step('stopOld'),
+    ...opening('new'),
+    stopServer: () => step('stopServer'),
+    back: { session: 'session first [s1]', stopFailed: () => step('stopFailed'), ...opening('old') },
+  }, (line) => lines.push(line));
+  return { app, calls, lines, run };
+}
+
+const WENT_BACK = 'The host went back to session first [s1].';
+
+for (const [what, fails, error, calls, noSession] of [
+  ['whose making fails opens the earlier session again', ['make new'], `injected make new failure. ${WENT_BACK}`,
+    ['stopOld', 'make new', 'stopFailed', 'make old', 'install old'], false],
+  ['whose start fails stops the new framework, then opens the earlier session again', ['install new'], `injected install new failure. ${WENT_BACK}`,
+    ['stopOld', 'make new', 'install new', 'stopFailed', 'make old', 'install old'], false],
+  ['that can\'t go back either says both failures and that no session is open', ['make new', 'install old'],
+    'injected make new failure, and going back to session first [s1] failed too: injected install old failure. No session is open; /session switch can try again.',
+    ['stopOld', 'make new', 'stopFailed', 'make old', 'install old'], true],
+  ['that fails before the earlier framework has stopped opens nothing', ['stopOld'], 'injected stopOld failure', ['stopOld'], undefined],
+] as const) {
+  test(`a switch ${what}`, async () => {
+    const back = returning({ fails: [...fails] });
+    const failure = await back.run().then(() => null, (e: Error) => e);
+    expect(failure?.message).toBe(error);
+    expect(back.calls).toEqual([...calls]);
+    expect(back.app.noSession).toBe(noSession as boolean);
+    expect(back.app.switching).toBe(false);
+  });
+}
+
+for (const [when, stopsAt, fails, calls, madeStopFailed] of [
+  ['the switched-to session\'s framework is made', 'make new', ['make new'], ['stopOld', 'make new', 'stopServer'], false],
+  ['the switched-to session\'s framework starts', 'install new', ['install new'], ['stopOld', 'make new', 'install new'], false],
+  ['the framework that didn\'t start stops', 'stopFailed', ['install new'], ['stopOld', 'make new', 'install new', 'stopFailed'], false],
+  ['the earlier session\'s framework is made again', 'make old', ['make new'], ['stopOld', 'make new', 'stopFailed', 'make old', 'stop old', 'stopServer'], false],
+  ['the earlier session\'s framework, which then fails to stop, is made again', 'make old', ['make new', 'stop old'],
+    ['stopOld', 'make new', 'stopFailed', 'make old', 'stop old', 'stopServer'], true],
+  ['the earlier session\'s framework fails to be made again', 'make old', ['make new', 'make old'], ['stopOld', 'make new', 'stopFailed', 'make old', 'stopServer'], false],
+  ['the earlier session\'s framework fails to start again', 'install old', ['make new', 'install old'], ['stopOld', 'make new', 'stopFailed', 'make old', 'install old'], false],
+] as const) {
+  test(`a stop of the host that begins while ${when} wins over going back`, async () => {
+    const back = returning({ stopsAt, fails: [...fails] });
+    const log = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(back.run()).rejects.toThrow(/^injected (make|install) new failure$/);
+    } finally { log.mockRestore(); }
+    expect(back.calls).toEqual([...calls]);
+    expect(await back.app.switchSettled).toEqual({ madeStopFailed });
+  });
+}
+
+test('a stop of the host that begins while the earlier session\'s framework starts again lets it finish, and the switch says it went back', async () => {
+  const back = returning({ stopsAt: 'install old', fails: ['make new'] });
+  await expect(back.run()).rejects.toThrow(`injected make new failure. ${WENT_BACK}`);
+  expect(back.calls).toEqual(['stopOld', 'make new', 'stopFailed', 'make old', 'install old']);
+  expect(back.app.noSession).toBe(false);
+});
+
+test('/session new leaves the session that runs active until the switch has opened the new one', () => {
+  const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
+  const running = sessions.createSession('running');
+  const app = { sessionManager: sessions, branchState: createBranchState(), framework: { getHostModeStatus: () => ({ quiesced: false }) } } as unknown as Parameters<typeof handleCommand>[1];
+  const { switchToSessionId } = handleCommand('/session new later', app);
+  expect(sessions.findSession('later')?.id).toBe(switchToSessionId!);
+  expect(sessions.getActiveSession()?.id).toBe(running.id);
+});
+
+test('/session switch opens the session the index names active when a failed switch left none open', () => {
+  const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
+  const only = sessions.createSession('only');
+  const app = { sessionManager: sessions, branchState: createBranchState(), framework: { getHostModeStatus: () => ({ quiesced: false }) } } as unknown as Parameters<typeof handleCommand>[1];
+  expect(handleCommand('/session switch only', app).lines.map((l) => l.text)).toEqual(['Already on session "only".']);
+  app.noSession = true;
+  expect(handleCommand('/session switch only', app).switchToSessionId).toBe(only.id);
+  mkdirSync(sessions.getStorePath(only.id));
+  const refused = handleCommand('/session switch only', app).lines[0]!.text;
+  expect(refused).toStartWith(`Session "only" [${only.id}] wasn't started: its store directory, `);
+});
+
+test.skipIf(process.getuid?.() === 0)('a choice the index couldn\'t be given is saved by the check before the next switch, with when it was opened, for a start that follows', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-switch-'));
+  const sessions = new SessionManager(dir);
+  const first = sessions.createSession('first');
+  const opened = sessions.createSession('opened', false);
+  const onDisk = () => new SessionManager(dir).getActiveSession()?.id;
+  await Bun.sleep(5);
+  chmodSync(join(dir, 'sessions.json'), 0o444);
+  sessions.activateOpened(opened);
+  const { id, lastAccessedAt } = sessions.getActiveSession()!;
+  expect(id).toBe(opened.id);
+  expect(lastAccessedAt > opened.lastAccessedAt).toBe(true);
+  expect(() => sessions.checkWritable()).toThrow('can\'t be written');
+  expect(onDisk()).toBe(first.id);
+  chmodSync(join(dir, 'sessions.json'), 0o644);
+  sessions.checkWritable();
+  expect(onDisk()).toBe(opened.id);
+  expect(sessions.unsavedWarning()).toBeNull();
+  expect(new SessionManager(dir).getActiveSession()!.lastAccessedAt).toBe(lastAccessedAt);
+});
+
+test('the check before a switch writes nothing to an index that can be written, and refuses one that is gone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-switch-'));
+  const sessions = new SessionManager(dir);
+  sessions.createSession('first');
+  const index = join(dir, 'sessions.json');
+  utimesSync(index, 1, 1);
+  sessions.checkWritable();
+  expect(statSync(index).mtimeMs).toBe(1000);
+  rmSync(index);
+  expect(() => sessions.checkWritable()).toThrow('can\'t be written');
+  expect(existsSync(index)).toBe(false);
+});
+
+test('a session is deleted only once its store is closed or collected, and the record of open stores doesn\'t hold one', async () => {
+  const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
+  sessions.createSession('running');
+  const open = (name: string) => {
+    const { id } = sessions.createSession(name, false);
+    const store = JsStore.openOrCreate({ path: sessions.getStorePath(id) });
+    sessions.storeOpened(id, store);
+    return { id, store };
+  };
+  const refused = 'whose store this host still has open';
+  const owner = open('owned');
+  const dropped = (() => open('dropped').id)();
+  expect(() => sessions.deleteSession(dropped)).toThrow(refused);
+  const released = (): boolean => {
+    try { JsStore.open({ path: sessions.getStorePath(dropped) }).close(); return true; } catch { return false; }
+  };
+  for (let i = 0; i < 100 && !released(); i++) { await Bun.sleep(10); Bun.gc(true); }
+  expect(released()).toBe(true);
+  sessions.deleteSession(dropped);
+  expect(existsSync(sessions.getStorePath(dropped))).toBe(false);
+
+  expect(() => sessions.deleteSession(owner.id)).toThrow(refused);
+  const { stores } = sessions as unknown as { stores: Map<string, unknown> };
+  expect([...stores.keys()]).toEqual([owner.id]);
+  owner.store.close();
+  const latest = open('latest');
+  expect([...stores.keys()]).toEqual([latest.id]);
+  sessions.deleteSession(owner.id);
+  latest.store.close();
+  sessions.deleteSession(latest.id);
+  expect(stores.size).toBe(0);
 });
 
 test('/session new and /session switch during a switch are refused before any session is made or made active', () => {

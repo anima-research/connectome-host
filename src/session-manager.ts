@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { JsStore } from '@animalabs/chronicle';
@@ -80,10 +80,17 @@ function noStoreWords(dir: string, look: StoreLook, reason: string): string {
   }
 }
 
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
+
 export class SessionManager {
   private readonly dataDir: string;
   private readonly indexPath: string;
   private readonly sessionsDir: string;
+  /** The session a switch opened that the index couldn't be given: the active one in this process until a save holds it. */
+  private unsaved: SessionMeta | null = null;
+  /** The store last opened for each session. One stays open past its session when its framework didn't stop. Held
+   *  weakly: such a store is unlocked only once it is collected, which this record mustn't prevent. */
+  private readonly stores = new Map<string, WeakRef<{ isClosed(): boolean }>>();
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -92,6 +99,17 @@ export class SessionManager {
   }
 
   load(): SessionIndex {
+    const index = this.read();
+    const open = this.unsaved && index.sessions[this.unsaved.id];
+    if (open) {
+      index.activeSessionId = open.id;
+      open.lastAccessedAt = this.unsaved!.lastAccessedAt;
+    }
+    return index;
+  }
+
+  /** The index as it is on disk, which the next start reads. */
+  private read(): SessionIndex {
     if (!existsSync(this.indexPath)) {
       return { version: 1, activeSessionId: '', sessions: {} };
     }
@@ -102,13 +120,26 @@ export class SessionManager {
   save(index: SessionIndex): void {
     mkdirSync(this.dataDir, { recursive: true, mode: PRIVATE_DIR_MODE });
     writeFileSync(this.indexPath, JSON.stringify(index, null, 2) + '\n');
+    if (index.activeSessionId === this.unsaved?.id) this.unsaved = null;
+  }
+
+  /** Throws unless the index is there and opens for writing, before a switch touches the session that runs. It
+   *  doesn't ask whether the disk has room. */
+  checkWritable(): void {
+    try {
+      closeSync(openSync(this.indexPath, 'r+'));
+      if (this.unsaved) this.save(this.load());
+    } catch (error) {
+      throw new Error(`the session index can't be written, so the switch isn't started: ${reasonOf(error)}`, { cause: error });
+    }
   }
 
   private generateId(): string {
     return randomBytes(4).toString('hex');
   }
 
-  createSession(name?: string): SessionMeta {
+  /** `markActive` false leaves the index's active session as it is, for a session a switch has yet to open. */
+  createSession(name?: string, markActive = true): SessionMeta {
     const index = this.load();
     const id = this.generateId();
     const now = new Date().toISOString();
@@ -126,10 +157,23 @@ export class SessionManager {
     mkdirSync(this.sessionsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
     index.sessions[id] = session;
-    index.activeSessionId = id;
+    if (markActive) index.activeSessionId = id;
     this.save(index);
 
     return session;
+  }
+
+  /** Told of each store the host opens, so that its session isn't deleted while it is open. */
+  storeOpened(id: string, store: { isClosed(): boolean }): void {
+    for (const known of [...this.stores.keys()]) this.storeIsOpen(known);
+    this.stores.set(id, new WeakRef(store));
+  }
+
+  /** Forgets the store of `id` once it is closed or collected. */
+  private storeIsOpen(id: string): boolean {
+    if (this.stores.get(id)?.deref()?.isClosed() === false) return true;
+    this.stores.delete(id);
+    return false;
   }
 
   deleteSession(id: string): void {
@@ -140,7 +184,12 @@ export class SessionManager {
     if (index.activeSessionId === id) {
       throw new Error('Cannot delete the active session');
     }
+    if (this.storeIsOpen(id)) {
+      throw new Error('Cannot delete a session whose store this host still has open; try again after a restart');
+    }
 
+    // Until the choice of the open session is saved, `id` may be the session the next start opens.
+    if (this.unsaved) this.save(index);
     const storePath = this.getStorePath(id);
     if (existsSync(storePath)) {
       rmSync(storePath, { recursive: true, force: true });
@@ -181,6 +230,13 @@ export class SessionManager {
   }
 
   getActiveSession(): SessionMeta | null {
+    if (this.unsaved) {
+      try {
+        return this.load().sessions[this.unsaved.id] ?? this.unsaved;
+      } catch {
+        return this.unsaved;
+      }
+    }
     const index = this.load();
     if (!index.activeSessionId) return null;
     return index.sessions[index.activeSessionId] ?? null;
@@ -194,6 +250,39 @@ export class SessionManager {
     index.activeSessionId = id;
     index.sessions[id]!.lastAccessedAt = new Date().toISOString();
     this.save(index);
+  }
+
+  /** Makes `session`, which a switch has opened, the active one, whether or not the index can be written. Gives why
+   *  the index doesn't name it, for the log, or null when it does. */
+  activateOpened(session: SessionMeta): string | null {
+    this.unsaved = null;
+    try {
+      this.setActiveSession(session.id);
+    } catch (error) {
+      if (this.nextStartOpens()?.id === session.id) return null;
+      this.unsaved = { ...session, lastAccessedAt: new Date().toISOString() };
+      return reasonOf(error);
+    }
+    return null;
+  }
+
+  private nextStartOpens(): SessionMeta | undefined {
+    try {
+      const index = this.read();
+      return index.sessions[index.activeSessionId];
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What to say while the index doesn't name the session a switch opened, or null. The log has the reason: it can
+   *  hold a path, and a fleet child's answers reach its parent's agent. */
+  unsavedWarning(): string | null {
+    if (!this.unsaved) return null;
+    const { name, id } = this.unsaved;
+    const next = this.nextStartOpens();
+    return `Warning: session ${name} [${id}] is open, but that choice wasn't saved (the host logged why). A restart ` +
+      (next ? `would open the earlier session, ${next.name} [${next.id}].` : "wouldn't open this session.");
   }
 
   findSession(nameOrId: string): SessionMeta | null {

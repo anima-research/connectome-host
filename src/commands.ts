@@ -74,6 +74,7 @@ interface AppContext {
   } | null;
   stopping?: boolean;
   switching?: boolean;
+  noSession?: boolean;
   switchSession(id: string): Promise<unknown>;
 }
 
@@ -892,6 +893,8 @@ function handleSessionInfo(app: AppContext): CommandResult {
   if (session.messageCount !== undefined) {
     lines.push({ text: `  Messages: ${session.messageCount}`, style: 'system' });
   }
+  const unsaved = app.sessionManager.unsavedWarning();
+  if (unsaved) lines.push({ text: `  ${unsaved}`, style: 'system' });
 
   return { lines };
 }
@@ -926,7 +929,8 @@ function handleSessionNew(app: AppContext, name?: string): CommandResult {
   if (app.stopping) return hostStopping;
   const running = stillRunning(app);
   if (running) return running;
-  const session = app.sessionManager.createSession(name);
+  if (!app.noSession) app.sessionManager.checkWritable();
+  const session = app.sessionManager.createSession(name, false);
   resetBranchState(app.branchState);
 
   return {
@@ -947,14 +951,16 @@ function handleSessionSwitch(app: AppContext, nameOrId?: string): CommandResult 
   }
 
   const active = app.sessionManager.getActiveSession();
-  if (active && session.id === active.id) {
+  if (active && session.id === active.id && !app.noSession) {
     return { lines: [{ text: `Already on session "${session.name}".`, style: 'system' }] };
   }
 
   const running = stillRunning(app);
   if (running) return running;
-  const noStore = noStoreRefusal(app.sessionManager.getStorePath(session.id), { kind: 'switch', session });
+  const noStore = noStoreRefusal(app.sessionManager.getStorePath(session.id), { kind: app.noSession ? 'start' : 'switch', session });
   if (noStore !== null) return { lines: [{ text: noStore, style: 'system' }], refused: true };
+  // Thrown, so that a batch ends here. With no session open there is none to keep running.
+  if (!app.noSession) app.sessionManager.checkWritable();
   resetBranchState(app.branchState);
 
   return {

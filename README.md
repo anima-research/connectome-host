@@ -1402,6 +1402,42 @@ is installed, as before. `/session new` and `/session switch` also start no
 switch while a command above, given earlier, or one of these actions is
 still running on this host.
 
+A session becomes the active one, which the next start opens, once its
+framework has started. When that framework can't be made or started, the
+switch says what failed, and the host, unless it is stopping, opens the
+earlier session again. It doesn't if that session's store directory is gone:
+put the directory back before switching to that session or restarting, or it
+begins empty. If going back fails, the switch says so, and no session is open:
+headless and in the TUI, `/session switch` can try either one, a switch typed
+in readline mode ends the host with exit 1, and the Web UI answers "host not
+ready". A session that `/session new` made stays in the
+list. In batch mode nothing is opened again: a failed switch in the input ends
+the run with exit 1, and one from the Web UI is reported to the page and leaves
+no session open. `/session delete` refuses the active session, and any other
+whose store the host still has open, as after a failed switch or a framework
+that didn't stop. Such a store may stay locked, so that a switch can't open its
+session either, until the host restarts. The check goes by the store the host
+opened: it doesn't notice a branch view that an extension keeps on its own, or
+another process.
+
+A running session is stopped for a switch only if `sessions.json` is there and
+can be opened for writing. Otherwise the switch is refused and that session
+goes on, except that in batch mode this error in the input ends the run with
+exit 1. (With the file missing, `/session switch` only says that it finds no
+such session.) Whether the disk has room isn't checked. If the choice can't be
+saved once the new session has started, the new session stays open. The switch
+and `/session` then warn that a restart wouldn't open it, naming the session it
+would open if the file can tell; the host's log says why. As long as the file
+is intact and lists the new session, that session is the active one in this
+process, and the next change to the file that succeeds, such as
+`/session rename`, saves the choice too.
+
+If the file is lost or damaged while a session is open, as by a write that a
+full disk cut off, that session goes on answering, but `/session` and its
+subcommands may fail or leave it out. A batch may end with exit 1, or finish as
+if nothing were wrong. Put the complete file back before a restart, which could
+otherwise fail, or open a new session or an earlier one.
+
 ## TUI controls
 
 | Key | Action |

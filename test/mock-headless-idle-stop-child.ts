@@ -259,6 +259,8 @@ const app = {
     getActiveSession: () => ({ id: 'session-1', name: 'first' }),
     findSession: () => null,
     createSession: () => ({ id: 'session-2', name: 'second' }),
+    checkWritable: () => {},
+    unsavedWarning: () => null,
   },
   branchState: { checkpoints: new Map(), undoStack: [], redoStack: [] },
   switchSession: () => whileHeld('session'),

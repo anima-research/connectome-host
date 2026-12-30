@@ -62,6 +62,8 @@ function hostApp(
     sessionManager: {
       getActiveSession: () => sessions.find((s) => s.id === index),
       findSession: (nameOrId: string) => sessions.find((s) => s.id === nameOrId || s.name === nameOrId),
+      checkWritable: () => {},
+      unsavedWarning: () => null,
       getStorePath: (id: string) => join(import.meta.dir, 'absent-session-stores', id),
     },
     recipe: { name: 'test', agent: { name: 'main' } },
@@ -208,6 +210,32 @@ describe("the web UI's own entry during a session switch", () => {
       } finally {
         client.close();
       }
+    }
+  }, TEST_MS);
+
+  test('a page whose switch failed and went back is told so after its new welcome, which would clear the error, also while that welcome waits for the fleet', async () => {
+    const fleet = {
+      name: 'fleet', getChildren: () => new Map(), autoStartLaunching: () => new Set(['kid']), autoStartRecorded: () => Bun.sleep(100),
+      onChildEvent: () => () => {}, onChildrenChange: () => () => {},
+    };
+    const app = {
+      ...hostApp({}, false),
+      switchSession: async () => {
+        webUiModule.announceDetached();
+        webUiModule.setApp(hostApp({ getAllModules: () => [fleet] }, false) as never);
+        throw new Error('it failed. The host went back.');
+      },
+    };
+    webUiModule.setApp(app as never);
+    const client = await connect();
+    try {
+      await client.next('the first welcome', (r) => r.type === 'welcome');
+      client.send({ type: 'command', command: '/session switch second', corrId: 'switch' });
+      const either = (r: Reply) => r.type === 'welcome' || r.type === 'error';
+      expect((await client.next('the new welcome', either)).type).toBe('welcome');
+      expect(await client.next('the error', either)).toEqual({ type: 'error', corrId: 'switch', message: 'session switch failed: it failed. The host went back.' });
+    } finally {
+      client.close();
     }
   }, TEST_MS);
 

@@ -505,10 +505,10 @@ the host it watches.
   below. A resident with nothing to do is not stalled, however long it is
   quiet. `0` turns the check off.
 - A session switch stopped the old session and no new one has been running
-  for a minute, reported as `no-session`: the switch failed, and the host is
-  up with nothing in it. Until the new session runs, the host goes on
-  reporting what it last reported, so a failing host is not announced as
-  recovered by its switch.
+  for a minute, reported as `no-session`: the switch, or the way back to the
+  old session, is taking that long, or both have failed and the host is up
+  with nothing in it. Until a session runs, the host goes on reporting what it
+  last reported, so a failing host is not announced as recovered by its switch.
 
 `failOn` is for kinds that close: by a `-clear` alert, by a turn that
 completes, or (`mcpl-down`) by the server coming back. `provider-wait` has

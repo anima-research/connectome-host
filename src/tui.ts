@@ -288,6 +288,7 @@ interface AppContext {
   subscriptionUnmetered?: boolean;
   stopping?: boolean;
   switching?: boolean;
+  noSession?: boolean;
   switchSession(id: string): Promise<unknown>;
 }
 
@@ -2878,7 +2879,14 @@ export async function runTui(app: AppContext): Promise<void> {
     pastedTexts.length = 0;
 
     if (text.startsWith('/')) {
-      const result = handleCommand(text, app);
+      let result: ReturnType<typeof handleCommand>;
+      try {
+        result = handleCommand(text, app);
+      } catch (error) {
+        // Such as a session switch refused because the index can't be written: the session that runs goes on.
+        addLine(`${text.split(/\s/)[0]} failed: ${error instanceof Error ? error.message : String(error)}`, RED);
+        return;
+      }
       if (result.quit) {
         if (promptQuitConfirmIfNeeded()) return;
         cleanup();
@@ -2976,8 +2984,8 @@ export async function runTui(app: AppContext): Promise<void> {
           follow: (source: Parameters<typeof rootTraces.follow>[0]) => { if (!stopping) rootTraces.follow(source); },
           stop: () => rootTraces.stop(),
         };
-        void switchFollowing(follower, async () => {
-          await app.switchSession(sessionId);
+        const left = app.framework;
+        const followSession = (): void => {
           leaveBackground();
           attemptStart = 0;
           if (stopping) return;
@@ -2985,25 +2993,39 @@ export async function runTui(app: AppContext): Promise<void> {
           fleetMod = app.framework.getAllModules().find(m => m.name === 'fleet') as FleetModule | undefined;
           subscribeFleetOps();
           resetObservabilityState();
-        }, () => app.framework).then(() => {
-          sentDuringSwitch = undefined;
-          if (stopping) return;
+        };
+        const showSession = (): void => {
           const session = app.sessionManager.getActiveSession();
           refreshFromStore();
           addLine(`Session: ${session?.name ?? 'unknown'}`, GRAY);
+          const unsaved = app.sessionManager.unsavedWarning();
+          if (unsaved) addLine(unsaved, YELLOW);
           state.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
             ...(state.tokens.quota !== undefined ? { quota: state.tokens.quota } : {}) };
           state.ctxTokens = 0;
           opsAlerts.clear();
           updateStatus();
+        };
+        void switchFollowing(follower, async () => {
+          try {
+            await app.switchSession(sessionId);
+          } finally {
+            // A failed switch that went back has opened the session it left on a new framework.
+            if (app.framework !== left) followSession();
+          }
+        }, () => app.framework).then(() => {
+          sentDuringSwitch = undefined;
+          if (!stopping) showSession();
         }).catch(err => {
           // The messages sent while it ran went to the framework it stopped,
-          // or one it never started: none is stored, and the history isn't
-          // drawn again, so their entries go here.
+          // or one it never started: none is stored, and the history is
+          // drawn again only if the switch went back, so their entries go here.
           if (sentDuringSwitch) dropEntries(sentDuringSwitch);
           sentDuringSwitch = undefined;
+          const wentBack = app.framework !== left && !app.noSession;
+          if (wentBack && !stopping) showSession();
           addLine(`Session switch failed: ${err}`, RED);
-          state.status = 'error';
+          if (!wentBack) state.status = 'error';
           updateStatus();
         });
       }

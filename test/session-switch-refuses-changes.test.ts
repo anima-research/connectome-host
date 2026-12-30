@@ -118,6 +118,7 @@ describe('a session switch is not started while a command that changes the sessi
       sessionManager: {
         findSession: (nameOrId: string) => sessions.find((s) => s.id === nameOrId || s.name === nameOrId),
         getStorePath: (id: string) => join(ABSENT_STORES, id),
+        checkWritable: () => {},
         getActiveSession: () => sessions[0],
         createSession: (name?: string) => {
           created.push(name ?? '');
@@ -177,6 +178,7 @@ describe('a session switch is not started while a command that changes the sessi
       sessionManager: {
         findSession: (nameOrId: string) => sessions.find((s) => s.id === nameOrId || s.name === nameOrId),
         getStorePath: (id: string) => join(ABSENT_STORES, id),
+        checkWritable: () => {},
         getActiveSession: () => sessions[0],
       } as never,
       recipe: { name: 'test' } as never,
@@ -197,6 +199,7 @@ describe('a session switch is not started while a command that changes the sessi
       sessionManager: {
         findSession: (nameOrId: string) => sessions.find((s) => s.id === nameOrId || s.name === nameOrId),
         getStorePath: (id: string) => join(ABSENT_STORES, id),
+        checkWritable: () => {},
         getActiveSession: () => sessions[0],
       } as never,
       credentials: { runAction: () => { enter(); return new Promise(() => {}); } } as never,
@@ -243,6 +246,7 @@ describe("another entry's work holds off a session switch until it settles", () 
       sessionManager: {
         findSession: (nameOrId: string) => sessions.find((s) => s.id === nameOrId || s.name === nameOrId),
         getStorePath: (id: string) => join(ABSENT_STORES, id),
+        checkWritable: () => {},
         getActiveSession: () => sessions[0],
       } as never,
       recipe: { name: 'test' } as never,
