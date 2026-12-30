@@ -273,7 +273,8 @@ travel over the WebSocket.
 IPC). Unknown `/debug/*` paths get a JSON `404`.
 
 An error that a route doesn't handle itself answers a JSON `500` that says only
-that the request failed. The error goes to the host's log.
+that the request failed. The error goes to the host's log. If logging it fails,
+the answer is a short plain-text `500` instead.
 
 The SPA's files (`dist/web`, or the module's `staticDir`) are the Web UI's
 own code and are served without `/files/`'s sandbox, so keep them, and the

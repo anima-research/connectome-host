@@ -36,9 +36,10 @@ for (const [path, how] of [['/quota', 'rejects'], ['/credential', 'throws']] as 
       thrown = value;
       const observer = await host.observer('dashboard');
       const token = observer.framesOf('observer-ack')[0]!.sessionToken as string;
-      for (const headers of [{ cookie: `fkm_obs=${token}` }, { authorization: BASIC }]) {
+      const callers: Record<string, string>[] = [{ cookie: `fkm_obs=${token}` }, { authorization: BASIC }];
+      for (const headers of callers) {
         log.mockClear();
-        const res = await fetch(`http://127.0.0.1:${host.port}${path}`, { headers: headers as Record<string, string> });
+        const res = await fetch(`http://127.0.0.1:${host.port}${path}`, { headers });
         const body = await res.text();
         expect(res.status).toBe(500);
         expect(body).not.toContain(SECRET);
@@ -56,7 +57,7 @@ for (const [path, how] of [['/quota', 'rejects'], ['/credential', 'throws']] as 
 }
 
 // In a process of its own: `bun test` sets NODE_ENV, and fails a test in which
-// Bun.serve's error handler throws.
+// Bun.serve's error handler throws. --no-env-file, or a .env could set NODE_ENV.
 test("with NODE_ENV unset, a failed request whose error can't be logged shows none of it either", async () => {
   const script = `
     import { BASIC, startObservedHost } from ${JSON.stringify(join(import.meta.dir, 'web-ui-observed-host.ts'))};
@@ -72,7 +73,7 @@ test("with NODE_ENV unset, a failed request whose error can't be logged shows no
     process.exit(0);
   `;
   const { NODE_ENV: _, ...env } = process.env;
-  const child = Bun.spawn([process.execPath, '-e', script], { env, stdout: 'pipe', stderr: 'ignore' });
+  const child = Bun.spawn([process.execPath, '--no-env-file', '-e', script], { env, stdout: 'pipe', stderr: 'ignore' });
   const out = await new Response(child.stdout).text();
   const answer = JSON.parse(out.slice(out.indexOf('ANSWER ') + 'ANSWER '.length)) as { status: number; body: string };
   expect(answer.status).toBe(500);
