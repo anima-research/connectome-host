@@ -1421,8 +1421,8 @@ new session stays open and is the active one in this process. The switch and
 `/session` then warn that the choice wasn't saved and that a restart would
 open the earlier session; the host's log says why. The next change to
 `sessions.json` that succeeds, such as `/session rename`, saves the choice too.
-If the file is lost or damaged while the host runs, the open session goes on,
-but `/session list`, `new`, `switch`, `rename` and `delete` don't work until
+If the file is lost or damaged while a session is open, that session goes on
+answering, but `/session` and its subcommands may not find it, or fail, until
 the file is back. Put it back before a restart.
 
 ## TUI controls

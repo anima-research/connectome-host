@@ -12,9 +12,11 @@
   before the switch has installed the new framework opens the earlier session
   at its next start, not the one it was switching to.
 - A session switch is refused, and the running session goes on, when
-  `sessions.json` is missing or can't be opened for writing. It used to stop
-  the running session first. If the choice can't be saved once the new session
-  has started, that session stays open, and the switch and `/session` warn
-  that a restart wouldn't open it.
+  `sessions.json` is missing or can't be opened for writing. `/session switch`
+  used to stop the running session before it failed on a read-only file, and
+  `/session new` replaced a missing file with one that listed only the new
+  session. If the choice can't be saved once the new session has started, that
+  session stays open, and the switch and `/session` warn that a restart
+  wouldn't open it.
 - `/session delete` refuses a session whose store the host still has open, as
   after a switch to it that failed or a framework that didn't stop.
