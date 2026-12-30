@@ -117,8 +117,8 @@ export class SessionManager {
     if (index.activeSessionId === this.unsaved?.session.id) this.unsaved = null;
   }
 
-  /** Throws unless the index can be written, before a switch touches the session that runs. The write adds spaces and takes them away again, so one that fails
-   *  midway leaves the index readable. */
+  /** Throws unless the index can be written, before a switch touches the session that runs. The write adds spaces
+   *  and takes them away again, so one that fails midway leaves the index readable. */
   checkWritable(): void {
     try {
       const { size } = statSync(this.indexPath);
