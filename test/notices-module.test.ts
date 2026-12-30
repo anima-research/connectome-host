@@ -32,6 +32,7 @@ function harness(cfg: Partial<NoticesModuleConfig> = {}, opts: { brokenServers?:
   const calls = { n: 0 };
   const broken = new Set(opts.brokenServers ?? []);
   const holds = new Map<string, Promise<void>>();
+  const connected = new Set<string>();
   let listener: ((e: TraceEvent) => void) | null = null;
   const timers: Array<{ fn: () => void; ms: number; due: number; cancelled: boolean }> = [];
   const framework = {
@@ -54,6 +55,7 @@ function harness(cfg: Partial<NoticesModuleConfig> = {}, opts: { brokenServers?:
         return { success: true };
       },
     },
+    listMcplServers: () => ['discord', 'discord:tools-refreshed', 'gitlab', 'clerk'].map((id) => ({ id, connected: connected.has(id) })),
     // Only whether the agent is registered: the marker is written through the module's context (ctx, below).
     getAgent: (name: string) => (name === (cfg.agentName ?? 'clerk') ? {} : null),
   };
@@ -90,7 +92,7 @@ function harness(cfg: Partial<NoticesModuleConfig> = {}, opts: { brokenServers?:
   const fireTimers = async () => { for (const h of timers.splice(0)) if (!h.cancelled) { t = Math.max(t, h.due); h.fn(); } await settle(); };
   const setTime = (ms: number) => { t = ms; };
   const hold = (channelId: string) => { let release!: () => void; holds.set(channelId, new Promise<void>((r) => { release = r; })); return release; };
-  return { module, framework, ctx, emit, incoming, alert, settle, fireTimers, setTime, hold, posts, markers, markerWrites, timers, broken, calls };
+  return { module, framework, ctx, emit, incoming, alert, settle, fireTimers, setTime, hold, posts, markers, markerWrites, timers, broken, connected, calls };
 }
 
 async function started(cfg: Partial<NoticesModuleConfig> = {}, opts: { brokenServers?: string[]; refusal?: (server: string, channelId: string) => Refusal } = {}) {
@@ -784,20 +786,37 @@ describe('status channels', () => {
     expect(h.posts[1]!.text).toBe(statusClearText('discord', 'mcpl-down'));
   });
 
-  test('a server\'s module:added, with no server-reconnected, closes its mcpl-down and says so', async () => {
+  test('a server\'s module:added, with no server-reconnected, clears its mcpl-down once that server is connected', async () => {
     const h = await started({ statusChannels: ['zulip:ops'] });
     h.alert('mcpl-down', 'unreachable', undefined, 'discord');
     h.alert('mcpl-down', 'unreachable', undefined, 'gitlab');
     await h.settle();
     expect(h.posts.length).toBe(2);
+    // A restart that failed: agent-framework adds a server that is still retrying.
+    h.emit({ type: 'module:added', moduleName: 'mcpl:discord' });
+    await h.settle();
+    expect(h.module.episodeState().map((e) => e.key)).toEqual(['discord', 'gitlab']);
+    expect(h.posts.length).toBe(2);
+    h.connected.add('discord');
     h.emit({ type: 'module:added', moduleName: 'mcpl:discord' });
     await h.settle();
     expect(h.module.episodeState().map((e) => e.key)).toEqual(['gitlab']);
     expect(h.posts.slice(2).map((p) => p.text)).toEqual([statusClearText('discord', 'mcpl-down')]);
   });
 
+  test('a change in one server\'s tools doesn\'t clear a down server whose id matches its trace', async () => {
+    const h = await started({ statusChannels: ['zulip:ops'] });
+    h.connected.add('discord');
+    h.alert('mcpl-down', 'unreachable', undefined, 'discord:tools-refreshed');
+    h.emit({ type: 'module:added', moduleName: 'mcpl:discord:tools-refreshed' });
+    await h.settle();
+    expect(h.module.episodeState().map((e) => e.key)).toEqual(['discord:tools-refreshed']);
+    expect(h.posts.length).toBe(1);
+  });
+
   test('a warning confirmed only after the server is down again posts no clear until it is back', async () => {
     const h = await started({ statusChannels: ['zulip:ops'] });
+    h.connected.add('discord');
     const release = h.hold('zulip:ops');
     h.alert('mcpl-down', 'unreachable', undefined, 'discord');
     h.emit({ type: 'module:added', moduleName: 'mcpl:discord' });
@@ -812,6 +831,35 @@ describe('status channels', () => {
     await h.settle();
     expect(h.posts.slice(2).map((p) => p.text)).toEqual([statusClearText('discord', 'mcpl-down')]);
   });
+
+  // The second outage ends inside its quiet window, so only the first one's late warning earns the clear.
+  // An agent of the server's name, with a kind of its own open, keeps the episode object alive between the two.
+  for (const [label, server, other] of [
+    ['a new episode', 'discord', undefined],
+    ['the same episode, kept open by another kind', 'clerk', 'quota-spent'],
+  ] as const) {
+    test(`a warning confirmed late, after the outage came back as ${label}, is still cleared when that ends unannounced`, async () => {
+      const h = await started({ statusChannels: ['zulip:ops'], quietMs: 1000 });
+      h.connected.add(server);
+      if (other) {
+        h.alert(other);
+        await h.fireTimers();
+      }
+      const release = h.hold('zulip:ops');
+      h.alert('mcpl-down', 'unreachable', undefined, server);
+      await h.fireTimers();
+      h.emit({ type: 'module:added', moduleName: `mcpl:${server}` });
+      h.alert('mcpl-down', 'unreachable', undefined, server);
+      release();
+      await h.settle();
+      await h.settle();
+      const told = other ? [statusNoticeText(server, { kind: other })] : [];
+      expect(h.posts.map((p) => p.text)).toEqual([...told, statusNoticeText(server, { kind: 'mcpl-down' })]);
+      h.emit({ type: 'module:added', moduleName: `mcpl:${server}` });
+      await h.settle();
+      expect(h.posts.slice(told.length + 1).map((p) => p.text)).toEqual([statusClearText(server, 'mcpl-down', other)]);
+    });
+  }
 });
 
 describe('absent chat server', () => {

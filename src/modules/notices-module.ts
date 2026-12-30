@@ -442,15 +442,17 @@ export class NoticesModule implements Module {
         return;
       case 'mcpl:server-reconnected':
       case 'module:added': {
-        // A connect or restart the host asked for signals recovery only by
-        // `module:added`, naming the server `mcpl:<id>`; its episode's key is the id.
+        // A connect or restart the host asked for adds the server's module, `mcpl:<id>`,
+        // with no `server-reconnected`. One still retrying can be added unconnected.
         const serverId = typeof event.serverId === 'string' ? event.serverId
           : typeof event.moduleName === 'string' ? event.moduleName.replace(/^mcpl:/, '') : undefined;
         if (serverId) {
           const ep = this.episodes.get(serverId);
           if (ep) {
             for (const kind of [...ep.kinds.keys()]) {
-              if (COMPONENT_KINDS.has(kind)) this.removeKind(ep, kind, { superseded: false });
+              if (!COMPONENT_KINDS.has(kind)) continue;
+              if (type === 'module:added' && !this.isConnected(serverId)) continue;
+              this.removeKind(ep, kind, { superseded: false });
             }
           }
         }
@@ -461,6 +463,10 @@ export class NoticesModule implements Module {
       default:
         return;
     }
+  }
+
+  private isConnected(serverId: string): boolean {
+    return this.framework?.listMcplServers().some((s) => s.id === serverId && s.connected) ?? false;
   }
 
   private onOpsAlert(event: Record<string, unknown>): void {
@@ -666,10 +672,11 @@ export class NoticesModule implements Module {
     }
     if (!r.ok) return;
     if (live?.seq === k.seq) { heard.add(kind); return; }
-    if (live) { this.scheduleStatus(ep); return; }
+    // Raised again meanwhile: the end of that owes this clear.
+    if (live) { getSet(ep.statusOwedClear, channelId).add(kind); this.scheduleStatus(ep); return; }
     const still = this.episodes.get(ep.id) === ep && ep.kinds.size > 0 ? primaryKind(ep).kind : undefined;
     const line = { text: statusClearText(subject, kind, still), key: ep.key, clearedKind: kind };
-    // The same outage may be on again as a new episode, whose end then owes this clear.
+    // The same, where the outage is on again as a new episode.
     if (this.absorbIfOvertaken(channelId, line)) return;
     void this.post(channelId, line.text, ep, { track: false, owe: { key: ep.key, clearedKind: kind } });
   }
