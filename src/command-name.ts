@@ -8,8 +8,8 @@ export function parseCommand(command: string): { name: string; rest: string } {
  *  recipe limits it with `modules.fleet.childCommands`: those that only read,
  *  with anything after them. A new command is refused there until it's here; a
  *  new action of one listed whole isn't.
- *  `/mcp list` only reads too, but isn't here: it prints the `env` of every
- *  server in the working directory's mcpl-servers.json, which can hold
+ *  `/mcp` and `/mcp list` only read too, but aren't here: they print the `env`
+ *  of every server in the working directory's mcpl-servers.json, which can hold
  *  credentials. */
 export const READING_COMMANDS = [
   '/help', '/status', '/usage', '/history', '/find', '/lessons', '/branches', '/tools', '/recipe',
@@ -22,9 +22,9 @@ export const READING_COMMANDS_ALONE = [
 ];
 /** What `modules.fleet.childCommands` can allow besides: a command, or a
  *  command and its action, and no argument, since the agent reads the list.
- *  Not here: `/bug`, which only a person runs, and what does nothing in a
- *  child: `/clear`, `/fleet`, `/release-provider-wait` and the actions of
- *  `/update`. */
+ *  Not here: `/bug`, which only a person runs; `/fleet`, since nested fleets
+ *  aren't supported; and what does nothing in a child: `/clear`,
+ *  `/release-provider-wait` and the actions of `/update`. */
 export const ALLOWABLE_COMMANDS = [
   '/puppet', '/undo', '/redo', '/checkout', '/branchto', '/newtopic', '/nudge', '/checkpoint', '/restore', '/budget',
   '/export', '/quit',
@@ -53,5 +53,5 @@ export function allowedChildCommands(more: readonly string[]): string {
   const whole = [...new Set([...READING_COMMANDS, ...more])];
   const alone = READING_COMMANDS_ALONE.filter((command) => !whole.includes(command));
   return `with anything or nothing after them: ${whole.join(', ')}` +
-    (alone.length > 0 ? `. Allowed only with nothing after them: ${alone.join(', ')}` : '');
+    (alone.length > 0 ? `. Allowed with nothing after them: ${alone.join(', ')}` : '');
 }

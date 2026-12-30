@@ -719,10 +719,12 @@ then stops the load, where `"/auth${ACTION}"` would become `"/auth"`.
 With `/puppet`, the parent's agent can run a tool as the idle child's agent, and
 the call and its result are stored in the child's window. The child's own tool
 restrictions still apply; the parent's don't follow the call into the child.
-`/mcp list` isn't among the commands that read, because it prints the entries of
-the working directory's `mcpl-servers.json`, `env` values included, and a child
-shares that directory with its parent. `/mcp add`, `remove` and `env` edit that
-file.
+`/mcp` and `/mcp list` aren't among the commands that read, because they print
+the entries of the working directory's `mcpl-servers.json`, `env` values
+included, and a child shares that directory with its parent. `/mcp add`,
+`remove` and `env` edit that file. The commands that read can still show private
+content: `/find` searches tool calls and results too, and `/auth status` shows
+the code of a pending login.
 
 The list is one for all the parent's children. It doesn't cover the commands
 that a person sends a child in the Web UI, nor what another client writes to the

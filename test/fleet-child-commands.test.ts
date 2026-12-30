@@ -89,11 +89,19 @@ describe('what an agent may run in a child with fleet--command', () => {
     expect(described(fleetWithChild([]).fleet)).not.toContain('/newtopic');
   });
 
+  test("an entry allows a command's other spelling only where its own words begin it", async () => {
+    for (const [entry, command, success] of [
+      ['/session', '/session rm x', true], ['/session delete', '/session rm x', false], ['/quit', '/q', false],
+    ] as const) {
+      expect([entry, command, (await fleetWithChild([entry]).run(command)).success]).toEqual([entry, command, success]);
+    }
+  });
+
   test('the description and the refusal list each command once, by whether anything may follow it', async () => {
     const { fleet, run } = fleetWithChild(['/auth', '/budget', '/status']);
     const lists = 'llowed with anything or nothing after them: /help, /status, /usage, /history, /find, /lessons, /branches, /tools, ' +
       '/recipe, /session list, /session ls, /auth status, /fast status, /update check, ' +
-      '/auth, /budget. Allowed only with nothing after them: /session, /fast, /update, /checkpoint, /restore. ';
+      '/auth, /budget. Allowed with nothing after them: /session, /fast, /update, /checkpoint, /restore. ';
     expect(described(fleet)).toContain(lists);
     expect((await run('/undo')).error).toContain(lists);
   });
@@ -132,7 +140,7 @@ describe('modules.fleet.childCommands', () => {
     expect(settingFault(name, ['/undo', '/bad'])).toStartWith(`${name}[1] must be a command that`);
   });
 
-  test('a refused value is quoted neither by the load nor by fleet--launch, and an action that is empty on a resume is refused', async () => {
+  test('a refused value is quoted neither by the load nor by fleet--launch, and an action after a space that is empty on a resume is refused', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-child-commands-'));
     const recipe = join(dir, 'recipe.json');
     const write = (childCommands: string | string[]) => writeFileSync(recipe, JSON.stringify({
@@ -186,9 +194,10 @@ describe('modules.fleet.childCommands', () => {
 
   const NO_CHILD = "There's no child named 'nobody'";
   test.each([
-    ['limits the fleet of a host whose recipe has it', { childCommands: ['/undo'] }, "this /redo command isn't one this host lets its agent run"],
-    ['left out of the recipe, limits nothing', {}, NO_CHILD],
-  ])('%s', async (_title, fleet, redo) => {
+    ['limits the fleet of a host whose recipe has it', { childCommands: ['/undo'] }, ['/status', '/undo']],
+    ['empty in the recipe, allows only what reads', { childCommands: [] }, ['/status']],
+    ['left out of the recipe, limits nothing', {}, ['/status', '/undo', '/redo']],
+  ])('%s', async (_title, fleet, allowed) => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-child-commands-'));
     const recipe = join(dir, 'recipe.json');
     writeFileSync(recipe, JSON.stringify({
@@ -218,8 +227,9 @@ describe('modules.fleet.childCommands', () => {
         await until(() => said.includes('"command-done"'), command);
         return said;
       };
-      expect(await puppet('/undo')).toContain(NO_CHILD);
-      expect(await puppet('/redo')).toContain(redo);
+      for (const command of ['/status', '/undo', '/redo']) {
+        expect(await puppet(command)).toContain(allowed.includes(command) ? NO_CHILD : `this ${command} command isn't one this host lets its agent run`);
+      }
       socket.destroy();
     } finally {
       host.kill('SIGKILL');
