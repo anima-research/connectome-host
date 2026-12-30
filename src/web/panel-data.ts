@@ -18,6 +18,8 @@ import {
   type ToolClassSource,
 } from '../tool-lifecycle-config.js';
 import { effectiveContextBudgetTokens, effectiveMaxTokens } from '../recipe-fit.js';
+import { isBuiltinStrategyType } from '../extensions.js';
+import { kvUnifiedSelected } from '../recipe-schema.js';
 import { hostUpdate } from '../update/update.js';
 import { OBSERVER_SCOPES } from '../modules/web-ui-observers.js';
 import {
@@ -530,7 +532,11 @@ function pinnableCm(app: PanelAppRef, agentName: string): {
     unpin?: (id: string) => boolean;
     listPins?: () => ReadonlyArray<Record<string, unknown>>;
   };
-  if (typeof cm.listPins !== 'function' || typeof cm.pinRange !== 'function') {
+  // context-manager has these methods whatever the strategy, and refuses a pin
+  // when the strategy lacks them (its isPinnableStrategy).
+  const strategy = agent.getContextManager().getStrategy() as { pinRange?: unknown; unpin?: unknown };
+  if (typeof cm.listPins !== 'function' || typeof cm.pinRange !== 'function'
+    || typeof strategy.pinRange !== 'function' || typeof strategy.unpin !== 'function') {
     throw new PanelError('the active context strategy does not support pins', 501);
   }
   return cm;
@@ -567,10 +573,17 @@ export function buildPinsSnapshot(
   let levelHonored = false;
   let deepestLevel: number | undefined;
   try {
-    const strategyCfg = (app.recipe.agent as unknown as {
-      strategy?: { foldingStrategy?: string };
-    }).strategy;
-    levelHonored = strategyCfg?.foldingStrategy === 'kv-stable';
+    // context-manager's rule (AutobiographicalStrategy.readsPinBounds), over
+    // the values buildFrameworkStrategy fills in for what the recipe omits. It
+    // fills in none for an extension's type, where this is an estimate: its
+    // factory may read the recipe otherwise. A subagent runs its own strategy,
+    // not the recipe's, and that one keeps every pin raw.
+    const strategy = app.recipe.agent.strategy ?? {};
+    const subagents = app.framework.getModule('subagent') as unknown as
+      { isSubagentAgent(name: string): boolean } | null;
+    levelHonored = supported && !subagents?.isSubagentAgent(agentName)
+      && (strategy.adaptiveResolution ?? isBuiltinStrategyType(strategy.type ?? 'autobiographical'))
+      && (strategy.foldingStrategy === 'kv-stable' || kvUnifiedSelected(strategy));
     const agent = app.framework.getAgent(agentName);
     const cm = agent?.getContextManager() as unknown as {
       getSummaries?: () => Array<{ level?: number }>;

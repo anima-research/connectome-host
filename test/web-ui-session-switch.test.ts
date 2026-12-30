@@ -45,7 +45,8 @@ function hostApp(
   { open = 's1', index = open, cm: more = {} }: { open?: string; index?: string; cm?: Record<string, unknown> } = {},
 ) {
   const sessions = [{ id: 's1', name: 'first', manuallyNamed: true }, { id: 's2', name: 'second', manuallyNamed: true }];
-  const cm = { getAllMessages: () => [], currentBranch: () => ({ id: 'b1', name: 'main' }), ...more };
+  // A pin goes through the context manager to its strategy, which must take pins.
+  const cm = { getAllMessages: () => [], currentBranch: () => ({ id: 'b1', name: 'main' }), getStrategy: () => more, ...more };
   const agent = { name: 'main', model: 'test-model', state: { status: 'idle' }, getContextManager: () => cm };
   return {
     framework: {

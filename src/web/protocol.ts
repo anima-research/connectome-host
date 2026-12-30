@@ -617,9 +617,10 @@ export interface PinsListMessage {
   }>;
   /** False when the active strategy has no pin support — panel goes read-only. */
   pinsSupported: boolean;
-  /** False when `level` would silently degrade to raw. */
+  /** False when `level` and `maxLevel` would silently degrade to raw, or when
+   *  `pinsSupported` is false. */
   levelHonored: boolean;
-  /** Deepest fold level currently present, so the UI can bound level inputs. */
+  /** Deepest fold level currently present, shown beside the level input. */
   deepestLevel?: number;
   /** Recent pinnable messages (REAL store ids) from the scoped process, the
    *  local one's as well as a fleet child's: the record's last 200 rows,
@@ -1104,10 +1105,12 @@ export interface RequestPinsMessage {
  * `kind: 'document'` marks a single message as a document instead of pinning a
  * range, and ignores `lastMessageId`.
  *
- * NOTE: context-manager honors `level` under `foldingStrategy` 'kv-stable' or
- * 'kv-unified' with adaptive resolution. Elsewhere it degrades to raw: a safe
- * superset, but not what was asked for. `pins-list.levelHonored` reports which
- * case the live agent is in.
+ * NOTE: context-manager honors `level` and `maxLevel` under `foldingStrategy`
+ * 'kv-stable' or 'kv-unified' with adaptive resolution. Elsewhere both degrade
+ * to raw: a safe superset, but not what was asked for. Where `level` is
+ * honored, a message that no summary covers at L_k yet stays shallower, or raw.
+ * `pins-list.levelHonored` reports which case the agent named there is in; for
+ * a strategy type an extension adds, it is an estimate from the recipe.
  */
 export interface PinAddMessage {
   type: 'pin-add';

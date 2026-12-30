@@ -33,9 +33,14 @@ function appOver(
     windowStatusOf: (id: string) => statusOf(agent, id),
     listPins: () => [],
     pinRange: () => 'pin-1',
+    // The strategy takes pins, so the panel shows the candidates.
+    getStrategy: () => ({ pinRange: () => 'pin-1', unpin: () => true }),
   });
   return {
-    framework: { getAgent: (name: string) => (agents.includes(name) ? { name, getContextManager: () => cmFor(name) } : null) },
+    framework: {
+      getAgent: (name: string) => (agents.includes(name) ? { name, getContextManager: () => cmFor(name) } : null),
+      getModule: () => null,
+    },
     recipe: { agent: {} },
   } as unknown as PanelAppRef;
 }
@@ -52,6 +57,7 @@ describe("a pins snapshot's candidates", () => {
     ];
     const app = appOver(rows, (_agent, id) => (id === 'm2' ? 'undone' : 'in'), ['clerk']);
     const snapshot = buildPinsSnapshot(app, 'clerk', { withCandidates: true });
+    expect(snapshot.pinsSupported).toBe(true);
     expect(snapshot.candidates?.map((c) => [c.id, c.index])).toEqual([['m1', 0], ['m3', 2]]);
   });
 
