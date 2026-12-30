@@ -686,19 +686,39 @@ prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 
 **Child commands.** The agent's `fleet--command` runs only commands that read:
 `/help`, `/status`, `/usage`, `/history`, `/find`, `/lessons`, `/branches`,
-`/tools`, `/recipe`, `/session list`, `/fleet list`, `/fleet status`,
-`/auth status`, `/fast status` and
-`/update check`; and, with nothing after them, `/session`, `/fleet`, `/auth`,
-`/fast`, `/update`, `/budget`, `/checkpoint` and `/restore`. `childCommands`
-adds to them. An entry allows every line that begins with its words:
-`"/auth refresh"` allows that form alone, `"/auth"` every form, and
-`"/puppet"` lets the parent's agent run any tool as the child's agent. Any
-other command returns a tool error telling the agent to ask the user.
-`/mcp list` isn't allowed by default, since it prints each server's `env`, and
-`/bug` can't be allowed. A child refuses its parent's `/release-provider-wait`
-even where the list has it. The list is the parent's own recipe's, for all its children.
-It doesn't cover the commands that a person sends a child in the Web UI, nor
-what another client writes to the child's socket.
+`/tools`, `/recipe`, `/session list` (or `ls`), `/fleet list` (or `ls`),
+`/fleet status`, `/auth status`, `/fast status` and `/update check`; and, with
+nothing after them, `/session`, `/fleet`, `/auth`, `/fast`, `/update`,
+`/budget`, `/checkpoint` and `/restore`. Any other command returns a tool error
+that names the allowed ones and tells the agent to ask the user.
+
+`childCommands` allows more. An entry is a command or a command and its action,
+and allows it with anything after it: `"/auth refresh"` allows that action,
+`"/auth"` all of them. The entries it takes besides the commands above:
+
+- `/puppet`, `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`, `/nudge`,
+  `/checkpoint`, `/restore`, `/budget`, `/export`, `/quit`
+- `/fast`, or its `on`, `off`
+- `/auth`, or its `login`, `refresh`, `recheck`, `token`
+- `/session`, or its `new`, `switch`, `rename`, `delete`
+- `/mcp`, or its `list`, `add`, `remove`, `env`
+- `/fleet`, or its `stop`, `restart`
+- `/update`, or its `install`, `restart`, `back`
+
+The load refuses any other entry, one with an argument included: the parent's
+agent reads the list, so to allow a token's replacement, list `"/auth token"`,
+never the token.
+
+With `/puppet`, the parent's agent can run a tool as the idle child's agent, and
+the call and its result are stored in the child's window. The child's own tool
+restrictions still apply; the parent's don't follow the call into the child.
+`/mcp list` is refused by default because it prints the entries of the working
+directory's `mcpl-servers.json`, `env` values included, and a child shares that
+directory with its parent. `/mcp add`, `remove` and `env` edit that file.
+
+The list is one for all the parent's children. It doesn't cover the commands
+that a person sends a child in the Web UI, nor what another client writes to the
+child's socket.
 
 ### 4.2 Agent tools
 

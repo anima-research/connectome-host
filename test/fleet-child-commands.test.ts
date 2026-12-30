@@ -3,8 +3,10 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ALLOWABLE_COMMANDS, READING_COMMANDS, READING_COMMANDS_ALONE } from '../src/command-name.js';
+import { handleCommand } from '../src/commands.js';
 import { FleetModule } from '../src/modules/fleet-module.js';
-import { validateRecipe } from '../src/recipe.js';
+import { loadRecipeDetailed, loadSavedRecipe, saveRecipe, validateRecipe } from '../src/recipe.js';
 import { connectWhenAccepting } from './ipc-connect.js';
 
 /** A fleet with one ready child, and the commands that child was sent. */
@@ -19,6 +21,8 @@ function fleetWithChild(childCommands?: string[]) {
   return { fleet, sent, run };
 }
 
+const described = (fleet: FleetModule) => fleet.getTools().find((tool) => tool.name === 'command')!.description;
+
 const CHANGES = [
   '/puppet shell {"command":"id"}', '/undo', '/redo', '/checkout main', '/branchto m1', '/newtopic', '/newtopic on', '/nudge',
   '/checkpoint cp', '/restore cp', '/budget 5k', '/fast on', '/export', '/quit', '/q',
@@ -26,7 +30,7 @@ const CHANGES = [
   '/mcp add x sh', '/mcp remove x', '/mcp env x A=b', '/mcp', '/mcp list',
   '/fleet stop x', '/fleet kill x', '/fleet restart x',
   '/auth login', '/auth refresh', '/auth recheck', '/auth token x',
-  '/update install', '/update restart', '/update back', '/release-provider-wait', '/a-command-added-later',
+  '/update install', '/update restart', '/update back', '/update back keep', '/update back restore', '/release-provider-wait', '/a-command-added-later',
 ];
 const READS = [
   '/help', '/status', '/usage', '/history', '/history 5', '/find some words', '/lessons', '/branches', '/tools', '/tools kid', '/recipe',
@@ -71,9 +75,17 @@ describe('what an agent may run in a child with fleet--command', () => {
       expect([command, (await run(command)).success]).toEqual([command, false]);
     }
     expect(sent).toEqual(allowed);
-    const described = (f: FleetModule) => f.getTools().find((tool) => tool.name === 'command')!.description;
     expect(described(fleet)).toContain('/newtopic, /auth refresh');
     expect(described(fleetWithChild().fleet)).not.toContain('/newtopic');
+  });
+
+  test('the description and the refusal list each command once, by whether anything may follow it', async () => {
+    const { fleet, run } = fleetWithChild(['/auth', '/budget', '/status']);
+    const lists = 'llowed with anything or nothing after them: /help, /status, /usage, /history, /find, /lessons, /branches, /tools, ' +
+      '/recipe, /session list, /session ls, /fleet list, /fleet ls, /fleet status, /auth status, /fast status, /update check, ' +
+      '/auth, /budget. Allowed only with nothing after them: /session, /fleet, /fast, /update, /checkpoint, /restore. ';
+    expect(described(fleet)).toContain(lists);
+    expect((await run('/undo')).error).toContain(lists);
   });
 
   test("a person's command to a child isn't checked", async () => {
@@ -88,12 +100,51 @@ describe('modules.fleet.childCommands', () => {
     name: 'r', agent: { systemPrompt: 's' }, modules: { fleet: { childCommands } },
   });
 
-  test('takes slash commands, and refuses a pattern or a name without its slash', () => {
-    expect(withCommands(['/newtopic', '/auth refresh', '/budget']).modules?.fleet).toEqual({ childCommands: ['/newtopic', '/auth refresh', '/budget'] });
-    for (const bad of ['*', '/*', '/session *', 'newtopic', '/', '', '/bug', '/bug it broke']) {
-      expect(() => withCommands([bad])).toThrow(/childCommands\[0\] must be a slash command/);
+  test('takes a command or a command and its action, and nothing else', () => {
+    for (const childCommands of [['/newtopic', '/auth refresh', '/budget'], ALLOWABLE_COMMANDS, READING_COMMANDS]) {
+      expect(withCommands(childCommands).modules?.fleet).toEqual({ childCommands });
+    }
+    for (const bad of ['*', '/*', '/session *', 'newtopic', '/newtopics', '/', '', '/puppet ', '/auth  refresh', '/auth x', '/auth token x',
+      '/puppet shell', '/update back keep', '/bug', '/bug it broke', '/clear', '/release-provider-wait']) {
+      expect(() => withCommands([bad])).toThrow(/childCommands\[0\] must be a command that docs\/fleet-protocol\.md/);
     }
     expect(() => withCommands('/newtopic')).toThrow(/childCommands must be a list of strings/);
+  });
+
+  test('an environment value in an entry neither reaches the agent nor, once empty, widens the entry on a resume', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fleet-child-commands-'));
+    const recipe = join(dir, 'recipe.json');
+    const write = (entry: string) => writeFileSync(recipe, JSON.stringify({
+      name: 'r', agent: { systemPrompt: 's' }, modules: { fleet: { childCommands: [entry] } },
+    }));
+    try {
+      process.env.CHILD_COMMANDS_TEST = 'sentinel';
+      for (const entry of ['/auth token ${CHILD_COMMANDS_TEST}', '/auth ${CHILD_COMMANDS_TEST}', '/puppet ${CHILD_COMMANDS_TEST}']) {
+        write(entry);
+        const refusal = await loadRecipeDetailed(recipe).then(() => 'loaded', (error: Error) => error.message);
+        expect(refusal).toContain(`got ${JSON.stringify(entry)}`);
+        expect(refusal).not.toContain('sentinel');
+      }
+      process.env.CHILD_COMMANDS_TEST = 'refresh';
+      write('/auth ${CHILD_COMMANDS_TEST}');
+      saveRecipe(dir, (await loadRecipeDetailed(recipe)).persistable);
+      expect((await loadSavedRecipe(dir))!.modules!.fleet).toEqual({ childCommands: ['/auth refresh'] });
+      for (const gone of ['', ' ']) {
+        process.env.CHILD_COMMANDS_TEST = gone;
+        await expect(loadSavedRecipe(dir)).rejects.toThrow(/childCommands\[0\] must be/);
+      }
+    } finally {
+      delete process.env.CHILD_COMMANDS_TEST;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('each command in /help is one that reads or one that an entry can allow, but for three', () => {
+    const { lines } = handleCommand('/help', { recipe: {} } as Parameters<typeof handleCommand>[1]);
+    const helped = lines.flatMap(({ text }) => /^  (\/[a-z-]+(?: [a-z]+)?)(?=[\s,]|$)/.exec(text)?.[1] ?? []);
+    expect(helped.length).toBeGreaterThan(30);
+    const known = [...READING_COMMANDS, ...READING_COMMANDS_ALONE, ...ALLOWABLE_COMMANDS];
+    expect(helped.filter((command) => !known.includes(command))).toEqual(['/clear', '/bug', '/release-provider-wait']);
   });
 
   test('allows each command that the shipped conductor is told of', async () => {

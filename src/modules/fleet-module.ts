@@ -1002,7 +1002,7 @@ export class FleetModule implements Module {
       {
         name: 'command',
         description: 'Run a slash command in a child (e.g. "/status", "/help"). Output streams back as command-output ' +
-          `events. Allowed: ${this.allowedChildCommands()}. Any other is refused.`,
+          `events. Allowed ${this.allowedChildCommands()}. Any other is refused.`,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1717,7 +1717,7 @@ export class FleetModule implements Module {
         success: false,
         isError: true,
         error: `Nothing was sent: this /${parseCommand(input.command).name} command isn't one this host lets its agent run ` +
-          `in a child, so calling again with it won't change that. The allowed commands are ${this.allowedChildCommands()}. Use one ` +
+          `in a child, so calling again with it won't change that. Allowed ${this.allowedChildCommands()}. Use one ` +
           "of those, or ask the user to run this one themselves or to add it to modules.fleet.childCommands in this host's recipe.",
       };
     }
@@ -1725,8 +1725,10 @@ export class FleetModule implements Module {
   }
 
   private allowedChildCommands(): string {
-    return `${[...READING_COMMANDS, ...this.childCommands].join(', ')}; and, with nothing after them, ` +
-      READING_COMMANDS_ALONE.join(', ');
+    const whole = [...new Set([...READING_COMMANDS, ...this.childCommands])];
+    const alone = READING_COMMANDS_ALONE.filter((command) => !whole.includes(command));
+    return `with anything or nothing after them: ${whole.join(', ')}` +
+      (alone.length > 0 ? `. Allowed only with nothing after them: ${alone.join(', ')}` : '');
   }
 
   /** Run a slash command in a child. With a `corrId`, as a person's has it, the

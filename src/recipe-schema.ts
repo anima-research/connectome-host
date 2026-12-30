@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 import * as z from 'zod';
 import { resolveClockConfig, WorkspaceModule } from '@animalabs/agent-framework';
 import type { CompressionInstructions } from '@animalabs/context-manager';
+import { ALLOWABLE_COMMANDS, READING_COMMANDS } from './command-name.js';
 import { ENV_REFERENCE } from './recipe-document.js';
 import { validateBuiltinStrategy } from './recipe-strategy.js';
 import { shown } from './modules/shown.js';
@@ -1937,12 +1938,12 @@ const fleetShape = {
   /**
    * Slash commands this host's agent may run in a child with `fleet--command`,
    * besides those that only read (`READING_COMMANDS`, command-name.ts). An
-   * entry allows every line that begins with its words: `"/newtopic"`,
-   * `"/auth refresh"`. `/bug` can't be one: only a person runs it. A person's
-   * commands to a child aren't checked against it.
+   * entry is a command or a command and its action, `"/newtopic"` or
+   * `"/auth refresh"`, never with an argument, and allows it with anything
+   * after it. A person's commands to a child aren't checked against it.
    */
-  childCommands: listOf(textWhere('a slash command, such as "/newtopic" or "/auth refresh", with no "*", and not "/bug"',
-    (c) => /^\/(?!bug(\s|$))[a-z][^*]*$/.test(c)), 'a list of strings').optional(),
+  childCommands: listOf(textWhere('a command that docs/fleet-protocol.md §4.1 lists, such as "/newtopic" or "/auth refresh", with no argument',
+    (c) => ALLOWABLE_COMMANDS.includes(c) || READING_COMMANDS.includes(c)), 'a list of strings').optional(),
   /** Default subscription sent to each child at handshake if they don't specify their own. */
   defaultSubscription: textList().optional(),
   /**
