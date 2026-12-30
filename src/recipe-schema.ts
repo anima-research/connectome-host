@@ -1950,7 +1950,7 @@ const fleetShape = {
     if (!Array.isArray(value)) {
       return ({ name }) => `${name()} must be a list of commands, such as ["/newtopic"]. What it holds isn't shown, since it can be a credential.`;
     }
-    return value.flatMap((entry: unknown, i): Sentence[] => (typeof entry === 'string' && [...ALLOWABLE_COMMANDS, ...READING_COMMANDS].includes(entry)
+    return Array.from(value).flatMap((entry: unknown, i): Sentence[] => (typeof entry === 'string' && [...ALLOWABLE_COMMANDS, ...READING_COMMANDS].includes(entry)
       ? []
       : [({ name }) => `${name(String(i))} must be a command that docs/fleet-protocol.md §4.1 lists, such as "/newtopic" or "/auth refresh", ` +
         "with no argument. What it holds isn't shown, since it can be a credential."]));

@@ -83,7 +83,7 @@ export interface FleetModuleConfig {
   allowedRecipes?: string[];
   /** Limits this host's agent, in a child, to the commands that only read and
    *  these: entries that the recipe's load took, since the agent is shown
-   *  them. Unset, it may run any but /bug. */
+   *  them. Unset, it may send any but /bug. */
   childCommands?: string[];
   childrenFile?: string;
   /** A clock a wall-clock step can't move, in ms; performance.now() unless set. The flap window and the reopen window are measured on it. */

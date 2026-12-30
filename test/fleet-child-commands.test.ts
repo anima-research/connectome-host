@@ -81,7 +81,7 @@ describe('what an agent may run in a child with fleet--command', () => {
     const { fleet, sent, run } = fleetWithChild(['/newtopic', '/auth refresh', '/bug']);
     const allowed = ['/newtopic', '/newtopic Moving on.', '/auth refresh', '/status'];
     for (const command of allowed) expect([command, (await run(command)).success]).toEqual([command, true]);
-    for (const command of ['/newtopics', '/auth token x', '/auth refreshed', '/undo', '/bug it broke']) {
+    for (const command of ['/newtopics', '/NEWTOPIC', '/auth REFRESH', '/auth token x', '/auth refreshed', '/undo', '/bug it broke']) {
       expect([command, (await run(command)).success]).toEqual([command, false]);
     }
     expect(sent).toEqual(allowed);
@@ -121,6 +121,7 @@ describe('modules.fleet.childCommands', () => {
     for (const bad of ['/newtopic', null, { 0: '/newtopic' }, true]) {
       expect(() => withCommands(bad)).toThrow(/^Recipe modules\.fleet\.childCommands must be a list of commands/);
     }
+    expect(() => withCommands(new Array(1))).toThrow(/childCommands\[0\] must be a command/);
     expect(() => withCommands(['/undo', 5, '/bad'])).toThrow(/childCommands\[1\] must be a command[^]*childCommands\[2\] must be a command/);
   });
 
@@ -183,12 +184,16 @@ describe('modules.fleet.childCommands', () => {
     expect(helped.filter((command) => !known.includes(command))).toEqual(['/clear', '/bug', '/fleet', '/release-provider-wait']);
   });
 
-  test("reaches the host's fleet from its recipe", async () => {
+  const NO_CHILD = "There's no child named 'nobody'";
+  test.each([
+    ['limits the fleet of a host whose recipe has it', { childCommands: ['/undo'] }, "this /redo command isn't one this host lets its agent run"],
+    ['left out of the recipe, limits nothing', {}, NO_CHILD],
+  ])('%s', async (_title, fleet, redo) => {
     const dir = mkdtempSync(join(tmpdir(), 'fleet-child-commands-'));
     const recipe = join(dir, 'recipe.json');
     writeFileSync(recipe, JSON.stringify({
       name: 'Parent', agent: { name: 'parent', systemPrompt: 'never asked to infer in this test' },
-      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, fleet: { childCommands: ['/undo'] } },
+      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, fleet },
     }));
     const host = spawn(process.execPath, [join(import.meta.dir, '../src/index.ts'), recipe, '--headless'], {
       cwd: dir, env: { ...process.env, ANTHROPIC_API_KEY: 'sk-test-child-commands', DATA_DIR: join(dir, 'data') }, stdio: 'ignore',
@@ -213,8 +218,8 @@ describe('modules.fleet.childCommands', () => {
         await until(() => said.includes('"command-done"'), command);
         return said;
       };
-      expect(await puppet('/undo')).toContain("There's no child named 'nobody'");
-      expect(await puppet('/redo')).toContain("this /redo command isn't one this host lets its agent run");
+      expect(await puppet('/undo')).toContain(NO_CHILD);
+      expect(await puppet('/redo')).toContain(redo);
       socket.destroy();
     } finally {
       host.kill('SIGKILL');

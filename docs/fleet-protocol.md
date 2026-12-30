@@ -684,9 +684,9 @@ then contains `allowedRecipes` plus every declared child recipe (including
 agent to ask the user to extend `allowedRecipes` — there is no interactive
 prompt. autoStart, autoRestart and `fleet--restart` bypass the check.
 
-**Child commands.** Without `childCommands`, the agent's `fleet--command` runs
-any slash command in a child but `/bug`, which only a person runs. That includes
-`/puppet`, `/undo` and `/session delete`. With `childCommands`, it runs only
+**Child commands.** Without `childCommands`, the agent's `fleet--command` sends
+a child any slash command but `/bug`, which only a person runs. That includes
+`/puppet`, `/undo` and `/session delete`. With `childCommands`, it sends only
 commands that read, and the ones listed; `[]` allows only those that read:
 `/help`, `/status`, `/usage`, `/history`, `/find`, `/lessons`, `/branches`,
 `/tools`, `/recipe`, `/session list` (or `ls`), `/auth status`, `/fast status`
@@ -700,8 +700,8 @@ after it: `"/auth refresh"` allows that action, `"/auth"` all of them. So leave
 out the commands that read: `"/session"` as an entry also allows
 `/session delete`, and its short form `/session rm`. An entry matches whole
 words, spelled and cased as it is: `"/session delete"` doesn't allow
-`/session rm`, nor `"/quit"` `/q`. The entries it takes, besides the commands
-that read whatever follows them:
+`/session rm`, nor `"/quit"` `/q`. The commands above that may have anything
+after them are taken as entries too. The others are:
 
 - `/puppet`, `/undo`, `/redo`, `/checkout`, `/branchto`, `/newtopic`, `/nudge`,
   `/checkpoint`, `/restore`, `/budget`, `/export`, `/quit`
