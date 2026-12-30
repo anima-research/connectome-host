@@ -294,7 +294,7 @@ describe('batch mode end to end', () => {
       await waitFor(() => messages.some(answered) || existsSync(join(dir, 'started-2')), 30_000, 'the switch\'s answer or a second framework');
       expect(existsSync(join(dir, 'started-2'))).toBe(false);
       expect(String(messages.find(answered)!.message))
-        .toStartWith('The host began to stop during the session switch, so the switch didn\'t finish; the next start opens session later [');
+        .toStartWith('The host began to stop during the session switch, so the switch didn\'t finish; the next start opens session Session 1 [');
       ws.close();
     } finally {
       child.kill('SIGKILL');

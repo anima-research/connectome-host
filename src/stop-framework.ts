@@ -3,17 +3,11 @@ import { NoticesModule } from './modules/notices-module.js';
 
 export type StoppableFramework = { stop(budgetMs?: number): Promise<void>; getModule(name: string): unknown };
 
-/** Frameworks whose failed cleanup closed the store under a stop that hadn't finished, with that stop's failure. */
-export const givenUp = new WeakMap<StoppableFramework, { error: unknown }>();
-
 const DRAIN_TIMEOUT_MS = DEFAULT_HOME_SEND_TIMEOUT_MS + 1000; // Allow a little time for journal I/O.
 
 /** AF stops modules and closes MCP connections in parallel. Give the home a
  * bounded head start while its connector is still open. */
 export async function stopFramework(framework: StoppableFramework, budgetMs?: number): Promise<void> {
-  // Its stop would wait again, now without a limit, for what the cleanup gave up on.
-  const failed = givenUp.get(framework);
-  if (failed) throw failed.error;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const notices = framework.getModule?.('notices');

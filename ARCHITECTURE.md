@@ -102,10 +102,11 @@ three, and in practice is how headless residents are operated.
 **Switching sessions** (`/session switch`) stops the framework and runs
 `createFramework()` again against the new store, with the recipe's extensions
 loaded again once the framework before has stopped, reusing the same Membrane,
-adapter, settings, ledger, quota meter and agent name. When that framework
-can't be made or started, the host stops it and tries to open the earlier
-session again the same way. The WebUI's HTTP/WS server is a process-level singleton and
-survives the switch.
+adapter, settings, ledger, quota meter and agent name. The session index names
+the new session once that framework has started. When it can't be made or
+started, the host stops it and tries to open the earlier session again the
+same way. The WebUI's HTTP/WS server is a process-level singleton and survives
+the switch.
 
 ## Recipes
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,30 +12,35 @@ const EXTENSION = `
 import { mkdirSync, readdirSync, renameSync } from 'node:fs';
 let made = 0;
 export function register(api, { fails }) {
+  for (const kind of ['stores-gone', 'stores-empty']) {
+    if (fails[made + 1] !== kind) continue;
+    for (const id of readdirSync('sessions')) {
+      renameSync('sessions/' + id, 'aside-' + id);
+      if (kind === 'stores-empty') mkdirSync('sessions/' + id);
+    }
+  }
   api.registerModule(() => {
     const number = ++made;
     const fault = (fails[number] ?? '').split(' ');
     let stops = 0;
+    let store;
     return {
       name: 'goes-back-probe',
       getTools() { return []; },
       async start() {},
       async stop() {
         stops++;
-        if (fault.includes('slow-stop')) await new Promise((resolve) => setTimeout(resolve, 1_500));
-        if (fault.includes('stop') || (fault.includes('stop-once') && stops === 1)) throw new Error('injected stop failure ' + number);
-        if (fault.includes('hang')) await new Promise(() => { setInterval(() => {}, 1_000); });
+        if (fault.includes('late-stop')) {
+          await new Promise((resolve) => setTimeout(resolve, 5_500));
+          console.error('late stop ' + number + ' found its store ' + (store.isClosed() ? 'closed' : 'open'));
+        }
+        if (fault.includes('stop-once') && stops === 1) throw new Error('injected stop failure ' + number);
       },
       async handleToolCall() { return { success: false, error: 'no tools' }; },
       async onProcess() { return {}; },
       setFramework(framework) {
-        for (const kind of ['stores-gone', 'stores-empty']) {
-          if (!fault.includes(kind)) continue;
-          for (const id of readdirSync('sessions')) {
-            renameSync('sessions/' + id, 'aside-' + id);
-            if (kind === 'stores-empty') mkdirSync('sessions/' + id);
-          }
-        }
+        store = framework.getStore();
+        if (fault.includes('index-gone')) renameSync('sessions.json', 'aside.json');
         if (fault.includes('make')) throw new Error('injected make failure ' + number);
         if (fault.includes('start')) framework.start = () => { throw new Error('injected start failure ' + number); };
       },
@@ -45,7 +50,7 @@ export function register(api, { fails }) {
 `;
 
 type Event = Record<string, unknown> & { type: string };
-type Fault = 'make' | 'start' | 'stop' | 'stop-once' | 'slow-stop' | 'hang' | 'stores-gone' | 'stores-empty';
+type Fault = 'make' | 'start' | 'stop-once' | 'late-stop' | 'stores-gone' | 'stores-empty' | 'index-gone';
 type Fails = Record<number, Fault | `${Fault} ${Fault}`>;
 
 function setUp(fails: Fails, modules: Record<string, unknown> = {}) {
@@ -57,16 +62,14 @@ function setUp(fails: Fails, modules: Record<string, unknown> = {}) {
     modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, ...modules },
     extensions: { probe: { kind: 'module', path: join(dir, 'probe.mjs'), config: { fails } } },
   }));
-  const active = (): string => {
-    const index = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')) as { activeSessionId: string; sessions: Record<string, { name: string }> };
-    return index.sessions[index.activeSessionId]!.name;
-  };
+  const index = () => JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')) as { activeSessionId: string; sessions: Record<string, { name: string }> };
+  const nameOf = (id: string): string => index().sessions[id]!.name;
+  const activeId = (): string => index().activeSessionId;
+  const active = (): string => nameOf(activeId());
   const spawn = (args: string[], stdin: 'ignore' | 'pipe') => Bun.spawn([process.execPath, INDEX, join(dir, 'recipe.json'), ...args], {
     cwd: dir, env: { ...process.env, DATA_DIR: dir }, stdin, stdout: 'pipe', stderr: 'pipe',
   });
-  const nameOf = (id: string): string =>
-    (JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')) as { sessions: Record<string, { name: string }> }).sessions[id]!.name;
-  return { dir, active, nameOf, spawn };
+  return { dir, active, activeId, nameOf, spawn };
 }
 
 async function until(check: () => boolean, what: string, seen: () => unknown): Promise<void> {
@@ -77,11 +80,10 @@ async function until(check: () => boolean, what: string, seen: () => unknown): P
 
 interface Host {
   dir: string;
-  /** Ends the host with SIGTERM, and gives its exit code. */
-  end(): Promise<number>;
   printed(): string;
   events: Event[];
   active(): string;
+  activeId(): string;
   log(): string;
   write(...messages: object[]): void;
   command(text: string): Promise<{ said: string[]; error: unknown }>;
@@ -93,7 +95,7 @@ interface Host {
 }
 
 async function withHost(fails: Fails, body: (host: Host) => Promise<void>, modules?: Record<string, unknown>): Promise<void> {
-  const { dir, active, nameOf, spawn } = setUp(fails, modules);
+  const { dir, active, activeId, nameOf, spawn } = setUp(fails, modules);
   const child = spawn(['--headless'], 'ignore');
   let printed = '';
   void (async () => { for await (const chunk of child.stdout) printed += new TextDecoder().decode(chunk); })();
@@ -114,8 +116,7 @@ async function withHost(fails: Fails, body: (host: Host) => Promise<void>, modul
     const rows = (content: string): Event[] => events.filter((e) => e.type === 'record:appended' && (e.entry as { sentAs?: string }).sentAs === content);
     let asked = 0;
     await body({
-      dir, events, active, write,
-      end: () => { child.kill('SIGTERM'); return child.exited; },
+      dir, events, active, activeId, write,
       text: (content) => { write({ type: 'text', content, corrId: content }); },
       stored: (content) => rows(content).map((row) => nameOf(String(row.sessionId))),
       replies: async (content) => {
@@ -169,7 +170,7 @@ for (const [first, second] of [['make', 'make'], ['make', 'start'], ['start', 'm
       await withHost({ 2: first, 3: second }, async (host) => {
         const { error } = await host.command('/session new later');
         expect(error).toMatch(new RegExp(`^injected ${first} failure 2, and going back to session Session 1 \\[[0-9a-f]{8}\\] failed too: ` +
-          `injected ${second} failure 3\\. No session is open: try /session switch, or restart the host\\.$`));
+          `injected ${second} failure 3\\. No session is open; /session switch can try again\\.$`));
         expect(host.active()).toBe('Session 1');
         host.text('sent with none open');
 
@@ -185,57 +186,48 @@ for (const [first, second] of [['make', 'make'], ['make', 'start'], ['start', 'm
   }, 90_000);
 }
 
-test('a switch goes back once a second stop of the earlier framework, whose first had failed, has closed its store', async () => {
+test('a switch doesn\'t go back while the earlier framework, whose stop failed, still holds its store; the next switch stops it again and opens it', async () => {
   await withHost({ 1: 'stop-once', 2: 'make' }, async (host) => {
-    expect((await host.command('/session new later')).error).toMatch(wentBack('make failure 2'));
-    expect(host.log()).toContain('injected stop failure 1');
+    expect((await host.command('/session new later')).error).toMatch(
+      /^injected make failure 2, and going back to session Session 1 \[\w+\] failed too: .*locked.*\. No session is open; \/session switch can try again\.$/);
+    expect(host.active()).toBe('Session 1');
+    expect((await host.command('/session switch Session 1')).said).toContain('Session switched.');
     host.text('sent after it');
     expect(await host.replies('sent after it')).toBe(1);
   });
 }, 60_000);
 
-test('a switch doesn\'t go back while the earlier framework can\'t be stopped, since that one may still use the store', async () => {
-  await Promise.all(([['stop', 'injected stop failure 1'], ['stop-once hang', 'Shutdown timed out after 5000 ms']] as const).map(([stop, reason]) =>
-    withHost({ 1: stop, 2: 'make' }, async (host) => {
-      const { error } = await host.command('/session new later');
-      expect(error).toMatch(/^injected make failure 2, and going back to session Session 1 \[\w+\] failed too: .*\. No session is open/);
-      expect(error).toContain(`failed too: ${reason}`);
-      expect(host.active()).toBe('Session 1');
-    })));
+test('a framework that didn\'t start keeps its store open until its stop has finished, however long that takes', async () => {
+  await withHost({ 2: 'start late-stop' }, async (host) => {
+    expect((await host.command('/session new later')).error).toMatch(wentBack('start failure 2'));
+    expect(host.log()).toContain('late stop 2 found its store open');
+    expect((await host.command('/session switch later')).said).toContain('Session switched.');
+  });
 }, 60_000);
 
-for (const [stores, reason] of [['stores-gone', 'its store directory, .*, is gone'], ['stores-empty', '.*no store opened in it']] as const) {
-  test(`a switch doesn't go back to a session whose store is no longer there (${stores}), and writes nothing in its place`, async () => {
-    await withHost({ 2: `${stores} make` }, async (host) => {
-      expect((await host.command('/session new later')).error).toMatch(new RegExp(`^injected make failure 2, and going back to session .* failed too: ${reason}`));
-      const { activeSessionId } = JSON.parse(readFileSync(join(host.dir, 'sessions.json'), 'utf8')) as { activeSessionId: string };
-      const store = join(host.dir, 'sessions', activeSessionId);
+for (const [stores, reason] of [['stores-gone', 'its store directory, .*, is gone\\. Put it back before switching'], ['stores-empty', '.*no store opened in it']] as const) {
+  test(`a switch doesn't go back to a session whose store goes while the extensions load again (${stores}), and writes nothing in its place`, async () => {
+    await withHost({ 2: 'make', 3: stores }, async (host) => {
+      const store = join(host.dir, 'sessions', host.activeId());
+      const { error } = await host.command('/session new later');
+      expect(error).toMatch(new RegExp(`^injected make failure 2, and going back to session .* failed too: ${reason}`));
       expect(existsSync(store) ? readdirSync(store) : null).toEqual(stores === 'stores-gone' ? null : []);
     });
   }, 60_000);
 }
 
-test('a framework whose cleanup ran out of time isn\'t stopped again: the next switch goes on, and a stop of the host ends with exit 1', async () => {
-  await Promise.all([
-    withHost({ 2: 'make', 3: 'start hang' }, async (host) => {
-      expect((await host.command('/session new later')).error).toMatch(/failed too: injected start failure 3\. No session is open/);
-      expect((await host.command('/session switch later')).said).toContain('Session switched.');
-    }),
-    withHost({ 2: 'make', 3: 'start hang' }, async (host) => {
-      await host.command('/session new later');
-      expect(await host.end()).toBe(1);
-    }),
-  ]);
-}, 60_000);
-
-test('a client that gave its /session command no corrId, as a fleet parent\'s agent gives none, hears how the switch failed', async () => {
-  await withHost({ 2: 'make' }, async (host) => {
-    host.write({ type: 'command', command: '/session new later', from: 'fleet' });
-    const failed = (): string[] => host.events.filter((e) => e.type === 'command-output' && String(e.text).startsWith('Session switch failed: ')).map((e) => String(e.text));
-    await until(() => failed().length > 0, 'the failure', () => host.events);
-    expect(failed()).toEqual([expect.stringMatching(/^Session switch failed: injected make failure 2\. The host went back to session Session 1 /)]);
-    expect((await host.command('/session new later')).said).toContain('Session switched.');
-    expect(failed()).toHaveLength(1);
+test('when the index can\'t name the session that has started, the switch goes back, and the session that runs is the current one and can\'t be deleted', async () => {
+  await withHost({ 2: 'index-gone' }, async (host) => {
+    const first = host.activeId();
+    expect((await host.command('/session new later')).error).toMatch(/^Session "\w+" not found\. The host went back to session Session 1 \[/);
+    renameSync(join(host.dir, 'aside.json'), join(host.dir, 'sessions.json'));
+    expect((await host.command('/session')).said).toContain(`  ID: ${first}`);
+    expect((await host.command(`/session delete ${first} --confirm`)).said).toEqual(['Delete failed: Cannot delete the active session']);
+    host.text('sent after it');
+    expect(await host.replies('sent after it')).toBe(1);
+    expect(host.stored('sent after it')).toEqual(['Session 1']);
+    expect((await host.command('/session switch later')).said).toContain('Session switched.');
+    expect(host.active()).toBe('later');
   });
 }, 60_000);
 
@@ -277,8 +269,8 @@ test('a batch whose switch fails runs no later line, exits 1, and leaves the ear
   }
 }, 60_000);
 
-test('readline mode goes on after a switch that went back, refuses a text while one is under way, and ends with exit 1 when no session is open', async () => {
-  const { dir, active } = setUp({ 1: 'slow-stop', 2: 'make', 5: 'make', 6: 'start' }, { lessons: true });
+test('readline mode goes on after a switch that went back, and ends with exit 1 when no session is open', async () => {
+  const { dir, active } = setUp({ 2: 'make', 5: 'make', 6: 'start' }, { lessons: true });
   let screen = '';
   const decoder = new TextDecoder();
   const terminal = new Bun.Terminal({ cols: 200, rows: 50, data: (_t, data) => { screen += decoder.decode(data, { stream: true }); } });
@@ -288,11 +280,6 @@ test('readline mode goes on after a switch that went back, refuses a text while 
   try {
     await until(() => screen.includes('Type /help for commands'), 'the prompt', () => screen);
     terminal.write('/session new later\r');
-    await until(() => screen.includes('Switching to new session'), 'the switch to start', () => screen);
-    for (const [at, line] of ['a text', 'I quit'].entries()) {
-      terminal.write(`${line}\r`);
-      await until(() => screen.split('so your message was not sent').length === at + 2, `the refusal of ${line}`, () => screen);
-    }
     await until(() => screen.includes('Session switch failed: injected make failure 2. The host went back to session Session 1'), 'the failure', () => screen);
     expect(active()).toBe('Session 1');
     terminal.write('/session switch later\r');
@@ -302,7 +289,7 @@ test('readline mode goes on after a switch that went back, refuses a text while 
     terminal.write('/session switch Session 1\r');
     expect(await child.exited).toBe(1);
     expect(active()).toBe('later');
-    expect(screen).toContain('No session is open: try /session switch, or restart the host.');
+    expect(screen).toContain('No session is open; /session switch can try again.');
   } finally {
     child.kill('SIGKILL');
     await child.exited;

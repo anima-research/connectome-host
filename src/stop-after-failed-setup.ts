@@ -1,7 +1,7 @@
 import type { AgentFramework } from '@animalabs/agent-framework';
-import { givenUp, stopFramework, type StoppableFramework } from './stop-framework.js';
+import { stopFramework, type StoppableFramework } from './stop-framework.js';
 
-export const CLEANUP_STOP_BUDGET_MS = 5_000;
+const CLEANUP_STOP_BUDGET_MS = 5_000;
 
 export type FailedSetupFramework = StoppableFramework & {
   getStore(): Pick<ReturnType<AgentFramework['getStore']>, 'isClosed' | 'close'>;
@@ -26,8 +26,6 @@ export async function stopAfterFailedSetup(
         console.error('[framework] closing its store failed too:', closeError);
       }
     }
-    const failed = { error: stopError };
-    givenUp.set(framework, failed);
-    return failed;
+    return { error: stopError };
   }
 }

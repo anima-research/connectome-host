@@ -770,11 +770,7 @@ export async function runHeadless(
             refused = followUp.refused === true;
           }
           if (result.switchToSessionId) {
-            const switched = await app.switchSession(result.switchToSessionId).catch((error: unknown) => {
-              // No command-done tells a client that gave no corrId, and its next text may go to the earlier session.
-              if (corrId === undefined) output(`Session switch failed: ${error instanceof Error ? error.message : String(error)}`, 'system');
-              throw error;
-            });
+            const switched = await app.switchSession(result.switchToSessionId);
             output(switched ? 'Session switched.' : switchLeftForStop(app.sessionManager.getActiveSession()), 'system');
           }
           quit = result.quit === true;

@@ -927,7 +927,7 @@ function handleSessionNew(app: AppContext, name?: string): CommandResult {
   if (app.stopping) return hostStopping;
   const running = stillRunning(app);
   if (running) return running;
-  const session = app.sessionManager.createSession(name);
+  const session = app.sessionManager.createSession(name, false);
   resetBranchState(app.branchState);
 
   return {

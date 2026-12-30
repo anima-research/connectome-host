@@ -301,7 +301,7 @@ test('in readline mode, input that ends while a session switch is under way star
     await until(() => ended || existsSync(join(session.dir, 'started-2')), 30_000, 'the host\'s exit or a second framework', session.screen);
     expect(existsSync(join(session.dir, 'started-2'))).toBe(false);
     expect(await session.exited).toBe(0);
-    expect(session.lines().some((line) => line.includes('the switch didn\'t finish; the next start opens session later ['))).toBe(true);
+    expect(session.lines().some((line) => line.includes('the switch didn\'t finish; the next start opens session Session 1 ['))).toBe(true);
   } finally {
     await session.close();
   }

@@ -1402,14 +1402,14 @@ is installed, as before. `/session new` and `/session switch` also start no
 switch while a command above, given earlier, or one of these actions is
 still running on this host.
 
-When the framework of the session switched to can't be made or started, the
-switch says what failed and the host tries to open the earlier session again.
-A session that `/session new` made stays in the list, so `/session switch` can
-try it again. If the earlier session can't be opened either, the switch says
-that too, no session is open, and a restart tries the earlier one. Headless and
-in the TUI, `/session switch` can try either one; readline mode ends with exit
-1, and the Web UI answers "host not ready". A batch run doesn't go back: it
-ends at such a switch with exit 1.
+A session becomes the active one, which the next start opens, once its
+framework has started. When that framework can't be made or started, the
+switch says what failed, and the host opens the earlier session again. If that
+fails too, the switch says so, and no session is open: headless and in the
+TUI, `/session switch` can try either one, readline mode ends with exit 1, and
+the Web UI answers "host not ready". A session that `/session new` made stays
+in the list. A batch run whose switch fails ends with exit 1 and opens nothing
+again.
 
 ## TUI controls
 

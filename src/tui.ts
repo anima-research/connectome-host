@@ -3001,7 +3001,7 @@ export async function runTui(app: AppContext): Promise<void> {
           try {
             await app.switchSession(sessionId);
           } finally {
-            // A failed switch that went back has made the session it left a new framework too.
+            // A failed switch that went back has opened the session it left on a new framework.
             if (app.framework !== left) followSession();
           }
         }, () => app.framework).then(() => {

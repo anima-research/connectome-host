@@ -153,35 +153,27 @@ test('a switch whose old framework\'s stop, install or server close throws doesn
 });
 
 /** A switch that can go back to its earlier session: the two sessions' steps, each failing as told. */
-function returning(opts: {
-  fails?: Partial<Record<'stopOld' | 'make' | 'install' | 'make s1' | 'install s1', boolean>>;
-  stopsAt?: string;
-  reopen?: boolean;
-  markFails?: boolean;
-} = {}) {
-  const app: { stopping?: boolean; switching?: boolean; noSession?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }> } = {};
+function returning(opts: { fails: string[]; stopsAt?: string }) {
+  const app: Parameters<typeof switchSessionSteps>[0] = {};
   const calls: string[] = [];
   const lines: string[] = [];
-  const step = (what: string): void => {
+  const step = async (what: string): Promise<void> => {
     calls.push(what);
     if (opts.stopsAt === what) app.stopping = true;
-    if (opts.fails?.[what as 'make']) throw new Error(`injected ${what} failure`);
+    if (opts.fails.includes(what)) throw new Error(`injected ${what} failure`);
   };
-  const named = (what: string, session?: string): string => session === undefined ? what : `${what} ${session}`;
-  const framework = (name: string) => ({
-    getModule: () => undefined,
-    getStore: () => ({ isClosed: () => true, close: () => {} }),
-    stop: async () => { step(`stop ${name}`); },
+  const opening = (name: string) => ({
+    make: async () => {
+      await step(`make ${name}`);
+      return { getModule: () => undefined, getStore: () => ({ isClosed: () => true, close: () => {} }), stop: () => step(`stop ${name}`) };
+    },
+    install: () => step(`install ${name}`),
   });
   const run = () => switchSessionSteps(app, {
-    stopOld: async () => { step('stopOld'); },
-    make: async (_onCleanupStopFailed, session) => { step(named('make', session)); return framework(session ?? 'next'); },
-    install: (_next, session) => { step(named('install', session)); },
-    stopServer: async () => { calls.push('stopServer'); },
-    back: {
-      id: 's1', name: 'first', reopen: opts.reopen ?? true,
-      markActive: () => { calls.push('mark s1'); if (opts.markFails) throw new Error('injected mark failure'); },
-    },
+    stopOld: () => step('stopOld'),
+    ...opening('new'),
+    stopServer: () => step('stopServer'),
+    back: { session: 'session first [s1]', stopFailed: () => step('stopFailed'), ...opening('old') },
   }, (line) => lines.push(line));
   return { app, calls, lines, run };
 }
@@ -189,18 +181,17 @@ function returning(opts: {
 const WENT_BACK = 'The host went back to session first [s1].';
 
 for (const [what, fails, error, calls, noSession] of [
-  ['whose making fails opens the earlier session again', { make: true }, `injected make failure. ${WENT_BACK}`,
-    ['stopOld', 'make', 'mark s1', 'make s1', 'install s1'], false],
-  ['whose start fails stops the new framework, then opens the earlier session again', { install: true }, `injected install failure. ${WENT_BACK}`,
-    ['stopOld', 'make', 'install', 'stop next', 'mark s1', 'make s1', 'install s1'], false],
-  ['that can\'t go back either says both failures and that no session is open, and stops what it made', { make: true, 'install s1': true },
-    'injected make failure, and going back to session first [s1] failed too: injected install s1 failure. No session is open: try /session switch, or restart the host.',
-    ['stopOld', 'make', 'mark s1', 'make s1', 'install s1', 'stop s1'], true],
-  ['that fails before the earlier framework has stopped leaves it running, and its session active', { stopOld: true }, 'injected stopOld failure',
-    ['stopOld', 'mark s1'], undefined],
+  ['whose making fails opens the earlier session again', ['make new'], `injected make new failure. ${WENT_BACK}`,
+    ['stopOld', 'make new', 'stopFailed', 'make old', 'install old'], false],
+  ['whose start fails stops the new framework, then opens the earlier session again', ['install new'], `injected install new failure. ${WENT_BACK}`,
+    ['stopOld', 'make new', 'install new', 'stopFailed', 'make old', 'install old'], false],
+  ['that can\'t go back either says both failures and that no session is open', ['make new', 'install old'],
+    'injected make new failure, and going back to session first [s1] failed too: injected install old failure. No session is open; /session switch can try again.',
+    ['stopOld', 'make new', 'stopFailed', 'make old', 'install old'], true],
+  ['that fails before the earlier framework has stopped opens nothing', ['stopOld'], 'injected stopOld failure', ['stopOld'], undefined],
 ] as const) {
   test(`a switch ${what}`, async () => {
-    const back = returning({ fails });
+    const back = returning({ fails: [...fails] });
     const failure = await back.run().then(() => null, (e: Error) => e);
     expect(failure?.message).toBe(error);
     expect(back.calls).toEqual([...calls]);
@@ -209,46 +200,34 @@ for (const [what, fails, error, calls, noSession] of [
   });
 }
 
-for (const [when, stopsAt, fails, calls] of [
-  ['the switched-to session\'s framework is made', 'make', { make: true }, ['stopOld', 'make', 'mark s1', 'stopServer']],
-  ['the switched-to session\'s framework starts', 'install', { install: true }, ['stopOld', 'make', 'install', 'stop next', 'mark s1', 'stopServer']],
-  ['the framework that didn\'t start stops', 'stop next', { install: true }, ['stopOld', 'make', 'install', 'stop next', 'mark s1', 'stopServer']],
-  ['the earlier session\'s framework is made again', 'make s1', { make: true }, ['stopOld', 'make', 'mark s1', 'make s1', 'stop s1', 'stopServer']],
-  ['the earlier session\'s framework fails to be made again', 'make s1', { make: true, 'make s1': true }, ['stopOld', 'make', 'mark s1', 'make s1', 'stopServer']],
+for (const [when, stopsAt, fails, calls, madeStopFailed] of [
+  ['the switched-to session\'s framework is made', 'make new', ['make new'], ['stopOld', 'make new', 'stopServer'], false],
+  ['the switched-to session\'s framework starts', 'install new', ['install new'], ['stopOld', 'make new', 'install new'], false],
+  ['the framework that didn\'t start stops', 'stopFailed', ['install new'], ['stopOld', 'make new', 'install new', 'stopFailed'], false],
+  ['the earlier session\'s framework is made again', 'make old', ['make new'], ['stopOld', 'make new', 'stopFailed', 'make old', 'stop old', 'stopServer'], false],
+  ['the earlier session\'s framework, which then fails to stop, is made again', 'make old', ['make new', 'stop old'],
+    ['stopOld', 'make new', 'stopFailed', 'make old', 'stop old', 'stopServer'], true],
+  ['the earlier session\'s framework fails to be made again', 'make old', ['make new', 'make old'], ['stopOld', 'make new', 'stopFailed', 'make old', 'stopServer'], false],
 ] as const) {
-  test(`a stop of the host that begins while ${when} wins over going back, and the next start opens the earlier session`, async () => {
-    const back = returning({ stopsAt, fails });
-    await expect(back.run()).rejects.toThrow(/^injected (make|install) failure$/);
+  test(`a stop of the host that begins while ${when} wins over going back`, async () => {
+    const back = returning({ stopsAt, fails: [...fails] });
+    const log = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(back.run()).rejects.toThrow(/^injected (make|install) new failure$/);
+    } finally { log.mockRestore(); }
     expect(back.calls).toEqual([...calls]);
-    expect(await back.app.switchSettled).toEqual({ madeStopFailed: false });
+    expect(await back.app.switchSettled).toEqual({ madeStopFailed });
   });
 }
 
-test('a stop of the host that begins while going back, whose framework then fails to stop, is counted as a failed stop', async () => {
-  const back = returning({ stopsAt: 'make s1', fails: { make: true, ['stop s1' as 'make']: true } });
-  const log = spyOn(console, 'error').mockImplementation(() => {});
-  try {
-    await expect(back.run()).rejects.toThrow('injected make failure');
-  } finally { log.mockRestore(); }
-  expect(back.calls).toEqual(['stopOld', 'make', 'mark s1', 'make s1', 'stop s1', 'stopServer']);
-  expect(await back.app.switchSettled).toEqual({ madeStopFailed: true });
-  expect(back.lines).toEqual([expect.stringContaining('stopping the framework the switch had made failed: injected stop s1 failure')]);
+test('/session new leaves the session that runs active until the switch has opened the new one', () => {
+  const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));
+  const running = sessions.createSession('running');
+  const app = { sessionManager: sessions, branchState: createBranchState(), framework: { getHostModeStatus: () => ({ quiesced: false }) } } as unknown as Parameters<typeof handleCommand>[1];
+  const { switchToSessionId } = handleCommand('/session new later', app);
+  expect(sessions.findSession('later')?.id).toBe(switchToSessionId!);
+  expect(sessions.getActiveSession()?.id).toBe(running.id);
 });
-
-test('a switch of a host that ends at a failed one only marks the earlier session active', async () => {
-  const back = returning({ fails: { make: true }, reopen: false });
-  await expect(back.run()).rejects.toThrow(/^injected make failure$/);
-  expect(back.calls).toEqual(['stopOld', 'make', 'mark s1']);
-  expect(back.app.noSession).toBe(true);
-});
-
-for (const [fails, error] of [[{ make: true }, `injected make failure. ${WENT_BACK}`], [{ stopOld: true }, 'injected stopOld failure']] as const) {
-  test(`a session index that can't be written is logged, and hides neither the failure nor the way back (${error})`, async () => {
-    const back = returning({ fails, markFails: true });
-    expect(await back.run().then(() => null, (e: Error) => e.message)).toBe(error);
-    expect(back.lines).toEqual([expect.stringContaining('marking the earlier session active again failed, so the next start may open another: injected mark failure')]);
-  });
-}
 
 test('/session switch opens the session the index names active when a failed switch left none open', () => {
   const sessions = new SessionManager(mkdtempSync(join(tmpdir(), 'session-switch-')));

@@ -108,7 +108,8 @@ export class SessionManager {
     return randomBytes(4).toString('hex');
   }
 
-  createSession(name?: string): SessionMeta {
+  /** `markActive` false leaves the index's active session as it is, for a session a switch has yet to open. */
+  createSession(name?: string, markActive = true): SessionMeta {
     const index = this.load();
     const id = this.generateId();
     const now = new Date().toISOString();
@@ -126,7 +127,7 @@ export class SessionManager {
     mkdirSync(this.sessionsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
     index.sessions[id] = session;
-    index.activeSessionId = id;
+    if (markActive) index.activeSessionId = id;
     this.save(index);
 
     return session;
