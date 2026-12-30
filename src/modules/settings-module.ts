@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { JsStore } from '@animalabs/chronicle';
 import type {
   Module,
   ModuleContext,
@@ -270,6 +272,19 @@ export class SettingsModule implements Module {
     return {};
   }
 
+}
+
+/** The reasoning_enabled that getReasoning() would give on the current branch
+ *  of the store at `path`, read before a framework has it open. */
+export function savedReasoningEnabled(path: string): boolean {
+  if (!existsSync(path)) return DEFAULTS.reasoning.enabled;
+  const store = JsStore.open({ path });
+  try {
+    const saved = store.getStateJson('modules/settings/state') as { reasoning?: unknown } | null;
+    return restoreReasoning(saved?.reasoning).enabled;
+  } finally {
+    store.close();
+  }
 }
 
 function reasoningSettingsView(r: ReasoningSettings): Record<string, unknown> {

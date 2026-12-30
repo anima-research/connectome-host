@@ -659,10 +659,11 @@ const thinkingShape = {
   budgetTokens: aboveZero('a positive number (finite)').optional(),
   /** 'enabled' (explicit budget, legacy) or 'adaptive' (model-managed;
    * required by opus-4-7+ / fable-5 era models). Left out, it means
-   * 'enabled'. The start refuses either type on a model Anthropic's Models
-   * API says doesn't take it, unless membrane sends nothing from this block
-   * or, for 'enabled', the session's reasoning_enabled sends adaptive in
-   * its place, on a model that takes it. */
+   * 'enabled'. With thinking on, the start refuses either type on a model
+   * Anthropic's Models API says doesn't take it, except on Fable and Mythos.
+   * It lets 'enabled' pass with the anthropic-xml formatter and with a budget
+   * under 1,024, which send none, and warns instead where the session's saved
+   * reasoning_enabled sends adaptive thinking in its place. */
   type: oneOf(['enabled', 'adaptive']).optional(),
   /** 'summarized' returns readable reasoning summaries in `thinking`;
    * 'omitted' returns empty text + signature only. Models 4.7+ default

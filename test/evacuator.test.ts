@@ -205,8 +205,8 @@ describe('composeRecipe', () => {
       addendum: '',
       recipeName: 'T',
     }).agent as Record<string, unknown>).thinking;
-    for (const model of ['claude-opus-4-7', 'claude-opus-4-8-20260401']) expect(thinking(model)).toEqual({ enabled: true, type: 'adaptive' });
-    for (const model of ['claude-opus-4-1', 'claude-opus-4-20250514', 'claude-sonnet-4-5-20250929']) {
+    for (const model of ['claude-opus-4-7', 'claude-opus-4.7', 'claude-opus-4-8-20260401', 'claude-opus-4-7@20261120', 'claude-opus-4-8[1m]', 'claude-opus-4-10']) expect(thinking(model)).toEqual({ enabled: true, type: 'adaptive' });
+    for (const model of ['claude-opus-4-1', 'claude-opus-4-6', 'claude-opus-4-20250514', 'claude-sonnet-4-5-20250929']) {
       expect(thinking(model)).toEqual({ enabled: true, budgetTokens: 4096 });
     }
   });

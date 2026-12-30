@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { JsStore } from '@animalabs/chronicle';
 import { clearModelFacts, installModelFacts, type ModelFacts } from '../src/model-facts.js';
 import { budgetThinkingRefusal, type Recipe } from '../src/recipe.js';
+import { SessionManager } from '../src/session-manager.js';
 
 const MODEL = 'claude-opus-5-5';
 
@@ -50,8 +52,10 @@ describe('a recipe\'s thinking budget on a model the Models API says takes none'
     expect(refusal({ enabled: true }, { maxTokens: 2047 })).toBeUndefined();
     // An XML request ends in an assistant prefill, which goes with no thinking config.
     expect(refusal({ enabled: true, budgetTokens: 2048 }, { formatter: 'anthropic-xml' })).toBeUndefined();
-    facts({ adaptive: true, enabled: false }, 'claude-fable-5-2');
-    expect(refusal({ enabled: true, budgetTokens: 2048 }, {}, 'claude-fable-5-2')).toBeUndefined();
+    for (const model of ['claude-fable-5-2', 'claude-mythos-5-2']) {
+      facts({ adaptive: true, enabled: false }, model);
+      expect(refusal({ enabled: true, budgetTokens: 2048 }, {}, model)).toBeUndefined();
+    }
   });
 
   test('names a way out the same facts allow', () => {
@@ -62,7 +66,7 @@ describe('a recipe\'s thinking budget on a model the Models API says takes none'
   });
 });
 
-/** A stand-in for Anthropic's API that refuses a thinking budget as the API does. */
+/** A stand-in for Anthropic's API that refuses a thinking budget as the API does. `thinking` has each Messages call's type. */
 function standInApi() {
   const thinking: unknown[] = [];
   const types = { adaptive: { supported: true }, enabled: { supported: false } };
@@ -75,7 +79,7 @@ function standInApi() {
         return Response.json({ id: MODEL, capabilities: { thinking: { types } } });
       }
       const body = await request.json() as { stream?: boolean; thinking?: { type?: string } };
-      if (body.stream) thinking.push(body.thinking?.type);
+      thinking.push(body.thinking?.type);
       if (body.thinking?.type === 'enabled') {
         return Response.json({ type: 'error', error: { type: 'invalid_request_error', message: '"thinking.type.enabled" is not supported for this model.' } }, { status: 400 });
       }
@@ -98,15 +102,29 @@ function standInApi() {
 
 describe('a real host start', () => {
   const START_LIMIT_MS = 30_000;
+  const BUDGET = { enabled: true, budgetTokens: 2048 };
+  const REFUSED = '[fit] Recipe agent.thinking has no type, which means "enabled"';
+  let dir: string;
+  let api: ReturnType<typeof standInApi>;
+  const data = (...path: string[]) => join(dir, 'data', ...path);
 
-  async function start(dir: string, url: string, input = 'hello\n') {
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'budget-thinking-'));
+    api = standInApi();
+  });
+  afterEach(() => {
+    api.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function start(input = 'hello\n', { thinking = BUDGET as unknown, modules = {}, ...rest }: Record<string, unknown> = {}) {
     const path = join(dir, 'recipe.json');
     writeFileSync(path, JSON.stringify({
-      name: 'Budget', agent: { name: 'agent', provider: 'anthropic', model: MODEL, systemPrompt: 'x', thinking: { enabled: true, budgetTokens: 2048 } },
-      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: false },
+      name: 'Budget', agent: { name: 'agent', provider: 'anthropic', model: MODEL, systemPrompt: 'x', thinking },
+      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: false, ...modules as object }, ...rest,
     }));
     const env: Record<string, string | undefined> = {
-      ...process.env, DATA_DIR: join(dir, 'data'), MODEL_FACTS: 'on', ANTHROPIC_BASE_URL: url, ANTHROPIC_API_KEY: 'test',
+      ...process.env, DATA_DIR: data(), MODEL_FACTS: 'on', ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: 'test',
     };
     for (const name of ['MODEL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_CREDENTIALS_FILE']) delete env[name];
     const host = Bun.spawn([process.execPath, resolve('src/index.ts'), path], {
@@ -116,57 +134,85 @@ describe('a real host start', () => {
     return { code: await host.exited, output: `${out}\n${err}` };
   }
 
-  /** As the agent's own agent_settings call saves it. */
-  function saveReasoningOn(dir: string): void {
-    const sessions = join(dir, 'data', 'sessions');
-    const stores = readdirSync(sessions, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-    expect(stores).toHaveLength(1);
-    const store = JsStore.openOrCreate({ path: join(sessions, stores[0]!.name) });
+  function inStore<T>(use: (store: JsStore) => T): T {
+    const sessions = new SessionManager(data());
+    const store = JsStore.openOrCreate({ path: sessions.getStorePath((sessions.getActiveSession() ?? sessions.createSession()).id) });
     try {
-      store.setStateJson('modules/settings/state', { reasoning: { enabled: true } });
+      const result = use(store);
       store.sync();
+      return result;
     } finally {
       store.close();
     }
   }
 
-  test('stops on a thinking budget the model takes none of, and goes ahead while the saved reasoning_enabled replaces it', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'budget-thinking-'));
-    const api = standInApi();
-    try {
-      const refused = await start(dir, api.url);
-      expect(refused.code, refused.output).toBe(1);
-      expect(refused.output).toContain('[fit] Recipe agent.thinking has no type, which means "enabled"');
-      expect(refused.output).not.toContain('Fatal error');
-      expect(api.thinking).toEqual([]);
+  /** As the agent's own agent_settings call saves it. */
+  const saveReasoning = (enabled: boolean) => inStore((store) => store.setStateJson('modules/settings/state', { reasoning: { enabled } }));
 
-      saveReasoningOn(dir);
-      const replaced = await start(dir, api.url, 'hello\n/session new two\n');
-      expect(replaced.code, replaced.output).toBe(0);
-      expect(replaced.output).toContain('The host starts because this session\'s reasoning_enabled setting is on');
-      expect(replaced.output).toContain('pong');
-      expect(api.thinking.length).toBeGreaterThan(0);
-      expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
-      // A new session has the setting off again.
-      expect(replaced.output).toContain('This session\'s reasoning_enabled setting is off');
+  test('refuses a new session before it makes one or calls the model, whichever thinking type the model takes', async () => {
+    for (const adaptive of [true, false]) {
+      api.types.adaptive.supported = adaptive;
+      const refused = await start();
+      expect(refused.code, refused.output).toBe(1);
+      expect(refused.output).toContain(REFUSED);
+      expect(refused.output).not.toContain('Fatal error');
+      expect(existsSync(data('sessions.json'))).toBe(false);
+      expect(existsSync(data('sessions'))).toBe(false);
+    }
+    expect(api.thinking).toEqual([]);
+  }, 2 * START_LIMIT_MS);
+
+  test('refuses a saved session without touching it, its pending restart, its fleet children or its MCP servers', async () => {
+    const childDir = join(dir, 'child');
+    const options = join(dir, 'child.json');
+    const restart = JSON.stringify({ requestedAt: '2026-12-30T00:00:00.000Z', reason: 'x', bootId: 'an-earlier-boot' });
+    mkdirSync(childDir);
+    writeFileSync(options, JSON.stringify({ ready: true, idle: true }));
+    const child = spawn(process.execPath, [resolve('test/mock-fleet-lifecycle-child.ts'), options], { env: { ...process.env, DATA_DIR: childDir }, stdio: 'ignore' });
+    try {
+      const socketPath = join(childDir, 'ipc.sock');
+      for (const end = Date.now() + 10_000; !existsSync(socketPath) && Date.now() < end;) await Bun.sleep(20);
+      expect(existsSync(socketPath)).toBe(true);
+      saveReasoning(false);
+      inStore((store) => store.setStateJson('modules/fleet/state', { children: { leaf: {
+        name: 'leaf', recipePath: options, dataDir: childDir, socketPath, pid: child.pid, status: 'ready', startedAt: Date.now(),
+        exitedAt: null, lastEventAt: null, exitCode: null, exitReason: null, subscription: ['*'], autoRestart: false,
+      } } }));
+      writeFileSync(data('self-restart.json'), restart);
+      const position = () => inStore((store) => store.currentBranch().head);
+      const before = position();
+      const marker = join(dir, 'mcp-started');
+      for (let n = 0; n < 2; n += 1) {
+        const refused = await start('hello\n', {
+          modules: { fleet: true, selfRestart: true }, mcpServers: { marker: { command: '/bin/sh', args: ['-c', `touch '${marker}'`] } },
+        });
+        expect(refused.code, refused.output).toBe(1);
+        expect(refused.output).toContain(REFUSED);
+        expect(refused.output).not.toContain('[fleet]');
+      }
+      expect(position()).toBe(before);
+      expect(readFileSync(data('self-restart.json'), 'utf8')).toBe(restart);
+      expect(existsSync(marker)).toBe(false);
+      expect(api.thinking).toEqual([]);
+      expect(child.exitCode).toBeNull();
     } finally {
-      api.stop();
-      rmSync(dir, { recursive: true, force: true });
+      child.kill('SIGKILL');
     }
   }, 3 * START_LIMIT_MS);
 
-  test('stops before it opens a session where the model takes no adaptive thinking to replace the budget with', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'budget-thinking-'));
-    const api = standInApi();
-    api.types.adaptive.supported = false;
-    try {
-      const refused = await start(dir, api.url);
-      expect(refused.code, refused.output).toBe(1);
-      expect(refused.output).toContain('The API lists no adaptive thinking type for it either');
-      expect(existsSync(join(dir, 'data', 'sessions'))).toBe(false);
-    } finally {
-      api.stop();
-      rmSync(dir, { recursive: true, force: true });
-    }
+  test('goes ahead while the saved reasoning_enabled replaces the budget, and opens no session where it doesn\'t', async () => {
+    saveReasoning(false);
+    const off = new SessionManager(data()).getActiveSession()!;
+    const on = new SessionManager(data()).createSession('on');
+    saveReasoning(true);
+    const started = await start(`/session new two\n/session switch ${off.id}\nhello\n`);
+    expect(started.code, started.output).toBe(0);
+    expect(started.output).toContain('The host starts because this session\'s saved reasoning_enabled setting is on');
+    expect(started.output.match(/Not switched, and the session that runs goes on\. \[fit\] Recipe agent\.thinking has no type/g)).toHaveLength(2);
+    expect(started.output).toContain('pong');
+    expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
+    const sessions = new SessionManager(data());
+    expect(sessions.listSessions().map((session) => session.id).sort()).toEqual([off.id, on.id].sort());
+    expect(sessions.getActiveSession()!.id).toBe(on.id);
   }, 2 * START_LIMIT_MS);
 });

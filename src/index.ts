@@ -53,7 +53,7 @@ import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-t
 import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
 import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin, resolveCodexHome } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
-import { SettingsModule } from './modules/settings-module.js';
+import { SettingsModule, savedReasoningEnabled } from './modules/settings-module.js';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
 import { resolve, join, basename } from 'node:path';
 import { appendFile, mkdir, stat, rename } from 'node:fs/promises';
@@ -202,6 +202,8 @@ interface AppContext {
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;
   onFrameworkReplaced?: () => void;
+  /** Why no session with this store (null: a new session) can take the recipe's agent.thinking, or null if it can. */
+  thinkingRefusalIn(store: string | null): string | null;
 
   switchSession(id: string): Promise<boolean>;
 }
@@ -1063,12 +1065,9 @@ async function main() {
     process.exit(1);
   }
   if (!fit.checked) console.log(fit.line);
-  // A thinking budget is refused here only where reasoning_enabled can't send
-  // adaptive thinking in its place; otherwise once the session's store is open.
-  const thinkingRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe))
-    ?? (modelAcceptsAdaptiveThinking(resolveModel(recipe)) ? undefined : budgetThinkingRefusal(recipe, resolveModel(recipe)));
-  if (thinkingRefusal !== undefined) {
-    console.error(thinkingRefusal + keptFactsNote(resolveModel(recipe)));
+  const adaptiveRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe));
+  if (adaptiveRefusal !== undefined) {
+    console.error(adaptiveRefusal + keptFactsNote(resolveModel(recipe)));
     process.exit(1);
   }
   // Once per process, before the runtimes own stderr, and into their logs:
@@ -1296,8 +1295,18 @@ async function main() {
   const sessionManager = new SessionManager(config.dataDir);
   sessionManager.migrateIfNeeded();
 
+  // A session whose saved reasoning_enabled is on sends adaptive thinking in place of the recipe's budget.
+  const budgetRefusal = budgetThinkingRefusal(recipe, resolveModel(recipe));
+  const thinkingRefusalIn = (store: string | null): string | null =>
+    budgetRefusal === undefined
+      || (store !== null && modelAcceptsAdaptiveThinking(resolveModel(recipe)) && savedReasoningEnabled(store))
+      ? null
+      : budgetRefusal + keptFactsNote(resolveModel(recipe));
+
   let activeSession = sessionManager.getActiveSession();
   if (!activeSession) {
+    const refusal = thinkingRefusalIn(null);
+    if (refusal !== null) throw new StartRefusal(refusal);
     activeSession = sessionManager.createSession();
   }
 
@@ -1338,6 +1347,16 @@ async function main() {
       placesForTrial = placesOnTrial(current, () => trialPlaces(install.root));
       checkActiveStore(storePath, current, placesForTrial);
     }
+  }
+  // Before the extensions, the binding probe and the framework, whose setup
+  // writes to the session and adopts running fleet children: a refused start does none of that.
+  const thinkingRefusal = thinkingRefusalIn(storePath);
+  if (thinkingRefusal !== null) throw new StartRefusal(thinkingRefusal);
+  if (budgetRefusal !== undefined) {
+    const warning = `${budgetRefusal} The host starts because this session's saved reasoning_enabled setting is on, which sends ` +
+      'adaptive thinking in place of the recipe\'s. With it off, every turn is refused, and so is the next start.';
+    console.warn(warning);
+    noteRecipeWarning(warning);
   }
   let appForAlerts: AppContext | null = null;
   const queuedAlerts: Array<[string, string, Record<string, unknown>]> = [];
@@ -1383,18 +1402,6 @@ async function main() {
     route: `${provider} ${process.env.ANTHROPIC_BASE_URL ?? ''}`.trim(),
   });
   const framework = await createFramework(membrane, storePath, recipe, agentName, settingsModule, callLedger, quotaMeter, credentials, !!codexGate, extensions);
-  const budgetRefusal = budgetThinkingRefusal(recipe, resolveModel(recipe));
-  if (budgetRefusal !== undefined) {
-    // Each session's store holds its own reasoning_enabled, so this waits until createFramework has opened it.
-    if (!settingsModule.getReasoning().enabled) {
-      await stopAfterFailedSetup(framework);
-      throw new StartRefusal(budgetRefusal + keptFactsNote(resolveModel(recipe)));
-    }
-    const warning = `${budgetRefusal} The host starts because this session's reasoning_enabled setting is on, which sends adaptive thinking ` +
-      'in place of the recipe\'s; with it off, as in a new session, every turn is refused.';
-    console.warn(warning);
-    noteRecipeWarning(warning);
-  }
 
   const app: AppContext = {
     framework,
@@ -1411,6 +1418,7 @@ async function main() {
     credentials,
     subscriptionUnmetered: !!codexGate,
     extensionWork,
+    thinkingRefusalIn,
 
     async switchSession(id: string) {
       const newStorePath = sessionManager.getStorePath(id);
@@ -1438,9 +1446,6 @@ async function main() {
             throw error;
           }
           beaconSessionStarted();
-          if (budgetRefusal !== undefined && !settingsModule.getReasoning().enabled) {
-            console.warn(`${budgetRefusal} This session's reasoning_enabled setting is off; on, it sends adaptive thinking in place of the recipe's.`);
-          }
           this.userMessageCount = 0;
           resetBranchState(this.branchState);
           setupSynesthete(this);

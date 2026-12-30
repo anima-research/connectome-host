@@ -74,6 +74,7 @@ interface AppContext {
   } | null;
   stopping?: boolean;
   switching?: boolean;
+  thinkingRefusalIn?(store: string | null): string | null;
   switchSession(id: string): Promise<unknown>;
 }
 
@@ -922,10 +923,25 @@ const hostStopping: CommandResult = {
   lines: [{ text: `${HOST_STOPPING[0]!.toUpperCase()}${HOST_STOPPING.slice(1)}.`, style: 'system' }],
 };
 
+/** The refusal of a session where every turn, and the next start, would be refused for the recipe's agent.thinking. */
+function sessionThinkingRefusal(app: AppContext, store: string | null): CommandResult | null {
+  let text: string;
+  try {
+    const refusal = app.thinkingRefusalIn?.(store) ?? null;
+    if (refusal === null) return null;
+    text = `${refusal} With this recipe the host opens only a session whose saved reasoning_enabled setting is on.`;
+  } catch (error) {
+    text = `Its store couldn't be read: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  return { lines: [{ text: `Not switched, and the session that runs goes on. ${text}`, style: 'system' }], refused: true };
+}
+
 function handleSessionNew(app: AppContext, name?: string): CommandResult {
   if (app.stopping) return hostStopping;
   const running = stillRunning(app);
   if (running) return running;
+  const refused = sessionThinkingRefusal(app, null);
+  if (refused) return refused;
   const session = app.sessionManager.createSession(name);
   resetBranchState(app.branchState);
 
@@ -955,6 +971,8 @@ function handleSessionSwitch(app: AppContext, nameOrId?: string): CommandResult 
   if (running) return running;
   const noStore = noStoreRefusal(app.sessionManager.getStorePath(session.id), { kind: 'switch', session });
   if (noStore !== null) return { lines: [{ text: noStore, style: 'system' }], refused: true };
+  const refused = sessionThinkingRefusal(app, app.sessionManager.getStorePath(session.id));
+  if (refused) return refused;
   resetBranchState(app.branchState);
 
   return {
