@@ -274,6 +274,7 @@ export function subagentModuleConfig(
     ...recipeCacheSettings(recipe),
     provider: resolveProvider(recipe),
     formatter: recipe.agent.formatter,
+    compressionSystemPrompt: recipe.agent.compressionSystemPrompt,
     defaultModel: subagentConfig.defaultModel || model,
     defaultMaxTokens: subagentConfig.defaultMaxTokens,
     ...(subagentConfig.orientation ? { orientation: subagentConfig.orientation } : {}),
@@ -320,6 +321,7 @@ export function buildFrameworkAgentConfig(
     ...(recipe.agent.toolPresentation ? {toolPresentation: recipe.agent.toolPresentation} : {}),
     model,
     systemPrompt: systemPromptFor(recipe.agent.systemPrompt),
+    ...(recipe.agent.compressionSystemPrompt !== undefined ? { compressionSystemPrompt: recipe.agent.compressionSystemPrompt } : {}),
     ...(recipe.agent.allowedTools !== undefined
       ? { allowedTools: recipe.agent.allowedTools }
       : {}),
