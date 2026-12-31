@@ -143,7 +143,8 @@ class JournalStuck extends Error {}
 
 let aHomeFailed = false;
 /** Whether any home of this process has disabled itself. No home reads this,
- *  and nothing takes it back: the notices it skipped stay unsent. */
+ *  and nothing takes it back: the notices it skipped stay unsent.
+ *  All test files of one `bun test` run share this record. */
 export const noticeHomeFailedInThisProcess = (): boolean => aHomeFailed;
 
 const missing = (error: unknown) => {
