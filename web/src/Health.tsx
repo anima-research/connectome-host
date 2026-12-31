@@ -90,6 +90,7 @@ export interface HealthSnapshot {
     /** The provider waits holding the agent now: a provider's stated
      *  retry-after, which agent-framework keeps across restarts. */
     providerAdmission?: {
+      hostHold?: boolean; cooldownReason?: string | null; cooldownUntil?: number | null; heldRequests?: number;
       providerWaits?: Array<{ model: string; until: string | null; setAt: string; reason?: string }>;
     } | null;
     consecutiveInferenceFailures?: number;
@@ -486,6 +487,8 @@ export function HealthPanel(props: {
       case 'idle': return 'text-emerald-400';
       case 'retrying': return 'text-orange-300';
       case 'waiting for compression':
+      case 'waiting for quota':
+      case 'waiting for the provider':
       case 'idle+turn-alive': return 'text-amber-300';
       case 'inferring':
       case 'streaming': return 'text-cyan-300';
