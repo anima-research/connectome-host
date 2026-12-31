@@ -165,7 +165,7 @@ decorator, so every call lands in `llm-calls.<iso>.jsonl`.
 | `mock` | membrane `MockAdapter` | none — echoes or returns a scripted reply; for zero-cost smoke runs. |
 
 The model is `MODEL`, else `agent.model`, else `claude-opus-4-6`
-(`gpt-5.4` for `openai-codex`). `agent.formatter: "anthropic-xml"` with
+(`gpt-6.1-sol` for `openai-codex`). `agent.formatter: "anthropic-xml"` with
 `agent.prefillUserMessage` reproduces classic prefill-era prompting for
 migrated bots.
 

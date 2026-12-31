@@ -732,14 +732,19 @@ and `CODEX_HOME` directory if configured:
 
 ```json
 {
+  "name": "Codex assistant",
   "agent": {
     "provider": "openai-codex",
-    "model": "gpt-5.4",
+    "model": "gpt-6.1-sol",
     "codex": { "fastMode": false },
     "systemPrompt": "You are a helpful assistant."
   }
 }
 ```
+
+Which models are available can depend on your ChatGPT plan. If your account
+doesn't serve this one, which is also the default, name one it serves in
+`agent.model` or `MODEL`.
 
 Connectome asks the Codex app-server to refresh the ChatGPT login. By default,
 it starts a device-code flow if needed on first token acquisition (a model call or an earlier `/auth refresh`). With
@@ -1210,7 +1215,7 @@ From npm, `bun add @animalabs/connectome-host` or `npm install @animalabs/connec
 | `CODEX_REQUIRE_EXISTING_LOGIN` | off | `1`/`true` (case-insensitive, whitespace trimmed): require an existing file-backed ChatGPT login on first token acquisition (a model call or an earlier `/auth refresh`); disable host login actions. Existing-session refresh and gate-token auth are unchanged. Unset, empty, `0`/`false`: off; other values warn and leave it off. Custom callbacks own their internal auth policy |
 | `CODEX_BASE_URL` | ChatGPT Codex backend | Optional subscription transport override |
 | `CODEX_GATE_TOKEN` | — | `openai-codex` through an inference gate that holds the ChatGPT logins (gate's `/codex` leg): no Codex CLI or login on this host. Requires `CODEX_BASE_URL` pointing at the gate |
-| `MODEL` | from recipe, else `claude-opus-4-6` (`gpt-5.4` for `openai-codex`) | Override model (wins over the recipe) |
+| `MODEL` | from recipe, else `claude-opus-4-6` (`gpt-6.1-sol` for `openai-codex`) | Override model (wins over the recipe) |
 | `DATA_DIR` | `./data` | Session, recipe and log storage |
 | `MCPL_AGENT_OVERLAY_FILE` | — | Set by a fleet for each child: the child's own agent overlay, the servers it deployed and unloaded for itself (`modules.mcplAdmin`), `mcpl-servers.agent.child.json` in its data directory. A host whose environment doesn't set it keeps its overlay in `mcpl-servers.agent.json` in its working directory |
 | `AGENT_TIMEZONE` | process timezone | Agent-facing clock when the recipe sets no `agent.timezone` |
