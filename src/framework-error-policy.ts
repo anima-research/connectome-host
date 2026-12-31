@@ -41,6 +41,12 @@ function completeRetryConfig(given: MembraneConfig['retry']): RetryConfig {
   };
 }
 
+/**
+ * When a resident's turn that ended on a transient failure is sent again: every 2 minutes for 20 minutes, every 10 until
+ * three hours, hourly until twelve. Not longer: a call that breaks off mid-answer is sent again too, and may be paid for.
+ */
+export const TURN_REARM_MS: number[] = [...Array(10).fill(2 * 60_000), ...Array(16).fill(10 * 60_000), ...Array(9).fill(60 * 60_000)];
+
 /** Spread into create(): absent and empty recipes must omit the property. */
 export function frameworkErrorPolicy(retry: MembraneConfig['retry']): { errorPolicy?: DefaultErrorPolicy } {
   if (!retry || Object.keys(retry).length === 0) return {};

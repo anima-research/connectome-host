@@ -24,6 +24,7 @@ AgentFramework.create = async (config) => {
     .flatMap(ceiling => [ceiling - 1, ceiling, ceiling + 1])];
   console.log('RETRY_CAPTURE=' + JSON.stringify({
     hasErrorPolicy: Object.hasOwn(config, 'errorPolicy'),
+    exhaustedTurnRearmMs: config.exhaustedTurnRearmMs,
     isDefaultErrorPolicy: config.errorPolicy instanceof DefaultErrorPolicy,
     settings: config.errorPolicy && Reflect.get(config.errorPolicy, 'settings'),
     membraneRetry: Reflect.get(config.membrane, 'config').retry,
