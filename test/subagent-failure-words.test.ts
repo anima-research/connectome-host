@@ -160,11 +160,19 @@ describe('every input is checked against the type its schema declares', () => {
         [{ tools: {} }, 'tools must be a list of names, not {}'],
         [{ sync: 0 }, 'sync must be true or false, not 0'],
         [{ timeoutMs: 1e400 }, 'timeoutMs must be a number, not Infinity'],
+        // A reply size the provider would refuse is refused here, by name (#830).
+        [{ maxTokens: 0 }, 'maxTokens must be a whole number from 1 up, not 0'],
+        [{ maxTokens: -5 }, 'maxTokens must be a whole number from 1 up, not -5'],
+        [{ maxTokens: 0.5 }, 'maxTokens must be a whole number from 1 up, not 0.5'],
+        [{ maxTokens: 1e400 }, 'maxTokens must be a number, not Infinity'],
       ] as const) {
         expect((await h.subagent.handleToolCall(spawn('scout', extra))).error).toBe(`Nothing was started: ${problem}.`);
       }
       expect((await h.subagent.handleToolCall(fork('scout', { systemPrompt: 42, sync: 'true' }))).error).toBe(
         'Nothing was started: systemPrompt must be text, not 42; sync must be true or false, not "true".',
+      );
+      expect((await h.subagent.handleToolCall(fork('scout', { maxTokens: 0 }))).error).toBe(
+        'Nothing was started: maxTokens must be a whole number from 1 up, not 0.',
       );
       expect(h.runs()).toBe(0);
     } finally { await h.cleanup(); }
