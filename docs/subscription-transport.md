@@ -49,9 +49,9 @@ the wire they already watch. Kinds and what feeds them:
 | kind | fed by | lifts when |
 |---|---|---|
 | `quota-spent` | quota meter: a non-advisory window at 100% for this agent's model | the meter reads the window below 100% / past its reset |
-| `quota-unreadable` | quota meter: three consecutive failed reads and never a good one (inference-only tokens answer 429 on the usage path) | the first good read |
+| `quota-unreadable` | quota meter: three consecutive failed reads and never a good one (an inference-only token's always fail: 403 `oauth_scope_insufficient`) | the first good read |
 | `auth-expiring` | credential file `expiresAt` within 30 min | a rotation, or supersession by a 401 |
-| `auth-expired` / `auth-rejected` | a typed authentication error or HTTP 401/403 seen by the logging adapters, including local Codex existing-login refusals; `expired` when the file's expiry has passed | the next successful call, or a passing probe after an action |
+| `auth-expired` / `auth-rejected` | a typed authentication error or HTTP 401/403 seen by the logging adapters, including local Codex existing-login refusals; `expired` when the file's expiry has passed | the next successful call, or after an action: a passing probe, or a different token where the probe can't verify it (an inference-only one) |
 | `auth-login-required` | the Codex app-server's device-code prompt (URL + code ride in the alert) | the login completes |
 | `credential-unsaved` | a write of the Anthropic credential to its file that failed (after a refresh or a pasted token); raised beside the state, which it leaves as it was, and named by `unsaved` in the state while it stands | the next write that succeeds, including the one `recheck` makes while it stands |
 
@@ -181,7 +181,8 @@ the host's credential surface narrows to match:
   `recheck` probe read `/api/oauth/usage` on `ANTHROPIC_BASE_URL`. If the gate
   does not proxy that path, the meter never reads and `quota-unreadable` is
   raised once; a 401/403 from the gate on that path during a manual re-check
-  is classified as `auth-rejected`. Never point
+  is classified as `auth-rejected`, except a 403
+  `oauth_scope_insufficient`. Never point
   `ANTHROPIC_OAUTH_CREDENTIALS_FILE` at a gate-pooled account's credentials:
   a host-side refresh would race the gate's refresher and invalidate the
   shared refresh token.

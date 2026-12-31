@@ -17,6 +17,7 @@ import { readFileSync, renameSync, openSync, writeSync, closeSync, unlinkSync, f
 import type { CredentialResolver, CredentialContext } from '@animalabs/membrane';
 import type { CredentialSource } from './credential-state.js';
 import { parseHandWrittenJson } from './hand-written-json.js';
+import { lacksUsageScope } from './quota-meter.js';
 
 /** Claude Code's public OAuth client id. */
 export const CLAUDE_CODE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
@@ -178,7 +179,7 @@ export class AnthropicOAuthCredentials implements CredentialSource {
     this.writeBack();
   }
 
-  async probe(): Promise<void> {
+  async probe(): Promise<void | 'authenticated'> {
     const res = await this.fetchImpl(`${this.baseURL}/api/oauth/usage`, {
       headers: {
         authorization: `Bearer ${this.accessToken}`,
@@ -191,6 +192,7 @@ export class AnthropicOAuthCredentials implements CredentialSource {
       void res.body?.cancel().catch(() => {});
       return;
     }
+    if (await lacksUsageScope(res)) return 'authenticated';
     void res.body?.cancel().catch(() => {});
     throw new ProbeError(`usage endpoint answered HTTP ${res.status}`, res.status);
   }

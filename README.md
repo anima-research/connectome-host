@@ -687,11 +687,12 @@ the agent until the window resets instead of retrying; without a reading
 (e.g. the first 429 in a headless run with no viewer, or an unreadable usage
 endpoint) it follows the normal retry path.
 
-A `claude setup-token` credential cannot be rotated by the host: when it
-expires or is rejected, the host raises an `auth-rejected` alert whose only
-action is pasting a new token. A credentials file with a refresh token
-(`ANTHROPIC_OAUTH_CREDENTIALS_FILE`) makes "Refresh token" available and warns
-30 minutes before expiry. See the credential-alerts note under the ChatGPT
+A `claude setup-token` credential can't read those windows, so it gets neither
+the readout nor that hold; a full login's credentials file does. Nor can the
+host rotate it: when it expires or is rejected, the host raises an
+`auth-rejected` alert whose only action is pasting a new token. A credentials
+file with a refresh token (`ANTHROPIC_OAUTH_CREDENTIALS_FILE`) makes "Refresh
+token" available and warns 30 minutes before expiry. See the credential-alerts note under the ChatGPT
 provider and [docs/subscription-transport.md](docs/subscription-transport.md).
 
 ### Anthropic effort

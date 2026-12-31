@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  AnthropicOAuthQuotaSource,
   QuotaMeter,
   formatQuotaReadout,
   parseAnthropicUsage,
@@ -288,5 +289,17 @@ describe('review follow-ups', () => {
     }).map((w) => `${w.utilization}% ${w.label}`)).toEqual(['42% weekly']);
     expect(parseCodexRateLimits({ rateLimits: { limitId: 'other', primary: win } })).toEqual([]);
     expect(parseCodexRateLimits({ rateLimits: { limitName: 'codex', primary: win } })).toHaveLength(1);
+  });
+});
+
+describe('AnthropicOAuthQuotaSource', () => {
+  test('a 403 for the scope says the token cannot read quota, not only the status', async () => {
+    const body = { type: 'error', error: { type: 'permission_error', details: { error_code: 'oauth_scope_insufficient' } } };
+    const source = new AnthropicOAuthQuotaSource({
+      authToken: 'tok',
+      fetchImpl: (async () => new Response(JSON.stringify(body), { status: 403 })) as unknown as typeof fetch,
+    });
+    const err = await source.fetchWindows().catch((e: unknown) => e);
+    expect(String(err)).toContain('lacks the scope to read quota');
   });
 });

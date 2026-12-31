@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { AnthropicOAuthCredentials } from '../src/anthropic-credentials.js';
 import { CredentialMonitor, isAuthFailure, type CredentialSource } from '../src/credential-state.js';
 import { QuotaMeter, type QuotaSource, type QuotaWindow } from '../src/quota-meter.js';
 import { runPanelOp } from '../src/web/panel-data.js';
@@ -272,6 +273,25 @@ describe('CredentialMonitor — actions', () => {
     expect(s.lastAction?.message).toMatch(/inconclusive/);
     expect(s.lastAction?.said).toBe('token replaced; verification inconclusive');
     expect(s.kind).toBe('auth-rejected');
+  });
+
+  test("an inference-only token's re-check leaves a real refusal standing; only a different token clears it", async () => {
+    const answer = { error: { details: { error_code: 'oauth_scope_insufficient' } } };
+    const source = new AnthropicOAuthCredentials({
+      token: 'sk-ant-old',
+      fetchImpl: (async () => Response.json(answer, { status: 403 })) as unknown as typeof fetch,
+    });
+    const alerts: string[] = [];
+    const monitor = new CredentialMonitor({ source, alert: (kind) => alerts.push(kind) });
+    monitor.observeError(authErr());
+    const said = "not verified (this token can't read quota) — the next model call will tell";
+    const recheck = await monitor.runAction('recheck');
+    expect(recheck).toMatchObject({ kind: 'auth-rejected', lastAction: { ok: true, message: `re-checked; ${said}` } });
+    expect((await monitor.runAction('set-token', { token: 'sk-ant-old' })).kind).toBe('auth-rejected');
+    expect(alerts).toEqual(['auth-rejected']);
+    const pasted = await monitor.runAction('set-token', { token: 'sk-ant-new' });
+    expect(pasted).toMatchObject({ kind: 'ok', lastAction: { ok: true, message: `token replaced; ${said}` } });
+    monitor.dispose();
   });
 
   test('set-token needs a token; a source without a probe is cleared optimistically', async () => {
