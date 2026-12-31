@@ -6,8 +6,11 @@
 // to work fails here as it would for them. Build the Web UI first
 // (`npm run build:web:ci`), and run it from the repository root. It checks:
 //   1. the package carries the Web UI, dist/web/index.html and every local
-//      file its quoted src and href attributes name, and tsconfig.json, with
-//      which a consumer typechecks the TypeScript source the package ships;
+//      file its quoted src and href attributes name, dist/web's
+//      THIRD-PARTY-NOTICES.txt with a section for each package the bundle
+//      holds (web/package.json's dependencies and the packages web/src's CSS
+//      imports), and tsconfig.json, with which a consumer typechecks the
+//      TypeScript source the package ships;
 //   2. `bun build` resolves src/index.ts's static imports, and its dynamic
 //      ones with a literal specifier, in the installed tree, on paths a run
 //      doesn't reach too (a recipe extension, loaded by a computed path, isn't
@@ -29,7 +32,7 @@
 // limits in milliseconds (defaults 900000 and 120000); npm pack has the
 // install's.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -89,6 +92,21 @@ function lazyResolves(installed, root, subject) {
     );
   }
   return true;
+}
+
+/** The packages the CSS under `dir` imports by name (`@import "tailwindcss"`), the scoped ones whole. */
+function cssImportedPackages(dir) {
+  if (!existsSync(dir)) return [];
+  const names = new Set();
+  for (const entry of readdirSync(dir, { recursive: true })) {
+    const path = join(dir, String(entry));
+    if (!path.endsWith(".css") || !statSync(path).isFile()) continue;
+    for (const match of readFileSync(path, "utf8").matchAll(/@import\s+(?:url\()?["']([^"'./][^"']*)["']/g)) {
+      const parts = match[1].split("/");
+      names.add(parts[0].startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]);
+    }
+  }
+  return [...names];
 }
 
 function some(paths) {
@@ -192,6 +210,28 @@ function main() {
       throw new CheckError(
         `the installed ${packed.filename}'s ${WEB_UI} names ${some(unshipped)}, which ${unshipped.length === 1 ? "isn't" : "aren't"} ` +
           `in the package: package.json's files must list all of ${dirname(WEB_UI)}, or the Web UI is a blank page.`,
+      );
+    }
+    const notices = join(dirname(WEB_UI), "THIRD-PARTY-NOTICES.txt");
+    if (!existsSync(join(installed, notices))) {
+      throw new CheckError(
+        `the installed ${packed.filename} has no ${notices}: the Web UI bundle redistributes its dependencies, and their ` +
+          "license notices travel in that file (web/vite.config.ts writes it at build; #698).",
+      );
+    }
+    const webPackage = existsSync("web/package.json") ? JSON.parse(readFileSync("web/package.json", "utf8")) : {};
+    // The packages the bundle holds: the Web UI's dependencies, and the packages its CSS imports, which arrive
+    // through the CSS build rather than the module graph (tailwindcss).
+    const bundled = [...new Set([
+      ...Object.keys(webPackage.dependencies ?? {}).filter((name) => !name.startsWith("@types/")),
+      ...cssImportedPackages("web/src"),
+    ])].sort();
+    const noticed = readFileSync(join(installed, notices), "utf8");
+    const unnoticed = bundled.filter((name) => !new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d`, "m").test(noticed));
+    if (unnoticed.length > 0) {
+      throw new CheckError(
+        `${notices} in the installed ${packed.filename} has no section for ${some(unnoticed)}, which web/package.json bundles: ` +
+          "the notices plugin reads the packages the chunks hold, so either the dependency isn't bundled any more, or the plugin missed it.",
       );
     }
     if (!existsSync(join(installed, "tsconfig.json"))) {
