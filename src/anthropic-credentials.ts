@@ -32,6 +32,11 @@ export interface AnthropicCredentialsConfig {
   fetchImpl?: typeof fetch;
   now?: () => number;
   onWriteBack?: (file: string, error?: string) => void;
+  /** setToken put another credential in place; a refresh doesn't call it. */
+  onReplaced?: () => void;
+  /** What a successful probe read from the usage endpoint, with the tag of the
+   *  credential it was read with. */
+  onUsage?: (body: unknown, tag: string) => void;
 }
 
 interface StoredCredential {
@@ -50,6 +55,16 @@ export class ProbeError extends Error {
   }
 }
 
+const MAX_USAGE_WAIT_MS = 30 * 24 * 60 * 60_000;
+
+/** A Retry-After header (seconds, or an HTTP date) as ms from `now`. */
+function retryAfterMs(value: string | null, now: number): number {
+  if (value === null || !value.trim()) return 0;
+  const seconds = Number(value);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - now;
+  return ms > 0 ? Math.min(ms, MAX_USAGE_WAIT_MS) : 0;
+}
+
 export class AnthropicOAuthCredentials implements CredentialSource {
   readonly provider = 'anthropic';
   private accessToken: string;
@@ -66,6 +81,10 @@ export class AnthropicOAuthCredentials implements CredentialSource {
   private refreshing: Promise<void> | null = null;
   private generation = 0;
   private readonly onWriteBack?: (file: string, error?: string) => void;
+  private readonly onReplaced?: () => void;
+  private readonly onUsage?: (body: unknown, tag: string) => void;
+  /** Epoch ms before which the usage endpoint asked not to be read again. */
+  private usageWaitUntil = 0;
 
   constructor(config: AnthropicCredentialsConfig) {
     this.tokenEndpoint = config.tokenEndpoint ?? ANTHROPIC_OAUTH_TOKEN_URL;
@@ -75,6 +94,8 @@ export class AnthropicOAuthCredentials implements CredentialSource {
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.now = config.now ?? Date.now;
     this.onWriteBack = config.onWriteBack;
+    this.onReplaced = config.onReplaced;
+    this.onUsage = config.onUsage;
     this.file = config.credentialsFile;
     if (this.file) {
       const stored = this.readFile(this.file);
@@ -96,6 +117,12 @@ export class AnthropicOAuthCredentials implements CredentialSource {
     return this.accessToken;
   }
 
+  /** Names the credential in use, for telling whose quota a late answer
+   *  carries. A refresh keeps it: the account is the same. */
+  tag(): string {
+    return String(this.generation);
+  }
+
   resolver(): CredentialResolver {
     return async (context: CredentialContext) => {
       if (context.forceRefresh && this.autoRefresh && this.canRefresh()) {
@@ -105,7 +132,7 @@ export class AnthropicOAuthCredentials implements CredentialSource {
           console.error('[anthropic-credentials] automatic refresh failed:', err instanceof Error ? err.message : err);
         }
       }
-      return { token: this.accessToken };
+      return { token: this.accessToken, tag: this.tag() };
     };
   }
 
@@ -175,10 +202,18 @@ export class AnthropicOAuthCredentials implements CredentialSource {
     this.accessToken = trimmed;
     this.refreshToken = undefined;
     this.expiresAtMs = undefined;
+    this.usageWaitUntil = 0;
+    this.onReplaced?.();
     this.writeBack();
   }
 
+  /** The host's one read of the usage endpoint. Only an operator's action
+   *  calls it: the quota comes with the answers to model calls. */
   async probe(): Promise<void> {
+    if (this.now() < this.usageWaitUntil) {
+      throw new ProbeError(`the usage endpoint asked not to be read before ${new Date(this.usageWaitUntil).toISOString()}`);
+    }
+    const tag = this.tag();
     const res = await this.fetchImpl(`${this.baseURL}/api/oauth/usage`, {
       headers: {
         authorization: `Bearer ${this.accessToken}`,
@@ -188,10 +223,13 @@ export class AnthropicOAuthCredentials implements CredentialSource {
       signal: AbortSignal.timeout(15_000),
     });
     if (res.ok) {
-      void res.body?.cancel().catch(() => {});
+      const body: unknown = await res.json().catch(() => null);
+      this.onUsage?.(body, tag);
       return;
     }
     void res.body?.cancel().catch(() => {});
+    const wait = retryAfterMs(res.headers.get('retry-after'), this.now());
+    if (wait > 0 && tag === this.tag()) this.usageWaitUntil = this.now() + wait;
     throw new ProbeError(`usage endpoint answered HTTP ${res.status}`, res.status);
   }
 

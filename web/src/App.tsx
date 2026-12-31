@@ -27,7 +27,8 @@ import {
 import { BranchPanel } from './Branches';
 import { UpdateBanner, UpdateDialog } from './Update';
 import { dialogStill, keptDismissal, pageRequest, type UpdateStatus, type UpdateWay } from '@conhost/web/update-text';
-import { createQuotaPoll, quotaReadout, quotaTitle, quotaTone, quotaUnreadable } from './quota';
+import { quotaMissingText, quotaMissingWhy, quotaOld, quotaReadout } from '@conhost/web/quota-text';
+import { createQuotaPoll, quotaTitle, quotaTone, quotaUnreadable } from './quota';
 import { PROVIDER_WAIT, PROVIDER_WAIT_RELEASED, RELEASE_PENDING, RELEASE_UNANSWERED, LatestReleases, applyHealthRead, markAlert, providerWaitRelease, releaseAnswer, releaseConfirmation, releasesUnreadableRecordsHold, withReleaseGated, writeAlert } from './health-alerts';
 import { withLoadedText } from './pin-candidates';
 import { HealthReads, passedGrant } from './health-reads';
@@ -81,7 +82,9 @@ export function App() {
   let socketLost = false;
   const [shownSession, setShownSession] = createSignal<string | null>(null);
   const [usage, setUsage] = createSignal<TokenUsage>({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-  const quota = createQuotaPoll();
+  const [credentialState, setCredentialState] = createSignal<{ scope: string; info: CredentialInfo } | null>(null);
+  const lastCredentialAction = (): number | undefined => credentialState()?.info.lastAction?.at;
+  const quota = createQuotaPoll(undefined, lastCredentialAction);
   const [perAgentCost, setPerAgentCost] = createSignal<PerAgentCost[]>([]);
   const [callLedger, setCallLedger] = createSignal<CallLedgerSnapshot | null>(null);
   const [draft, setDraft] = createSignal('');
@@ -95,7 +98,7 @@ export function App() {
     const src = focusedNode()?.streamSource;
     return src && (src.kind === 'child-event-all' || src.kind === 'child-event-agent') ? src.childName : null;
   };
-  const focusedQuota = createQuotaPoll(usageQuotaScope);
+  const focusedQuota = createQuotaPoll(usageQuotaScope, lastCredentialAction);
   const [panelMode, setPanelMode] = createSignal<PanelMode | null>(null);
   const [streamLines, setStreamLines] = createSignal<StreamLine[]>([]);
   const [expanded, setExpanded] = createSignal<Set<string>>(new Set(['process:local']));
@@ -167,7 +170,6 @@ export function App() {
     return out.length > 0 ? out : undefined;
   };
 
-  const [credentialState, setCredentialState] = createSignal<{ scope: string; info: CredentialInfo } | null>(null);
   const credentialForScope = (): CredentialInfo | null => {
     const c = credentialState();
     return c && c.scope === panelScope() ? c.info : null;
@@ -1819,9 +1821,17 @@ function Header(props: {
           <span class="ml-2">{fmt(props.usage.cacheRead)} cache</span>
         </Show>
         <Show when={props.quota?.subscription && props.quota.windows.length > 0}>
-          <span class={`ml-3 ${quotaTone(props.quota!)}`} title={quotaTitle(props.quota!)}>
+          <span
+            class={`ml-3 ${quotaTone(props.quota!)} ${quotaOld(props.quota!) ? 'opacity-60' : ''}`}
+            title={quotaTitle(props.quota!)}
+          >
             {quotaReadout(props.quota!)}
           </span>
+        </Show>
+        <Show when={props.quota?.missing}>
+          {(missing) => (
+            <span class="ml-3" title={quotaMissingWhy(missing())}>{quotaMissingText(missing())}</span>
+          )}
         </Show>
         <Show when={quotaUnreadable(props.quota ?? null)}>
           <span class="ml-3 text-amber-400" title={`Subscription quota unreadable${props.quota!.error ? `: ${props.quota!.error}` : ''}`}>

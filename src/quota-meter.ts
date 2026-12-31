@@ -1,3 +1,5 @@
+import { quotaMissingText, quotaReadout } from './web/quota-text.js';
+
 /** One utilization window, provider-neutral. */
 export interface QuotaWindow {
   /** Stable id: `five_hour`, `seven_day`, `seven_day_opus`, `weekly:<model>`, ... */
@@ -14,7 +16,16 @@ export interface QuotaWindow {
   /** Shown, but never grounds for a hold: whether it constrains this
    *  credential is not known. */
   advisory?: boolean;
+  /** The provider's own word on whether calls are refused on this window. It
+   *  wins over the percent: a plan with extra usage goes on past 100%. */
+  spent?: boolean;
+  /** Epoch ms this window was reported, on a meter fed by model answers: an
+   *  answer needn't report every window, so each has its own age. */
+  readAt?: number;
 }
+
+/** Why a meter fed by model answers has no windows to show. */
+export type QuotaMissing = 'no-answer' | 'not-sent';
 
 export interface QuotaSnapshot {
   provider: string;
@@ -23,6 +34,14 @@ export interface QuotaSnapshot {
   fetchedAt: number;
   /** Last refresh failure since then, if any. The windows are then stale. */
   error?: string;
+  /** The windows come with the answers to model calls; nothing reads them on
+   *  a schedule. */
+  fromAnswers?: true;
+  /** The answers come through a gateway (ANTHROPIC_BASE_URL), so the windows
+   *  are those of whichever account answered, a model's own window maybe of
+   *  another one than the rest. */
+  gateway?: true;
+  missing?: QuotaMissing;
 }
 
 export interface QuotaSource {
@@ -51,9 +70,9 @@ export class QuotaMeter {
   private consecutiveErrors = 0;
   private watchers = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private listeners = new Set<(snapshot: QuotaSnapshot) => void>();
-  private disposed = false;
-  private readonly now: () => number;
+  protected readonly listeners = new Set<(snapshot: QuotaSnapshot) => void>();
+  protected disposed = false;
+  protected readonly now: () => number;
   private readonly minRefreshIntervalMs: number;
   private readonly watchIntervalMs: number;
   private readonly blockedIntervalMs: number;
@@ -134,9 +153,15 @@ export class QuotaMeter {
   }
 
   spentWindows(model?: string): QuotaWindow[] {
-    return (this.snapshot?.windows ?? []).filter((w) =>
-      w.utilization >= EXHAUSTED_PCT && !w.advisory
+    return (this.getSnapshot()?.windows ?? []).filter((w) =>
+      (w.spent ?? w.utilization >= EXHAUSTED_PCT) && !w.advisory
       && (w.model === undefined || (model !== undefined && model.toLowerCase().includes(w.model))));
+  }
+
+  /** Whether the reading that shows `model` spent is recent enough to hold an
+   *  agent on. A polled one is. */
+  holdsOn(_model?: string): boolean {
+    return true;
   }
 
   private floorRemainingMs(): number {
@@ -173,10 +198,11 @@ export class QuotaMeter {
   }
 }
 
-export function formatQuotaReadout(snapshot: QuotaSnapshot | null): string | null {
-  if (!snapshot || snapshot.windows.length === 0) return null;
-  const parts = snapshot.windows.map((w) => `${Math.floor(w.utilization)}% ${w.label}`);
-  return parts.join(' | ') + (snapshot.error ? ' (stale)' : '');
+export function formatQuotaReadout(snapshot: QuotaSnapshot | null, now: number = Date.now()): string | null {
+  if (!snapshot) return null;
+  if (snapshot.missing) return quotaMissingText(snapshot.missing);
+  if (snapshot.windows.length === 0) return null;
+  return quotaReadout({ ...snapshot, now }) + (snapshot.error ? ' (stale)' : '');
 }
 
 export interface ProviderHold {
@@ -200,6 +226,7 @@ export function quotaProviderHold(
     // The framework names the failing agent's own model when it can (a
     // subconscious may run a different one than the recipe's agent).
     const model = context?.model ?? modelFor(agentName);
+    if (!meter.holdsOn(model)) return undefined;
     const until = meter.blockedUntil(model);
     const spent = meter.spentWindows(model).map((w) => w.label);
     if (until === undefined) {
@@ -271,31 +298,6 @@ export function parseAnthropicUsage(body: unknown): QuotaWindow[] {
     }
   }
   return windows;
-}
-
-export interface AnthropicOAuthQuotaSourceConfig {
-  authToken: string | (() => string);
-  baseURL?: string;
-  fetchImpl?: typeof fetch;
-}
-
-export class AnthropicOAuthQuotaSource implements QuotaSource {
-  readonly provider = 'anthropic';
-  constructor(private readonly config: AnthropicOAuthQuotaSourceConfig) {}
-
-  async fetchWindows(): Promise<QuotaWindow[]> {
-    const base = (this.config.baseURL ?? 'https://api.anthropic.com').replace(/\/+$/, '');
-    const res = await (this.config.fetchImpl ?? fetch)(`${base}/api/oauth/usage`, {
-      headers: {
-        authorization: `Bearer ${typeof this.config.authToken === 'function' ? this.config.authToken() : this.config.authToken}`,
-        'anthropic-beta': 'oauth-2025-04-20',
-        'content-type': 'application/json',
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) throw new Error(`usage endpoint answered HTTP ${res.status}`);
-    return parseAnthropicUsage(await res.json());
-  }
 }
 
 function codexWindowLabel(minutes: number | undefined, fallback: string): string {

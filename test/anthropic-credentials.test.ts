@@ -35,7 +35,7 @@ describe('bare token', () => {
     await expect(creds.refresh()).rejects.toThrow(/no refresh token/);
     creds.setToken('sk-ant-oat01-def');
     expect(creds.currentToken()).toBe('sk-ant-oat01-def');
-    expect(await creds.resolver()({ forceRefresh: true })).toEqual({ token: 'sk-ant-oat01-def' });
+    expect(await creds.resolver()({ forceRefresh: true })).toEqual({ token: 'sk-ant-oat01-def', tag: '1' });
   });
 
   test('an empty token is refused', () => {
@@ -158,7 +158,7 @@ describe('resolver', () => {
     const path = tmpFile({ accessToken: 'a', refreshToken: 'r' });
     const { fetchImpl, calls } = fakeFetch(() => Response.json({ access_token: 'b', expires_in: 10 }));
     const manual = new AnthropicOAuthCredentials({ credentialsFile: path, fetchImpl });
-    expect(await manual.resolver()({ forceRefresh: true })).toEqual({ token: 'a' });
+    expect(await manual.resolver()({ forceRefresh: true })).toEqual({ token: 'a', tag: '0' });
     expect(calls.length).toBe(0);
     const auto = new AnthropicOAuthCredentials({ credentialsFile: path, fetchImpl, autoRefresh: true });
     expect(await auto.tokenResolver()({ forceRefresh: false })).toBe('a');
@@ -179,5 +179,32 @@ describe('probe', () => {
     const err = await creds.probe().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProbeError);
     expect((err as ProbeError).status).toBe(401);
+  });
+
+  test('a Retry-After, in seconds or as a date, is honoured: no request until it has passed, or another token is in place', async () => {
+    let now = Date.parse('2026-12-01T10:00:00Z');
+    let retryAfter = '120';
+    let status = 429;
+    const { fetchImpl, calls } = fakeFetch(() => new Response('{}', { status, headers: { 'retry-after': retryAfter } }));
+    const creds = new AnthropicOAuthCredentials({ token: 'tok', fetchImpl, now: () => now });
+    await expect(creds.probe()).rejects.toThrow('usage endpoint answered HTTP 429');
+    const early = await creds.probe().catch((e: unknown) => e);
+    expect((early as ProbeError).message).toContain('asked not to be read before 2026-12-01T10:02:00.000Z');
+    expect((early as ProbeError).status).toBeUndefined();
+    now += 119_000;
+    await expect(creds.probe()).rejects.toThrow('asked not to be read');
+    expect(calls).toHaveLength(1);
+
+    now += 1_000;
+    retryAfter = 'Tue, 01 Dec 2026 11:00:00 GMT';
+    await expect(creds.probe()).rejects.toThrow('HTTP 429');
+    now = Date.parse('2026-12-01T10:59:59Z');
+    await expect(creds.probe()).rejects.toThrow('asked not to be read');
+    expect(calls).toHaveLength(2);
+
+    status = 200;
+    creds.setToken('other');
+    await creds.probe();
+    expect(calls).toHaveLength(3);
   });
 });

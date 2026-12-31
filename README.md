@@ -681,11 +681,13 @@ No recipe change is needed — any `anthropic` recipe works. When
 beta header (merged with any `agent.anthropicBetas`) and prepends the Claude
 Code identity block the subscription endpoint requires ahead of the recipe's
 system prompt. Usage draws down the subscription's 5-hour and weekly windows
-rather than per-token billing; the TUI status line and WebUI show them. When
-the quota meter already has a reading that shows a spent window, a 429 parks
-the agent until the window resets instead of retrying; without a reading
-(e.g. the first 429 in a headless run with no viewer, or an unreadable usage
-endpoint) it follows the normal retry path.
+rather than per-token billing; the TUI status line and WebUI show them, with
+their age once they are ten minutes old. The numbers come with every model
+answer, so the host doesn't poll Anthropic's usage endpoint: it reads that only
+when you ask, with Re-check or another credential action. A 429 on a spent
+window says so itself and parks the agent until the window resets instead of
+retrying; one without the numbers (a gateway can drop them) follows the normal
+retry path.
 
 A `claude setup-token` credential cannot be rotated by the host: when it
 expires or is rejected, the host raises an `auth-rejected` alert whose only
@@ -774,7 +776,7 @@ No `OPENAI_API_KEY` is used for this provider. Use
 `/fast on` or `/fast off` at runtime. Connectome requests Codex's Fast tier and
 warns if the service reports that it fell back to Standard; Fast mode consumes
 subscription credits at a higher rate when applied. Quota windows are shown
-the same way as for the Claude subscription. See
+as for the Claude subscription, but are polled while a UI is open. See
 [`docs/subscription-transport.md`](docs/subscription-transport.md).
 
 On any subscription credential (Anthropic OAuth or Codex) the host names what

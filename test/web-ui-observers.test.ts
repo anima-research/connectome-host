@@ -1059,6 +1059,7 @@ describe('scope filters', () => {
 
     const quota = {
       subscription: true, provider: 'anthropic', fetchedAt: 1, error: text, blockedUntil: null, parked: false,
+      now: 2, fromAnswers: true, gateway: true, missing: 'not-sent',
       windows: [{ key: 'five_hour', label: '5h', utilization: 10, resetsAt: 1, model: 'a-model', advisory: false }],
     };
     expect(JSON.parse(JSON.stringify(keepNamedStrings(quota, QUOTA_STRINGS)))).toEqual({ ...quota, error: '' });

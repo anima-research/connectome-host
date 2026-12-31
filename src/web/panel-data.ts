@@ -714,12 +714,17 @@ function hostHoldActive(app: PanelAppRef): boolean | null {
 
 export async function buildQuotaSnapshot(app: PanelAppRef): Promise<Record<string, unknown>> {
   if (!app.quotaMeter) return { subscription: app.subscriptionUnmetered === true, windows: [] };
+  // Reads nothing at the provider on a meter fed by model answers.
   const snapshot = await app.quotaMeter.refresh();
   return {
     subscription: true,
     provider: app.quotaMeter.provider,
     windows: snapshot?.windows ?? [],
     fetchedAt: snapshot?.fetchedAt ?? 0,
+    now: Date.now(),
+    ...(snapshot?.fromAnswers ? { fromAnswers: true } : {}),
+    ...(snapshot?.gateway ? { gateway: true } : {}),
+    ...(snapshot?.missing !== undefined ? { missing: snapshot.missing } : {}),
     ...(snapshot?.error !== undefined ? { error: snapshot.error } : {}),
     blockedUntil: app.quotaMeter.blockedUntil(app.recipe.agent.model) ?? null,
     parked: hostHoldActive(app),
