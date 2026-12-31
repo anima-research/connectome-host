@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { ModuleContext, ToolCall, ToolResult, TraceEvent, ToolDefinition } from '@animalabs/agent-framework';
 import { AgentFramework, type Module } from '@animalabs/agent-framework';
+import { ALERT_KINDS } from '../src/modules/notice-home.js';
+import { DEFAULT_TIERS } from '../src/modules/notices-module.js';
 import { Membrane, MockAdapter } from '@animalabs/membrane';
 import { AutobiographicalStrategy } from '@animalabs/context-manager';
 import { homeBindingKey, type NoticeHomeConfig } from '../src/notice-home-config.js';
@@ -2076,4 +2078,22 @@ test('R1-5: a child named framework ends only its own incidents', async () => {
   expect(j.records.filter((r: any) => r.phase === 'subject-ended').map((r: any) => [r.incidentId, r.outcome.state]))
     .toEqual([25104, 25105].map(at => [observed(j, at).incidentId, 'sent']));
   expect(j.records.at(-1).tracking.activeIncidents.map((a: any) => a.id)).toEqual(frameworkIds);
+});
+
+test('an account refusal is posted under its own kind, not as an unknown one, and closes on its clear (#768)', async () => {
+  const h = await harness();
+  h.alert('account-refused', 'anthropic refuses the account: its API usage limit is reached; access returns 2026-12-09T00:00:00.000Z', 3400); await h.settle();
+  let j = await journal(h.dir);
+  const refused = observed(j, 3400);
+  expect(refused).toMatchObject({ phase: 'incident', kind: 'account-refused' });
+  expect(j.records.some((r: any) => r.kind === 'unknown-alert-kind')).toBe(false);
+  expect(JSON.stringify(h.calls)).toContain('incident: account-refused');
+  expect(JSON.stringify(h.calls)).not.toContain('unknown-alert-kind');
+  h.alert('account-refused-clear', 'can respond again', 3401); await h.settle();
+  j = await journal(h.dir);
+  expect(j.active.some((a: any) => a.id === refused.incidentId)).toBe(false);
+});
+
+test('every kind the notices module tiers is one the home posts under its own name', () => {
+  for (const kind of Object.keys(DEFAULT_TIERS)) expect(ALERT_KINDS).toContain(kind);
 });
