@@ -11,6 +11,9 @@ export const HOST_STOPPING = 'the host is stopping, so it starts no session swit
 export async function switchSessionSteps<F extends FailedSetupFramework>(
   app: { stopping?: boolean; switching?: boolean; switchSettled?: Promise<{ madeStopFailed: boolean }> },
   steps: {
+    /** What the switched-to framework will need that can be known now, before anything stops: a throw here
+     *  refuses the switch while the current session still runs (#784 R2-1). */
+    check?(): void;
     stopOld(): Promise<void>;
     make(onCleanupStopFailed: () => void): Promise<F>;
     install(next: F): Promise<void> | void;
@@ -25,6 +28,7 @@ export async function switchSessionSteps<F extends FailedSetupFramework>(
   let settled!: (outcome: { madeStopFailed: boolean }) => void;
   app.switchSettled = new Promise((resolve) => { settled = resolve; });
   try {
+    steps.check?.();
     await steps.stopOld();
     if (app.stopping) return false;
     let next: F;

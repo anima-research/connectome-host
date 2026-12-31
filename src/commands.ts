@@ -75,6 +75,8 @@ interface AppContext {
   stopping?: boolean;
   switching?: boolean;
   switchSession(id: string): Promise<unknown>;
+  /** Throws, by its sentence, when the files a switched-to framework reads can't be read now (#784 R2-1). */
+  switchCheck?(): void;
 }
 
 export type { Line };
@@ -926,6 +928,13 @@ function handleSessionNew(app: AppContext, name?: string): CommandResult {
   if (app.stopping) return hostStopping;
   const running = stillRunning(app);
   if (running) return running;
+  // Before the session is made and marked active: a switch the new framework's files would refuse leaves no
+  // session behind that the running framework isn't (#784 R2-1).
+  try {
+    app.switchCheck?.();
+  } catch (err) {
+    return { lines: [{ text: `No session made: ${err instanceof Error ? err.message : String(err)}`, style: 'system' }] };
+  }
   const session = app.sessionManager.createSession(name);
   resetBranchState(app.branchState);
 

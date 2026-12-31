@@ -38,6 +38,18 @@ test('a switch with the host running stops the old framework, makes the new one 
   expect(calls).toEqual(['stopOld', 'make', 'install']);
 });
 
+test('R2-1 (#784): a check that throws refuses the switch before anything stops, and the next switch may run', async () => {
+  const app = {};
+  const { calls, steps } = recorder();
+  const checked = { ...steps, check: () => { throw new Error('the agent overlay /x isn\'t valid JSON'); } };
+  await expect(switchSessionSteps(app, checked)).rejects.toThrow('the agent overlay /x isn\'t valid JSON');
+  expect(calls).toEqual([]);
+  expect((app as { switching?: boolean }).switching).toBe(false);
+  expect(await (app as { switchSettled?: Promise<{ madeStopFailed: boolean }> }).switchSettled).toEqual({ madeStopFailed: false });
+  await switchSessionSteps(app, steps);
+  expect(calls).toEqual(['stopOld', 'make', 'install']);
+});
+
 test('a switch asked for once the host is stopping is refused, and stops nothing', async () => {
   const app = { stopping: true };
   const { calls, steps } = recorder();
