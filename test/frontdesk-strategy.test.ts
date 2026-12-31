@@ -330,6 +330,17 @@ describe('compression instruction', () => {
     expect(instr).toContain('packet retry constants');
     expect(instr).toContain('Preserve verbatim');
   });
+
+  test('a question cut to 200 characters doesn\'t split a surrogate pair', () => {
+    const s = makeStrategy();
+    const instructionFor = (text: string) => {
+      const q = msg('User', text);
+      s.pub_updateSalience(makeStore([q]));
+      return s.pub_compressionInstruction([q], 2000);
+    };
+    expect(instructionFor(`${'x'.repeat(199)}😀?`)).toContain(`"${'x'.repeat(199)}…"`);
+    expect(instructionFor(`${'x'.repeat(198)}😀?`)).toContain(`"${'x'.repeat(198)}😀…"`);
+  });
 });
 
 describe('chunk boundary hint (topic-aware chunking via the base seam)', () => {

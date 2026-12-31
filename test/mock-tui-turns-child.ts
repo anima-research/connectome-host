@@ -92,7 +92,7 @@ function fakeFramework(name: string) {
       for (const listener of [...listeners]) listener({ type, agentName: 'agent', ...extra });
     },
     getAllModules: () => (scenario === 'compression-hold' ? [fleet]
-      : ['subagents', 'subagent-exhausted', 'numbered-fork-failed', 'numbered-fork-exhausted', 'numbered-fork-failed-then-exhausted', 'numbered-fork-failed-then-started', 'fork-figures', 'fork-figures-reversed', 'fleet-parents'].includes(scenario) ? [subagents] : []),
+      : scenario.startsWith('status-line-') || ['subagents', 'subagent-exhausted', 'numbered-fork-failed', 'numbered-fork-exhausted', 'numbered-fork-failed-then-exhausted', 'numbered-fork-failed-then-started', 'fork-figures', 'fork-figures-reversed', 'fleet-parents'].includes(scenario) ? [subagents] : []),
     getAllAgents: () => (scenario === 'subagents' ? [{ name: 'agent' }, { name: 'spawn-1' }]
       : scenario.startsWith('async-branch') ? [{ name: 'agent', state: { status: 'idle' }, getContextManager: contextManager }]
       : [{ name: 'agent' }]),
@@ -159,8 +159,17 @@ const second = fakeFramework('second');
 const sessions = [{ id: 's1', name: 'first' }, { id: 's2', name: 'other' }];
 let active = sessions[0];
 let endSwitch!: (outcome: 'switched' | 'failed') => void;
+/** In `status-line-…`, how often the TUI has asked a model for a status line. */
+let statusCalls = 0;
 const app = {
-  membrane: {},
+  membrane: scenario.startsWith('status-line-') ? {
+    async complete(request: { messages: Array<{ content: Array<{ text: string }> }> }) {
+      statusCalls++;
+      // Anthropic refuses half a surrogate pair (#839).
+      if (!request.messages[0]!.content[0]!.text.isWellFormed()) throw new Error('no low surrogate in string');
+      return { content: [{ type: 'text', text: 'counting the ledgers' }] };
+    },
+  } : {},
   recipe: { name: 'tui-turns-test', agent: { name: 'agent' } },
   credentials: { provider: 'anthropic', snapshot: () => ({ kind: 'ok' }) },
   branchState: { checkpoints: new Map() },
@@ -489,6 +498,19 @@ async function play(): Promise<void> {
     await pressed(() => mockInput.pressArrow('down'), 'Down');
     await pressed(() => mockInput.pressArrow('down'), 'Down');
     await pressed(() => mockInput.pressEnter(), 'Enter');
+    await step('fleet');
+  } else if (scenario.startsWith('status-line-')) {
+    await until(async () => (await frame()).includes('Session: first'), 'initial render');
+    first.send('inference:started');
+    if (scenario === 'status-line-window') {
+      // The odd unit at the end starts the last 10,000 units inside an emoji.
+      first.send('inference:tokens', { content: `${'😀'.repeat(6000)}.`, blockType: 'text' });
+    } else {
+      // With the 10 units of `{"query":"`, the emoji's halves are the input's 200th and 201st.
+      first.send('inference:tool_calls_yielded', { calls: [{ name: 'search', input: { query: `${'x'.repeat(189)}😀` } }] });
+    }
+    await pressed(() => mockInput.pressTab(), 'Tab');
+    await until(() => statusCalls > 0, 'the status line to be asked for');
     await step('fleet');
   } else if (scenario === 'repeated-failures') {
     const sub = 'spawn-web-1700000000000';

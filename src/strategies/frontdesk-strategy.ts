@@ -190,7 +190,7 @@ export class FrontdeskStrategy extends AutobiographicalStrategy {
       if (this.salientSourceIds.has(m.id)) {
         const text = this.bodyTextBlocks(m).join('\n').trim().replace(/\s+/g, ' ');
         if (text) {
-          openQuestions.push(text.length > 200 ? `${text.slice(0, 200)}…` : text);
+          openQuestions.push(text.length > 200 ? `${text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '')}…` : text);
         }
       }
     }
