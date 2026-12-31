@@ -5,14 +5,14 @@ import { join } from 'node:path';
 import { AgentFramework } from '@animalabs/agent-framework';
 import type { Module, ToolCall } from '@animalabs/agent-framework';
 import { Membrane, MockAdapter, NativeFormatter } from '@animalabs/membrane';
-import { SubagentModule } from '../src/modules/subagent-module.js';
+import { SubagentModule, setMonotonicNowForTests } from '../src/modules/subagent-module.js';
 
 type Internal = {
   rateLimitCooldownMs: number;
   retryBackoffMs: number;
   onRateLimitHit(): Promise<void>;
   asyncHandles: Map<string, { promise: Promise<unknown> }>;
-  activeSubagents: Map<string, { lastActivityAt: number; status: string }>;
+  activeSubagents: Map<string, { lastActivityAt: number; lastActivityMono: number; status: string }>;
   cancellationHandles: Map<string, unknown>;
   liveSubagents: Map<string, { frameworkAgentName: string }>;
   callIdIndex: Map<string, string>;
@@ -535,7 +535,7 @@ describe('the stop', () => {
     const spy = spyOn(console, 'error').mockImplementation((...args: unknown[]) => { lines.push(args.join(' ')); });
     try {
       const never = new Promise<never>(() => {});
-      const ended = await internal(h.subagent).withTimeout(never, 'scout', 'spawn', 50, Date.now() + 50, () => { throw new Error('boom'); })
+      const ended = await internal(h.subagent).withTimeout(never, 'scout', 'spawn', 50, performance.now() + 50, () => { throw new Error('boom'); })
         .then(() => 'resolved', (e: Error) => e.message);
       expect(ended).toBe('its time limit of 50 ms ran out');
       expect(lines).toContain('[subagent] scout: stopping the run at its time limit failed: boom');
@@ -638,7 +638,7 @@ describe('concurrency slots', () => {
       const stopped: unknown[] = [];
       const stop = sub.stopRun.bind(sub);
       sub.stopRun = (agent) => { stopped.push(agent); stop(agent); };
-      sub.activeSubagents.get('spawn-zombie')!.lastActivityAt = Date.now() - 200_000;
+      sub.activeSubagents.get('spawn-zombie')!.lastActivityMono = performance.now() - 200_000;
       expect(sub.reclaimZombieSlots()).toBe(1);
       expect(stopped).toHaveLength(1);
       expect((await outcome(h, 'zombie')).text).toContain(ZOMBIE_LABEL);
@@ -658,7 +658,7 @@ describe('concurrency slots', () => {
       expect((await h.subagent.handleToolCall(fork('scout', { sync: true }))).success).toBe(true);
       await h.subagent.handleToolCall(spawn('scout'));
       await until(() => h.running('scout'));
-      sub.activeSubagents.get('spawn-scout')!.lastActivityAt = Date.now() - 200_000;
+      sub.activeSubagents.get('spawn-scout')!.lastActivityMono = performance.now() - 200_000;
       expect(sub.reclaimZombieSlots()).toBe(1);
       expect((await outcome(h, 'scout')).text).toContain(ZOMBIE_LABEL);
       await until(() => h.subagent.getConcurrencyStatus().active === 0);
@@ -675,7 +675,7 @@ describe('concurrency slots', () => {
       const first = sub.acquireSlot('spawn', 100);
       const second = sub.acquireSlot('spawn', 10_000);
       expect(h.subagent.getConcurrencyStatus()).toMatchObject({ active: 1, queued: 2 });
-      sub.activeSubagents.get('spawn-zombie')!.lastActivityAt = Date.now() - 200_000;
+      sub.activeSubagents.get('spawn-zombie')!.lastActivityMono = performance.now() - 200_000;
       const got = await first;
       expect(h.subagent.getConcurrencyStatus()).toMatchObject({ active: 1, queued: 1 });
       sub.releaseSlot(got.slot);
@@ -983,7 +983,7 @@ describe('a cancel reaches the whole run', () => {
       const sub = internal(h.subagent);
       await h.subagent.handleToolCall(spawn('scout'));
       await until(() => waits.length === 1);
-      sub.activeSubagents.get('spawn-scout')!.lastActivityAt = Date.now() - 200_000;
+      sub.activeSubagents.get('spawn-scout')!.lastActivityMono = performance.now() - 200_000;
       expect(sub.reclaimZombieSlots()).toBe(1);
       expect((await outcome(h, 'scout')).text).toBe(`${ZOMBIE_LABEL} (no output yet)`);
       expect(waits).toEqual([{ ms: 5000, endedBy: 'cancel' }]);
@@ -1645,7 +1645,7 @@ describe('a name means one subagent until its result has come back', () => {
       const sub = internal(h.subagent);
       await h.subagent.handleToolCall(spawn('scout'));
       await until(() => reached);
-      sub.activeSubagents.get('spawn-scout')!.lastActivityAt = Date.now() - 200_000;
+      sub.activeSubagents.get('spawn-scout')!.lastActivityMono = performance.now() - 200_000;
       expect(sub.reclaimZombieSlots()).toBe(1);
       await until(() => delivered.requests.length === 1);
       expect(delivered.messages.at(-1)).toContain(ZOMBIE_LABEL);
@@ -1808,5 +1808,45 @@ describe('the fleet status a parent reads', () => {
       h.subagent.cancelSubagent('scout');
       await h.cleanup();
     }
+  }, 20_000);
+});
+
+describe('durations are measured on a monotonic clock, not the wall clock (#781)', () => {
+  const realNow = Date.now;
+  afterEach(() => { Date.now = realNow; setMonotonicNowForTests(); });
+
+  test('a wall-clock step forward past the limit neither times out a running spawn nor eats its retry', async () => {
+    let attempts = 0;
+    const h = await harness({ maxRetries: 1 }, async () => {
+      attempts++;
+      if (attempts === 1) {
+        await sleep(50);
+        // The clock steps a minute forward while the first attempt runs, then the attempt fails in a way a retry answers.
+        Date.now = () => realNow() + 60_000;
+        throw new Error('503 overloaded');
+      }
+      return { speech: 'ok', toolCallsCount: 0 };
+    });
+    internal(h.subagent).retryBackoffMs = 0;
+    try {
+      await h.subagent.handleToolCall(spawn('scout', { timeoutMs: 5_000 }));
+      expect(await outcome(h, 'scout')).toEqual({ ok: true, text: 'ok' });
+      expect(attempts).toBe(2);
+    } finally { await h.cleanup(); }
+  }, 20_000);
+
+  test('a wall-clock step forward past the zombie threshold reclaims nothing; the same step of the monotonic clock does', async () => {
+    const h = await harness({ maxConcurrent: 2, maxRetries: 0 }, () => new Promise(() => { }));
+    try {
+      const sub = internal(h.subagent);
+      await h.subagent.handleToolCall(spawn('idle'));
+      await until(() => h.running('idle'));
+      Date.now = () => realNow() + 200_000;
+      expect(sub.reclaimZombieSlots()).toBe(0);
+      const mono = performance.now();
+      setMonotonicNowForTests(() => mono + 200_000);
+      expect(sub.reclaimZombieSlots()).toBe(1);
+      expect((await outcome(h, 'idle')).text).toContain(ZOMBIE_LABEL);
+    } finally { await h.cleanup(); }
   }, 20_000);
 });
