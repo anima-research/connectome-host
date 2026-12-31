@@ -44,6 +44,13 @@ describe('readers that answer "what did someone say" leave stored injections out
     expect(summary.split('\n')).toEqual(['user: row 1', 'alice: row 2', 'user: row 3', 'alice: row 4', 'user: row 5', 'alice: row 6']);
   });
 
+  test('session naming\'s cut keeps a character whole', () => {
+    const summaryOf = (text: string) => namingSummary([{ participant: 'user', content: [{ type: 'text', text }] }]);
+    expect(summaryOf(`${'x'.repeat(199)}😀 more`)).toBe(`user: ${'x'.repeat(199)}`);
+    expect(summaryOf(`${'x'.repeat(198)}😀 more`)).toBe(`user: ${'x'.repeat(198)}😀`);
+    expect(summaryOf('x'.repeat(300))).toBe(`user: ${'x'.repeat(200)}`);
+  });
+
   test('a subagent whose last act was a tool call doesn\'t report a stored injection as its answer', () => {
     const mod = new SubagentModule({ provider: 'mock' });
     const extract = (mod as unknown as { extractLastAssistantText: (cm: unknown) => string }).extractLastAssistantText.bind(mod);
