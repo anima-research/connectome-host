@@ -685,7 +685,8 @@ gateway/key, a copy of the compiled request from `llm-calls`):
 1. **Replay at the live envelope**: `stream: true`, production `max_tokens`, real
    tool definitions. A `max_tokens: 200` replay is a false pass.
 2. **Diff first** — last passing payload vs first refusing. Sudden onset ⇒ discrete
-   cause; "diffuse" must be earned.
+   cause; "diffuse" must be earned. Set `LLM_CALLS_KEEP_GB=all` before you restart
+   the resident meanwhile: a start can delete the log with the passing one.
 3. **Split by region** before bisecting: summaries-only vs head+tail vs full.
 4. **Rank by size**; test the largest objects.
 5. **Mass-matched controls** — every removal arm needs an equal-or-larger control
