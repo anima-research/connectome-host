@@ -1,10 +1,11 @@
 import { describe, test, expect, afterAll } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MockAdapter, type ProviderRequest } from '@animalabs/membrane';
+import * as agentFramework from '@animalabs/agent-framework';
 import { mockAdapterConfig } from '../src/mock-provider.js';
 import { validateRecipe } from '../src/recipe.js';
 
@@ -165,6 +166,47 @@ describe('the host builds its mock from agent.mock', () => {
     } finally {
       if (!closed) child.kill('SIGKILL');
       await done;
+    }
+  }, 60_000);
+
+  // Until the installed agent-framework throws FrameworkStartRefusal (anima-research/agent-framework#1108), the host
+  // can't tell such a refusal from a bug, and this test would only report that.
+  const frameworkRefusals = 'FrameworkStartRefusal' in agentFramework;
+  test.skipIf(!frameworkRefusals)("a start the framework refuses (an agent registry file that can't be read) is printed by its sentence, with no stack (#809)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mock-registry-'));
+    const recipePath = join(dir, 'recipe.json');
+    const recipe = {
+      name: 'Registry',
+      agent: { name: 'agent', provider: 'mock', systemPrompt: 'mock' },
+      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false },
+    };
+    writeFileSync(recipePath, JSON.stringify(recipe));
+    const run = (): Promise<{ code: number | null; err: string }> => new Promise((resolve) => {
+      const child = spawn(process.execPath, [INDEX_PATH, recipePath], { cwd: dir, env: { ...process.env, DATA_DIR: join(dir, 'data') }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let err = '';
+      child.stderr!.on('data', (c: Buffer) => { err += c.toString('utf-8'); });
+      child.on('close', (code) => resolve({ code, err }));
+      child.stdin!.end();
+    });
+    try {
+      // A first start makes the session and its registry file; the second meets the file emptied, as a write cut
+      // short leaves it.
+      expect((await run()).code).toBe(0);
+      const sessions = join(dir, 'data', 'sessions');
+      const [id] = readdirSync(sessions);
+      const registry = join(sessions, id!, 'recovery', 'dendrite-registry.json');
+      expect(existsSync(registry)).toBe(true);
+      writeFileSync(registry, '');
+      const { code, err } = await run();
+      const refused = err.includes(`the agent registry (${registry}) can't be read`) && err.includes('The framework doesn\'t start without it');
+      // The reason is printed: in the sentence (agent-framework#1109) or on the line after it (refusalLines).
+      const reason = /JSON Parse error|Unexpected end of JSON/.test(err);
+      const stack = /^\s+at /m.test(err);
+      const fatal = err.includes('Fatal error:');
+      const output = code === 1 && refused && reason && !stack && !fatal ? '' : `stderr (tail):\n${err.slice(-3000)}`;
+      expect({ code, refused, reason, stack, fatal, output }).toEqual({ code: 1, refused: true, reason: true, stack: false, fatal: false, output: '' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 });
