@@ -30,6 +30,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { asOwnRow, OperatorActionError, type Agent, type AgentFramework, type OperatorRequester } from '@animalabs/agent-framework';
+import type { JsStore } from '@animalabs/chronicle';
 import { type ContextManager, type MessageMetadata } from '@animalabs/context-manager';
 import type { Recipe } from './recipe.js';
 import type { CredentialActionId, CredentialState } from './credential-state.js';
@@ -74,7 +75,7 @@ interface AppContext {
   } | null;
   stopping?: boolean;
   switching?: boolean;
-  thinkingRefusalIn?(store: string | null): string | null;
+  thinkingRefusalIn?(store: string | JsStore | null): string | null;
   switchSession(id: string): Promise<unknown>;
 }
 
@@ -220,6 +221,11 @@ function movedNothing(err: unknown): Line {
  * branch's and that `/checkout <branch>` runs the refresh again (a switch
  * to the branch the store is on re-initializes every agent's context and
  * re-materializes the mount).
+ *
+ * A branch where the recipe's agent.thinking would have every turn refused
+ * (thinkingRefusalIn) is refused, unless the branch the store is on is one
+ * too: nothing is lost by leaving that. A rollback's branch is known only
+ * once made, so after one the settings module alerts instead.
  */
 function switchStore(
   app: AppContext,
@@ -231,7 +237,11 @@ function switchStore(
   const framework = app.framework;
   const from = framework.getStore().currentBranch().name;
   return Promise.resolve()
-    .then(() => framework.switchBranch(target, { requester, note }))
+    .then(() => {
+      const refusal = thinkingRefusalOn(app, target);
+      if (refusal !== null) throw new Error(refusal);
+      return framework.switchBranch(target, { requester, note });
+    })
     .then(
       (): CommandResult => ({ lines: [{ text: words.done, style: 'system' }], branchChanged: true }),
       (err: unknown): CommandResult => {
@@ -249,6 +259,14 @@ function switchStore(
         return { lines: [{ text: `${words.failed}: ${message}`, style: 'system' }, movedNothing(err)] };
       },
     );
+}
+
+function thinkingRefusalOn(app: AppContext, target: string): string | null {
+  const store = app.framework.getStore();
+  if (!app.thinkingRefusalIn || app.thinkingRefusalIn(store) !== null) return null;
+  const refusal = app.thinkingRefusalIn(store.view(target));
+  return refusal && `branch ${target}'s saved reasoning_enabled setting is off, so every turn there would be refused, and so would the next ` +
+    `start. ${refusal} After that and a restart, /checkout ${target} goes there.`;
 }
 
 /**
@@ -929,7 +947,9 @@ function sessionThinkingRefusal(app: AppContext, store: string | null): CommandR
   try {
     const refusal = app.thinkingRefusalIn?.(store) ?? null;
     if (refusal === null) return null;
-    text = `${refusal} With this recipe the host opens only a session whose saved reasoning_enabled setting is on.`;
+    text = store === null
+      ? `A new session starts with reasoning_enabled off, so this recipe can't open one: ${refusal}`
+      : `${refusal} With this recipe the host opens only a session whose saved reasoning_enabled setting is on.`;
   } catch (error) {
     text = `Its store couldn't be read: ${error instanceof Error ? error.message : String(error)}`;
   }

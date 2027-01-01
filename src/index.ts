@@ -54,6 +54,7 @@ import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
 import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin, resolveCodexHome } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
 import { SettingsModule, savedReasoningEnabled } from './modules/settings-module.js';
+import type { JsStore } from '@animalabs/chronicle';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
 import { resolve, join, basename } from 'node:path';
 import { appendFile, mkdir, stat, rename } from 'node:fs/promises';
@@ -203,8 +204,9 @@ interface AppContext {
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;
   onFrameworkReplaced?: () => void;
-  /** Why no session with this store (null: a new session) can take the recipe's agent.thinking, or null if it can. */
-  thinkingRefusalIn(store: string | null): string | null;
+  /** Why a session with this store (a path, an open handle on its branch, or null for a new session) can't take the
+   *  recipe's agent.thinking, or null if it can. Absent where the model takes it. */
+  thinkingRefusalIn?(store: string | JsStore | null): string | null;
 
   switchSession(id: string): Promise<boolean>;
 }
@@ -1093,6 +1095,8 @@ async function main() {
     process.exit(1);
   }
 
+  const refusedBudget = budgetThinkingRefusal(recipe, resolveModel(recipe));
+  const budgetRefusal = refusedBudget && refusedBudget + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe));
   const settingsModule = new SettingsModule(recipe.agent.thinking?.effort, {
     note: own.note,
     resident: () => agentName,
@@ -1112,7 +1116,7 @@ async function main() {
         },
       });
     },
-  });
+  }, budgetRefusal);
 
   // One JSONL call log per process lifetime.
   const llmLogPath = join(
@@ -1297,9 +1301,7 @@ async function main() {
   sessionManager.migrateIfNeeded();
 
   // A session whose saved reasoning_enabled is on sends adaptive thinking in place of the recipe's budget.
-  const refusedBudget = budgetThinkingRefusal(recipe, resolveModel(recipe));
-  const budgetRefusal = refusedBudget && refusedBudget + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe));
-  const thinkingRefusalIn = (store: string | null): string | null =>
+  const thinkingRefusalIn = (store: string | JsStore | null): string | null =>
     budgetRefusal === undefined
       || (store !== null && modelAcceptsAdaptiveThinking(resolveModel(recipe)) && savedReasoningEnabled(store))
       ? null
@@ -1420,7 +1422,7 @@ async function main() {
     credentials,
     subscriptionUnmetered: !!codexGate,
     extensionWork,
-    thinkingRefusalIn,
+    ...(budgetRefusal === undefined ? {} : { thinkingRefusalIn }),
 
     async switchSession(id: string) {
       const newStorePath = sessionManager.getStorePath(id);

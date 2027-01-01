@@ -262,7 +262,8 @@ describe('a real host start', () => {
     const started = await start(`/session new two\n/session switch ${off.id}\n/session switch ${unread.id}\nhello\n/session switch ${other.id}\nhello\n`);
     expect(started.code, started.output).toBe(0);
     expect(started.output).toContain('The host starts because this session\'s saved reasoning_enabled setting is on');
-    expect(started.output.match(/Not switched, and the session that runs goes on\. \[fit\] Recipe agent\.thinking has no type/g)).toHaveLength(2);
+    expect(started.output).toContain("Not switched, and the session that runs goes on. A new session starts with reasoning_enabled off, so this recipe can't open one: " + REFUSED);
+    expect(started.output).toContain(`Not switched, and the session that runs goes on. ${REFUSED}`);
     expect(started.output).toContain('Not switched, and the session that runs goes on. Its store couldn\'t be read: ');
     expect(started.output.match(/Session switched\./g)).toHaveLength(1);
     expect(started.output.match(/pong/g)).toHaveLength(2);
@@ -270,5 +271,46 @@ describe('a real host start', () => {
     const sessions = new SessionManager(data());
     expect(sessions.listSessions().map((session) => session.id).sort()).toEqual([off.id, unread.id, other.id, on.id].sort());
     expect(sessions.getActiveSession()!.id).toBe(other.id);
+  }, 2 * START_LIMIT_MS);
+
+  const puppet = (input: object) => `/puppet agent_settings ${JSON.stringify(input)}\n`;
+
+  test('keeps the agent from turning reasoning_enabled off, by an update, a reset of it and a reset of everything', async () => {
+    saveReasoning(true);
+    const started = await start([
+      puppet({ action: 'update', reasoning_enabled: false }),
+      puppet({ action: 'reset', settings: ['reasoning_enabled'] }),
+      puppet({ action: 'reset' }),
+    ].join('') + 'hello\n');
+    expect(started.code, started.output).toBe(0);
+    expect(started.output).toContain("The reasoning settings weren't changed: reasoning_enabled has to stay on");
+    expect(started.output.match(/puppet agent: agent_settings → ok/g)).toHaveLength(2);
+    expect(inStore((store) => store.getStateJson('modules/settings/state'))).toMatchObject({ reasoning: { enabled: true } });
+    expect(started.output).toContain('pong');
+    expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
+  }, START_LIMIT_MS);
+
+  test('refuses a checkout of a branch where the setting is off, and after a rollback to before it was on says how to turn it on', async () => {
+    saveReasoning(false);
+    const earlier = await start('hello\nhello\n/history\n', { thinking: { enabled: true, type: 'adaptive' } });
+    expect(earlier.code, earlier.output).toBe(0);
+    const before = /\[([^\]]+)\] agent: pong/.exec(earlier.output)![1]!;
+    inStore((store) => store.createBranch('off'));
+    saveReasoning(true);
+    inStore((store) => store.createBranch('on'));
+    api.thinking.length = 0;
+    const started = await start([
+      '/checkout off', '/checkout on', `/branchto ${before}`, '/checkout off', '/checkout on', `/branchto ${before}`,
+      puppet({ action: 'update', reasoning_enabled: true }).trim(), 'hello',
+    ].join('\n') + '\n');
+    expect(started.code, started.output).toBe(0);
+    expect(started.output).toContain(`Checkout failed: branch off's saved reasoning_enabled setting is off, so every turn there would be refused, and so would the next start. ${REFUSED}`);
+    // From a branch where turns are refused already, the operator can go anywhere.
+    expect(started.output).toContain('Switched to branch off.');
+    expect(started.output.match(/Switched to branch on\./g)).toHaveLength(2);
+    expect(started.output.match(/\[settings\] The store is now on a branch whose saved reasoning_enabled setting is off/g)).toHaveLength(3);
+    expect(started.output.match(/\[settings\] reasoning_enabled is on again/g)).toHaveLength(2);
+    expect(started.output).toContain('pong');
+    expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
   }, 2 * START_LIMIT_MS);
 });
