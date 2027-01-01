@@ -662,8 +662,9 @@ const thinkingShape = {
    * 'enabled'. With thinking on, the start refuses either type on a model
    * Anthropic's Models API says doesn't take it, except on Fable and Mythos.
    * It lets 'enabled' pass with the anthropic-xml formatter and with a budget
-   * under 1,024, which send none, and warns instead where the session's saved
-   * reasoning_enabled sends adaptive thinking in its place. */
+   * under 1,024 once it is kept 1,024 below maxTokens, which send none, and
+   * warns instead where the session's saved reasoning_enabled sends adaptive
+   * thinking in its place. */
   type: oneOf(['enabled', 'adaptive']).optional(),
   /** 'summarized' returns readable reasoning summaries in `thinking`;
    * 'omitted' returns empty text + signature only. Models 4.7+ default
