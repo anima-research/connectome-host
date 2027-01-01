@@ -63,7 +63,7 @@ export interface CredentialSource {
   expiresAt?(): number | undefined;
   /** Only 401/403 count as an auth verdict: an inference-only token answers
    *  429 on the usage endpoint. */
-  probe?(): Promise<void>;
+  probe?(options?: { ignoreWait?: boolean }): Promise<void>;
   currentToken?(): string | undefined;
   writeBack?(): void;
 }
@@ -268,7 +268,8 @@ export class CredentialMonitor {
       this.meterVerdict = {
         kind: 'quota-spent',
         message: `${this.source.provider} subscription quota spent (${labels.join(', ')}) — ` +
-          (until !== undefined ? `resets ${new Date(until).toISOString()}` : 'reset time not reported'),
+          (until !== undefined ? `resets ${new Date(until).toISOString()}` : 'reset time not reported') +
+          (snapshot.gateway ? ' (for the account that answered last through the gateway)' : ''),
         rotatable: this.source.canRefresh(),
         windows: labels,
         ...(until !== undefined ? { until } : {}),
@@ -413,7 +414,7 @@ export class CredentialMonitor {
         }
         case 'recheck': {
           if (this.unsaved !== undefined) this.source.writeBack?.();
-          await this.meter?.refresh();
+          await this.meter?.recheck();
           return done(...(await this.settle('re-checked', id)));
         }
         default:
@@ -438,7 +439,7 @@ export class CredentialMonitor {
       return [true, `${what}; not verified (no probe for ${this.source.provider}) — the next call will tell`];
     }
     try {
-      await this.source.probe();
+      await this.source.probe({ ignoreWait: id === 'refresh' });
       if (this.state.kind.startsWith('auth-')) this.settleAfterAuth();
       return [true, `${what}; credential verified`];
     } catch (err) {

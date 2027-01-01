@@ -7,9 +7,10 @@ import { AnswerQuotaMeter, behindGateway, parseAnthropicRateLimitHeaders } from 
 import { anthropicSubscription } from '../src/anthropic-subscription.js';
 import { CredentialMonitor } from '../src/credential-state.js';
 import { LoggingAnthropicAdapter } from '../src/logging-adapter.js';
-import { formatQuotaReadout, quotaProviderHold, type QuotaWindow } from '../src/quota-meter.js';
+import { formatQuotaReadout, parseAnthropicUsage, parseCodexRateLimits, quotaProviderHold, type QuotaWindow } from '../src/quota-meter.js';
 import { buildQuotaSnapshot, type PanelAppRef } from '../src/web/panel-data.js';
 import { quotaOld, quotaReadout, quotaWindowNote, quotaWorst } from '../src/web/quota-text.js';
+import { quotaTitle, windowTone } from '../web/src/quota';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -35,11 +36,15 @@ const rateLimit = (): Error => Object.assign(new Error("This request would excee
 function meterAt(options: { gateway?: boolean } = {}) {
   const clock = { now: T0, tag: '0' };
   const meter = new AnswerQuotaMeter({ now: () => clock.now, credentialTag: () => clock.tag, ...options });
-  const answer = (windows: Record<string, [string?, number?, string?]>, tag = clock.tag, model = 'claude-fable-5-2', answered = true): void =>
+  const answer = (windows: Record<string, [string?, number?, string?]>, tag = clock.tag, model = 'claude-fable-5-2',
+    answered = Object.values(windows).every(([, , status]) => status !== 'rejected')): void =>
     meter.observe(parseAnthropicRateLimitHeaders(unified(windows)), tag, answered, model);
   const shown = (): string | null => formatQuotaReadout(meter.getSnapshot(), clock.now);
-  return { clock, meter, answer, shown };
+  const hold = (model?: string) => quotaProviderHold(meter, () => model, () => clock.now)(rateLimit(), 'agent');
+  return { clock, meter, answer, shown, hold };
 }
+
+const GW = " · gateway's last account";
 
 describe('parseAnthropicRateLimitHeaders', () => {
   test('reads the 5-hour, weekly and model-scoped windows; utilization is a fraction, reset is epoch seconds', () => {
@@ -74,8 +79,10 @@ describe('parseAnthropicRateLimitHeaders', () => {
     expect(parseAnthropicRateLimitHeaders(unified({ '5h': ['lots', T0], '7d': ['', T0], '1d': ['-1'], '2d': [undefined, T0] }))).toEqual([]);
     expect(parseAnthropicRateLimitHeaders({ ...unified({ '5h': ['0.5'] }), 'anthropic-ratelimit-unified-5h-reset': 'soon' }))
       .toEqual([{ key: '5h', label: '5h', utilization: 50 }]);
+    expect(parseAnthropicRateLimitHeaders({ ...unified({ '5h': ['0.5'] }), 'anthropic-ratelimit-unified-5h-reset': '100000000000000' }))
+      .toEqual([{ key: '5h', label: '5h', utilization: 50 }]);
     expect(parseAnthropicRateLimitHeaders(unified({ '5h': [undefined, T0, 'rejected'] })))
-      .toEqual([{ key: '5h', label: '5h', utilization: 100, resetsAt: T0, spent: true }]);
+      .toEqual([{ key: '5h', label: '5h', resetsAt: T0, spent: true }]);
   });
 });
 
@@ -117,7 +124,7 @@ describe('AnswerQuotaMeter', () => {
     const alerts: string[] = [];
     const monitor = new CredentialMonitor({ source: { provider: 'anthropic', canRefresh: () => false }, quotaMeter: meter, alert: (kind) => alerts.push(kind) });
     const at = Date.now() + 80;
-    meter.observe([{ key: '7d', label: 'weekly', utilization: 100, resetsAt: at }], '0');
+    meter.observe([{ key: '7d', label: 'weekly', utilization: 100, resetsAt: at }], '0', false);
     expect(monitor.snapshot().kind).toBe('quota-spent');
     while (Date.now() < at + 2_000 && monitor.snapshot().kind !== 'ok') await new Promise((r) => setTimeout(r, 10));
     expect(alerts).toEqual(['quota-spent', 'quota-spent-clear']);
@@ -223,7 +230,7 @@ describe('AnswerQuotaMeter', () => {
   });
 
   test('answers without the headers: said so when nothing is known, else the last numbers go on ageing', () => {
-    const { clock, meter, answer, shown } = meterAt({ gateway: true });
+    const { clock, meter, answer, shown } = meterAt();
     meter.observe([], '0', false);
     expect(shown()).toBe('quota: with the next answer');
     answer({});
@@ -258,29 +265,61 @@ describe('behind a gateway', () => {
     for (let i = 0; i < 3; i++) {
       answer('claude-fable-5-2', 429, { '7d': ['0.5', soon, 'allowed'], '7d_oi': ['1', soon, 'rejected'], '5h': ['0.2', soon] });
       answer('claude-opus-5-6', 200, { '7d': ['0.3', soon, 'allowed'] });
-      expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe('30% weekly | 100% fable wk');
+      expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe(`30% weekly | 100% fable wk${GW}`);
     }
     expect(alerts).toEqual(['quota-spent']);
     answer('claude-fable-5-2', 200, { '7d': ['0.3', soon, 'allowed'] });
-    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe('30% weekly');
+    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe(`30% weekly${GW}`);
     expect(alerts).toEqual(['quota-spent', 'quota-spent-clear']);
     monitor.dispose();
     quotaMeter.dispose();
   });
 
   test("account-wide windows are those of the account that answered last, never two accounts' side by side", () => {
-    const { clock, meter, answer, shown } = meterAt({ gateway: true });
-    const hold = () => quotaProviderHold(meter, undefined, () => clock.now)(rateLimit(), 'agent');
+    const { meter, answer, shown, hold } = meterAt({ gateway: true });
     answer({ '7d': ['0.2', T0 + 2 * DAY], '7d_oi': ['0.9', T0 + 2 * DAY], '5h': ['0.3', T0 + 4 * HOUR] });
     answer({ '7d': ['1', T0 + 5 * DAY, 'rejected'], '5h': ['0.1'] });
-    expect(shown()).toBe('100% weekly | 10% 5h');
+    expect(shown()).toBe(`100% weekly | 10% 5h${GW}`);
     expect(meter.getSnapshot().windows.find((w) => w.label === '5h')).not.toHaveProperty('resetsAt');
     expect(meter.getSnapshot().gateway).toBe(true);
     expect(hold()?.holdMs).toBe(10 * MINUTE);
     answer({ '7d': ['0.2', T0 + 5 * DAY, 'allowed'] });
-    expect(shown()).toBe('20% weekly');
+    expect(shown()).toBe(`20% weekly${GW}`);
     expect(hold()).toBeUndefined();
     meter.dispose();
+  });
+
+  test("an answer without the headers drops the last account's windows, a spent one's alert and hold with them, and keeps only other models'", () => {
+    const { clock, meter, answer, shown, hold } = meterAt({ gateway: true });
+    const alerts: string[] = [];
+    const monitor = new CredentialMonitor({ source: { provider: 'anthropic', canRefresh: () => false }, quotaMeter: meter, alert: (kind) => alerts.push(kind) });
+    answer({ '7d': ['1', T0 + 3 * DAY, 'rejected'], '5h': ['0.4', T0 + HOUR], '7d_oi': ['0.2', T0 + DAY] });
+    expect(hold()).toBeDefined();
+    meter.observe([], '0', false, 'claude-opus-5-6');
+    expect(meter.spentWindows()).toHaveLength(1);
+    clock.now += MINUTE;
+    answer({}, '0', 'claude-opus-5-6');
+    expect(shown()).toBe(`20% fable wk${GW}`);
+    expect(hold()).toBeUndefined();
+    expect(monitor.snapshot().kind).toBe('ok');
+    expect(alerts).toEqual(['quota-spent', 'quota-spent-clear']);
+    answer({});
+    expect(meter.getSnapshot()).toMatchObject({ windows: [], missing: 'not-sent' });
+    monitor.dispose();
+    meter.dispose();
+  });
+
+  test('the alert says whose quota it is', () => {
+    for (const gateway of [true, false]) {
+      const { meter, answer } = meterAt({ gateway });
+      const messages: string[] = [];
+      const monitor = new CredentialMonitor({ source: { provider: 'anthropic', canRefresh: () => false }, quotaMeter: meter, alert: (_kind, message) => messages.push(message) });
+      answer({ '7d': ['1', T0 + DAY, 'rejected'] });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]!.includes('the account that answered last through the gateway')).toBe(gateway);
+      monitor.dispose();
+      meter.dispose();
+    }
   });
 });
 
@@ -301,6 +340,31 @@ describe('the spent-quota hold', () => {
     meter.dispose();
   });
 
+  test('takes its reset and its reason from the windows it is made on, not from an older refusal', () => {
+    const { clock, meter, answer, hold } = meterAt();
+    const fable = 'claude-fable-5-2';
+    answer({ '7d_oi': ['1', T0 + 4 * DAY, 'rejected'] });
+    clock.now += HOUR + MINUTE;
+    expect(hold(fable)).toBeUndefined();
+    answer({ '5h': ['1', undefined, 'rejected'] });
+    expect(hold(fable)?.reason).toBe('anthropic subscription quota spent (5h); reset time not reported');
+    clock.now += 31 * MINUTE;
+    expect(hold(fable)).toBeUndefined();
+    answer({ '7d': ['1', T0 + DAY, 'rejected'] });
+    expect(hold(fable)?.reason).toBe(`anthropic subscription quota spent (weekly); resets ${new Date(T0 + DAY).toISOString()}`);
+    meter.dispose();
+  });
+
+  test('every agent parked on one refusal asks at the end of the trust, unless a 429 renews it first', () => {
+    const { clock, answer, meter, hold } = meterAt();
+    answer({ '7d': ['1', T0 + 3 * DAY, 'rejected'] });
+    clock.now += HOUR;
+    expect([hold(), hold(), hold()]).toEqual([undefined, undefined, undefined]);
+    answer({ '7d': ['1', T0 + 3 * DAY, 'rejected'] });
+    expect(hold()).toBeDefined();
+    meter.dispose();
+  });
+
   test('behind a gateway, lasts one slice: another account may be free', () => {
     const { clock, meter, answer } = meterAt({ gateway: true });
     const hold = quotaProviderHold(meter, undefined, () => clock.now);
@@ -309,6 +373,95 @@ describe('the spent-quota hold', () => {
     expect(hold(rateLimit(), 'agent')).toBeUndefined();
     meter.dispose();
   });
+});
+
+describe('a successful answer', () => {
+  const both: Array<[string, Record<string, [string?, number?, string?]>]> = [
+    ['past 100% without a status', { '5h': ['1.03', T0 + 4 * HOUR] }],
+    ['with a window refused in a call that went through', { '5h': ['1', T0 + 4 * HOUR, 'rejected'] }],
+  ];
+  for (const [name, windows] of both) {
+    test(`${name}: not spent, no alert, and a throttle 429 isn't held`, () => {
+      const { clock, meter, answer, shown, hold } = meterAt();
+      const monitor = new CredentialMonitor({ source: { provider: 'anthropic', canRefresh: () => false }, quotaMeter: meter, alert: () => {} });
+      answer({ '5h': ['1', T0 + 4 * HOUR, 'rejected'] });
+      expect(monitor.snapshot().kind).toBe('quota-spent');
+      clock.now += MINUTE;
+      answer(windows, '0', 'claude-fable-5-2', true);
+      expect(shown()).toBe(windows['5h']![0] === '1' ? '100% 5h' : '103% 5h');
+      expect(monitor.snapshot().kind).toBe('ok');
+      expect(hold()).toBeUndefined();
+      monitor.dispose();
+      meter.dispose();
+    });
+  }
+
+  test('at 100% does not hide a later refusal that gives no status either', () => {
+    const { clock, answer, hold, meter } = meterAt();
+    const full = { '5h': ['1', T0 + 4 * HOUR] } as Record<string, [string?, number?, string?]>;
+    answer(full, clock.tag, 'claude-fable-5-2', true);
+    expect(hold()).toBeUndefined();
+    clock.now += 2 * MINUTE;
+    answer(full, clock.tag, 'claude-fable-5-2', false);
+    expect(meter.spentWindows().map((w) => w.label)).toEqual(['5h']);
+    expect(hold()?.reason).toContain('5h');
+  });
+
+  test("ends the spent state of its model's windows it doesn't name, and of no other model's", () => {
+    const { clock, meter, answer, shown } = meterAt();
+    answer({ '7d': ['1', T0 + DAY, 'rejected'], '7d_oi': ['1', T0 + DAY, 'rejected'] });
+    answer({ '5h': ['0.2', T0 + HOUR] }, '0', 'claude-opus-5-6');
+    expect(meter.spentWindows('claude-opus-5-6')).toHaveLength(1);
+    clock.now += MINUTE;
+    answer({ '5h': ['0.2', T0 + HOUR] }, '0', 'claude-opus-5-6');
+    expect(meter.spentWindows('claude-opus-5-6')).toEqual([]);
+    expect(meter.spentWindows('claude-fable-5-2').map((w) => w.label)).toEqual(['fable wk']);
+    expect(shown()).toBe('100% weekly | 100% fable wk | 20% 5h');
+    meter.dispose();
+  });
+});
+
+describe('a refusal without a percent', () => {
+  test('keeps the last percent of the same window run, and reads as refused when there is none', () => {
+    const { clock, meter, answer, shown, hold } = meterAt();
+    answer({ '7d': ['0.9', T0 + DAY, 'allowed'] });
+    answer({ '7d': [undefined, T0 + DAY, 'rejected'] });
+    expect(shown()).toBe('90% weekly');
+    expect(hold()?.reason).toContain('weekly');
+    answer({ '7d': ['0.95', T0 + DAY, 'allowed'] });
+    expect(meter.spentWindows()).toHaveLength(1);
+    answer({ '7d': [undefined, T0 + 8 * DAY, 'rejected'] });
+    expect(shown()).toBe('refused weekly');
+    const q = { subscription: true, windows: meter.getSnapshot().windows, now: clock.now };
+    expect(quotaWorst(q)).toBe(100);
+    expect(quotaTitle(q)).toContain('weekly: refused · resets');
+    expect(hold()?.reason).toContain('weekly');
+    clock.now += MINUTE;
+    answer({ '7d': [undefined, T0 + 8 * DAY, 'allowed'] });
+    expect(shown()).toBe('quota: not reported');
+    meter.dispose();
+  });
+
+  test('a low percent it keeps is not shown in the colour of a calm window', () => {
+    const { clock, meter, answer } = meterAt();
+    answer({ '7d': ['0.5', T0 + DAY, 'allowed'] });
+    answer({ '7d': [undefined, T0 + DAY, 'rejected'] });
+    expect(windowTone(meter.getSnapshot().windows[0]!, clock.now)).toBe('text-rose-400');
+    meter.dispose();
+  });
+});
+
+test('a reset outside the range of dates is unknown: the alert and the hold still work', () => {
+  const { meter, hold } = meterAt();
+  const monitor = new CredentialMonitor({ source: { provider: 'anthropic', canRefresh: () => false }, quotaMeter: meter, alert: () => {} });
+  const headers = { ...unified({ '7d': ['1', undefined, 'rejected'] }), 'anthropic-ratelimit-unified-7d-reset': '100000000000000' };
+  meter.observe(parseAnthropicRateLimitHeaders(headers), '0', false, 'claude-fable-5-2');
+  expect(hold()?.reason).toContain('reset time not reported');
+  expect(monitor.snapshot().message).toContain('reset time not reported');
+  expect(parseAnthropicUsage({ seven_day: { utilization: 100, resets_at: 1e14 } })[0]).not.toHaveProperty('resetsAt');
+  expect(parseCodexRateLimits({ rateLimits: { primary: { usedPercent: 100, resetsAt: 1e14 } } })[0]).not.toHaveProperty('resetsAt');
+  monitor.dispose();
+  meter.dispose();
 });
 
 describe('quota text', () => {
@@ -327,6 +480,52 @@ describe('quota text', () => {
     expect(quotaReadout({ windows: [at('5h', 10, 10 * MINUTE)], now: T0 })).toBe('10% 5h · 10 min ago');
     expect(quotaReadout({ windows: [at('5h', 10, 3 * DAY)], now: T0 })).toBe('10% 5h · 3 d ago');
     expect(quotaOld({ windows: [at('weekly', 1, 0), at('5h', 10, HOUR)], now: T0 })).toBe(false);
+  });
+});
+
+describe("an operator's re-check", () => {
+  const spentUsage = { seven_day: { utilization: 100, resets_at: new Date(T0 + 3 * DAY).toISOString() }, five_hour: { utilization: 100, resets_at: new Date(T0 + HOUR * 4).toISOString() } };
+  const usageAnswers: Array<[string, () => Response]> = [
+    ['says 100%', () => Response.json(spentUsage)],
+    ['is refused', () => new Response('{}', { status: 429, headers: { 'retry-after': '600' } })],
+  ];
+  for (const [name, usage] of usageAnswers) {
+    test(`lets the next slice ask when the usage read ${name}, and that call's refusal holds again`, async () => {
+      const clock = { now: T0 };
+      const { credentials, quotaMeter, adapter } = anthropicSubscription({
+        token: 'fake', now: () => clock.now, fetchImpl: (async () => usage()) as unknown as typeof fetch,
+      });
+      const monitor = new CredentialMonitor({ source: credentials, quotaMeter, alert: () => {}, now: () => clock.now });
+      const hold = () => quotaProviderHold(quotaMeter, undefined, () => clock.now)(rateLimit(), 'agent');
+      const refuse = () => adapter.onRateLimitHeaders!({
+        model: 'claude-opus-5-6', status: 429, credentialTag: credentials.tag(),
+        headers: unified({ '7d': ['1', T0 + 3 * DAY, 'rejected'], '5h': ['0.9', T0 + 4 * HOUR, 'allowed'] }),
+      });
+      refuse();
+      expect(hold()?.holdMs).toBe(10 * MINUTE);
+      clock.now += 5 * MINUTE;
+      await monitor.runAction('recheck');
+      expect(monitor.snapshot().kind).toBe('quota-spent');
+      clock.now += 5 * MINUTE;
+      expect(hold()).toBeUndefined();
+      refuse();
+      expect(hold()?.holdMs).toBe(10 * MINUTE);
+      monitor.dispose();
+      quotaMeter.dispose();
+    });
+  }
+
+  test("a usage read without a status doesn't renew a window the headers refused", () => {
+    const { clock, meter, answer } = meterAt();
+    answer({ '7d': ['1', T0 + DAY, 'rejected'] });
+    clock.now += 50 * MINUTE;
+    meter.observe([{ key: 'seven_day', label: 'weekly', utilization: 101, resetsAt: T0 + DAY }], '0', false);
+    expect(meter.getSnapshot().windows).toMatchObject([{ utilization: 101, spent: true, readAt: T0 }]);
+    clock.now += 10 * MINUTE;
+    expect(meter.holdWindows()).toEqual([]);
+    meter.observe([{ key: 'seven_day', label: 'weekly', utilization: 40, resetsAt: T0 + DAY }], '0', false);
+    expect(meter.spentWindows()).toEqual([]);
+    meter.dispose();
   });
 });
 
@@ -415,7 +614,7 @@ describe('through the adapter, against a local server', () => {
     await adapter.complete(request);
     release();
     await old;
-    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe('5% weekly');
+    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe(`5% weekly${GW}`);
     quotaMeter.dispose();
   });
 
@@ -424,7 +623,7 @@ describe('through the adapter, against a local server', () => {
     const { seen, quotaMeter, monitor, alerts } = serve(() => reply({}), () => usage());
     await monitor.runAction('recheck');
     expect(seen.usageReads).toBe(1);
-    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe('13% weekly');
+    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe(`13% weekly${GW}`);
 
     usage = () => new Response('{}', { status: 429, headers: { 'retry-after': '3600' } });
     for (let i = 0; i < 4; i++) await monitor.runAction('recheck');
@@ -432,7 +631,7 @@ describe('through the adapter, against a local server', () => {
     expect(monitor.snapshot().kind).toBe('ok');
     expect(monitor.snapshot().lastAction?.message).toContain('asked not to be read before');
     expect(alerts).toEqual([]);
-    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe('13% weekly');
+    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe(`13% weekly${GW}`);
     quotaMeter.dispose();
   });
 
@@ -444,7 +643,7 @@ describe('through the adapter, against a local server', () => {
     await adapter.complete(request).catch(() => {});
     await monitor.runAction('set-token', { token: 'second' });
     expect(alerts).toEqual(['quota-spent', 'quota-spent-clear']);
-    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe('2% weekly');
+    expect(formatQuotaReadout(quotaMeter.getSnapshot())).toBe(`2% weekly${GW}`);
     quotaMeter.dispose();
   });
 });

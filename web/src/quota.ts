@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, on, onCleanup, onMount, type Accessor } from 'solid-js';
 import type { QuotaSnapshotData } from '@conhost/web/protocol';
-import { quotaWindowNote, quotaWindowOver, quotaPercent, quotaWorst } from '@conhost/web/quota-text';
+import { quotaWindowNote, quotaWindowOver, quotaLoad, quotaPercent, quotaWorst } from '@conhost/web/quota-text';
 
 /** How often the page asks its host. The host doesn't ask the provider in
  *  turn, unless it runs on a Codex subscription. */
@@ -102,7 +102,7 @@ function percentTone(percent: number): string {
 }
 
 export function windowTone(w: QuotaSnapshotData['windows'][number], now: number): string {
-  return quotaWindowOver(w, now) ? 'text-neutral-500' : percentTone(w.utilization);
+  return quotaWindowOver(w, now) ? 'text-neutral-500' : percentTone(quotaLoad(w));
 }
 
 export function quotaTone(q: QuotaSnapshotData): string {
@@ -121,7 +121,7 @@ export const QUOTA_GATEWAY_NOTE =
 export function quotaTitle(q: QuotaSnapshotData): string {
   const now = quotaNow(q);
   const lines = q.windows.map((w) =>
-    [`${w.label}: ${quotaPercent(w, now)} used`, quotaWindowNote(w, now)].filter(Boolean).join(' · '));
+    [`${w.label}: ${quotaPercent(w, now)}${w.utilization === undefined ? '' : ' used'}`, quotaWindowNote(w, now)].filter(Boolean).join(' · '));
   const status = quotaStatus(q);
   if (status) lines.push(status);
   if (q.gateway) lines.push(QUOTA_GATEWAY_NOTE);

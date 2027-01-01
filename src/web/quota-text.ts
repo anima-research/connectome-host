@@ -5,7 +5,7 @@
  */
 import type { QuotaSnapshotData } from './protocol.js';
 
-type Quota = Pick<QuotaSnapshotData, 'windows' | 'now'>;
+type Quota = Pick<QuotaSnapshotData, 'windows' | 'now' | 'gateway'>;
 type Window = QuotaSnapshotData['windows'][number];
 
 /** Numbers this old are shown with their age: other uses of the account may
@@ -31,7 +31,12 @@ export function quotaAge(ms: number): string {
 }
 
 export function quotaPercent(w: Window, now: number): string {
-  return quotaWindowOver(w, now) ? '–' : `${Math.floor(w.utilization)}%`;
+  if (quotaWindowOver(w, now)) return '–';
+  return w.utilization === undefined ? 'refused' : `${Math.floor(w.utilization)}%`;
+}
+
+export function quotaLoad(w: Window): number {
+  return w.spent ? Math.max(100, w.utilization ?? 0) : w.utilization ?? 0;
 }
 
 /** `13% weekly | 20% 5h`. An old window says how old: once at the end when
@@ -45,7 +50,7 @@ export function quotaReadout(q: Quota): string {
     const own = !shared && known.includes(w) && quotaWindowOld(w, now) ? ` (${quotaAge(now - w.readAt!)})` : '';
     return `${quotaPercent(w, now)} ${w.label}${own}`;
   });
-  return parts.join(' | ') + (shared ? ` · ${shared}` : '');
+  return parts.join(' | ') + (shared ? ` · ${shared}` : '') + (q.gateway ? " · gateway's last account" : '');
 }
 
 /** Every percent shown is old. */
@@ -55,11 +60,11 @@ export function quotaOld(q: Quota): boolean {
   return known.length > 0 && known.every((w) => quotaWindowOld(w, now));
 }
 
-/** The highest percent that is still known, among the windows that count. */
+/** The highest load that is still known, among the windows that count. */
 export function quotaWorst(q: Quota): number | undefined {
   const now = clock(q);
   const known = q.windows.filter((w) => !w.advisory && !quotaWindowOver(w, now));
-  return known.length > 0 ? Math.max(...known.map((w) => w.utilization)) : undefined;
+  return known.length > 0 ? Math.max(...known.map(quotaLoad)) : undefined;
 }
 
 /** One line on a window's reset, and on its age when it is known. */

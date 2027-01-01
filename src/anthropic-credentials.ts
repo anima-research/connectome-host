@@ -55,7 +55,7 @@ export class ProbeError extends Error {
   }
 }
 
-const MAX_USAGE_WAIT_MS = 30 * 24 * 60 * 60_000;
+const MAX_USAGE_WAIT_MS = 60 * 60_000;
 
 /** A Retry-After header (seconds, or an HTTP date) as ms from `now`. */
 function retryAfterMs(value: string | null, now: number): number {
@@ -209,8 +209,8 @@ export class AnthropicOAuthCredentials implements CredentialSource {
 
   /** The host's one read of the usage endpoint. Only an operator's action
    *  calls it: the quota comes with the answers to model calls. */
-  async probe(): Promise<void> {
-    if (this.now() < this.usageWaitUntil) {
+  async probe({ ignoreWait = false }: { ignoreWait?: boolean } = {}): Promise<void> {
+    if (!ignoreWait && this.now() < this.usageWaitUntil) {
       throw new ProbeError(`the usage endpoint asked not to be read before ${new Date(this.usageWaitUntil).toISOString()}`);
     }
     const tag = this.tag();

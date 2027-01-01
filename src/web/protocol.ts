@@ -366,13 +366,15 @@ export interface QuotaSnapshotData {
   windows: Array<{
     key: string;
     label: string;
-    /** Percent used, 0–100. */
-    utilization: number;
+    /** Percent used, 0–100. Absent when calls were refused on the window and
+     *  no percent is known. */
+    utilization?: number;
     /** Epoch ms. */
     resetsAt?: number;
     model?: string;
     advisory?: boolean;
-    /** The provider's own word on whether calls are refused on the window. */
+    /** Whether calls are refused on the window, by the provider's own status
+     *  or by its having answered one. */
     spent?: boolean;
     /** Epoch ms the window was reported, on a host with `fromAnswers`. */
     readAt?: number;

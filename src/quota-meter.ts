@@ -6,8 +6,9 @@ export interface QuotaWindow {
   key: string;
   /** Short label for a status line: `5h`, `weekly`, `opus wk`. */
   label: string;
-  /** Percent of the window used, 0–100 (may exceed 100 on overage). */
-  utilization: number;
+  /** Percent of the window used, 0–100 (may exceed 100 on overage). Absent
+   *  when the provider refused calls on the window and never gave a percent. */
+  utilization?: number;
   /** Epoch ms at which the window resets, when the provider says. */
   resetsAt?: number;
   /** Set on a model-scoped window (`opus`, `sonnet`, ...): it constrains only
@@ -16,8 +17,9 @@ export interface QuotaWindow {
   /** Shown, but never grounds for a hold: whether it constrains this
    *  credential is not known. */
   advisory?: boolean;
-  /** The provider's own word on whether calls are refused on this window. It
-   *  wins over the percent: a plan with extra usage goes on past 100%. */
+  /** Whether calls are refused on this window, by the provider's own status or
+   *  by its having answered one. It wins over the percent: a plan with extra
+   *  usage goes on past 100%. */
   spent?: boolean;
   /** Epoch ms this window was reported, on a meter fed by model answers: an
    *  answer needn't report every window, so each has its own age. */
@@ -50,6 +52,7 @@ export interface QuotaSource {
 }
 
 const EXHAUSTED_PCT = 100;
+const MAX_DATE_MS = 8.64e15;
 const MIN_REFRESH_INTERVAL_MS = 30_000;
 const WATCH_INTERVAL_MS = 60_000;
 const BLOCKED_INTERVAL_MS = 5 * 60_000;
@@ -61,6 +64,14 @@ export interface QuotaMeterOptions {
   minRefreshIntervalMs?: number;
   watchIntervalMs?: number;
   blockedIntervalMs?: number;
+}
+
+export function isSpent(w: QuotaWindow): boolean {
+  return w.spent ?? (w.utilization ?? 0) >= EXHAUSTED_PCT;
+}
+
+export function constrains(w: QuotaWindow, model: string | undefined): boolean {
+  return !w.advisory && (w.model === undefined || (model !== undefined && model.toLowerCase().includes(w.model)));
 }
 
 export class QuotaMeter {
@@ -129,6 +140,10 @@ export class QuotaMeter {
     return this.inFlight;
   }
 
+  recheck(): Promise<QuotaSnapshot | null> {
+    return this.refresh();
+  }
+
   watch(): () => void {
     this.watchers++;
     void this.refresh();
@@ -153,15 +168,13 @@ export class QuotaMeter {
   }
 
   spentWindows(model?: string): QuotaWindow[] {
-    return (this.getSnapshot()?.windows ?? []).filter((w) =>
-      (w.spent ?? w.utilization >= EXHAUSTED_PCT) && !w.advisory
-      && (w.model === undefined || (model !== undefined && model.toLowerCase().includes(w.model))));
+    return (this.getSnapshot()?.windows ?? []).filter((w) => isSpent(w) && constrains(w, model));
   }
 
-  /** Whether the reading that shows `model` spent is recent enough to hold an
-   *  agent on. A polled one is. */
-  holdsOn(_model?: string): boolean {
-    return true;
+  holdWindows(model?: string): QuotaWindow[] {
+    const now = this.now();
+    return this.spentWindows(model).filter((w) =>
+      w.resetsAt === undefined ? this.spentWithUnknownReset(model) : w.resetsAt > now);
   }
 
   private floorRemainingMs(): number {
@@ -190,7 +203,7 @@ export class QuotaMeter {
     if (this.disposed) return;
     const now = this.now();
     const spent = (this.snapshot?.windows ?? []).some((w) =>
-      w.utilization >= EXHAUSTED_PCT && !w.advisory && (w.resetsAt === undefined || w.resetsAt > now));
+      isSpent(w) && !w.advisory && (w.resetsAt === undefined || w.resetsAt > now));
     const interval = this.watchers > 0 ? this.watchIntervalMs : spent ? this.blockedIntervalMs : 0;
     if (interval <= 0) return;
     this.timer = setTimeout(() => void this.refresh(), Math.max(interval, this.floorRemainingMs()));
@@ -226,16 +239,17 @@ export function quotaProviderHold(
     // The framework names the failing agent's own model when it can (a
     // subconscious may run a different one than the recipe's agent).
     const model = context?.model ?? modelFor(agentName);
-    if (!meter.holdsOn(model)) return undefined;
-    const until = meter.blockedUntil(model);
-    const spent = meter.spentWindows(model).map((w) => w.label);
-    if (until === undefined) {
-      if (!meter.spentWithUnknownReset(model)) return undefined;
+    const windows = meter.holdWindows(model);
+    if (windows.length === 0) return undefined;
+    const spent = windows.map((w) => w.label);
+    const resets = windows.flatMap((w) => w.resetsAt ?? []);
+    if (resets.length === 0) {
       return {
         holdMs: MAX_HOLD_SLICE_MS,
         reason: `${meter.provider} subscription quota spent (${spent.join(', ')}); reset time not reported`,
       };
     }
+    const until = Math.max(...resets);
     return {
       holdMs: Math.max(1_000, Math.min(MAX_HOLD_SLICE_MS, until - now())),
       reason: `${meter.provider} subscription quota spent (${spent.join(', ')}); resets ${new Date(until).toISOString()}`,
@@ -247,8 +261,12 @@ function num(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+export function epochSecondsToMs(seconds: number | undefined): number | undefined {
+  return seconds !== undefined && Math.abs(seconds * 1000) <= MAX_DATE_MS ? seconds * 1000 : undefined;
+}
+
 function isoToMs(value: unknown): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value * 1000 : undefined;
+  if (typeof value === 'number') return value > 0 ? epochSecondsToMs(value) : undefined;
   if (typeof value !== 'string') return undefined;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : undefined;
@@ -332,12 +350,12 @@ export function parseCodexRateLimits(result: unknown): QuotaWindow[] {
     const pct = num(rec.usedPercent);
     if (pct === undefined) continue;
     const minutes = num(rec.windowDurationMins);
-    const resetsAt = num(rec.resetsAt);
+    const resetsAt = epochSecondsToMs(num(rec.resetsAt));
     windows.push({
       key: minutes !== undefined ? `${minutes}m` : slot,
       label: codexWindowLabel(minutes, slot),
       utilization: pct,
-      ...(resetsAt !== undefined ? { resetsAt: resetsAt * 1000 } : {}),
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
     });
   }
   return windows.sort((a, b) => (parseInt(b.key, 10) || 0) - (parseInt(a.key, 10) || 0));

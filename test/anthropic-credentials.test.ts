@@ -5,6 +5,7 @@ const realOpenSync = fs.openSync;
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnthropicOAuthCredentials, ProbeError, CLAUDE_CODE_OAUTH_CLIENT_ID } from '../src/anthropic-credentials.js';
+import { CredentialMonitor } from '../src/credential-state.js';
 
 type Call = { url: string; init: RequestInit };
 
@@ -206,5 +207,38 @@ describe('probe', () => {
     creds.setToken('other');
     await creds.probe();
     expect(calls).toHaveLength(3);
+  });
+
+  test('a Retry-After is honoured for an hour at most', async () => {
+    let now = Date.parse('2026-12-01T10:00:00Z');
+    const { fetchImpl, calls } = fakeFetch(() => new Response('{}', { status: 429, headers: { 'retry-after': '2592000' } }));
+    const creds = new AnthropicOAuthCredentials({ token: 'tok', fetchImpl, now: () => now });
+    await expect(creds.probe()).rejects.toThrow('HTTP 429');
+    now += 60 * 60_000 - 1;
+    await expect(creds.probe()).rejects.toThrow('asked not to be read before 2026-12-01T11:00:00.000Z');
+    now += 1;
+    await expect(creds.probe()).rejects.toThrow('HTTP 429');
+    expect(calls).toHaveLength(2);
+  });
+
+  test('the check after "Refresh token" ignores that wait, a re-check honours it', async () => {
+    let usageStatus = 429;
+    const path = tmpFile({ accessToken: 'a', refreshToken: 'r' });
+    const { fetchImpl, calls } = fakeFetch(({ url }) => url.endsWith('/api/oauth/usage')
+      ? new Response('{}', { status: usageStatus, headers: { 'retry-after': '600' } })
+      : Response.json({ access_token: 'b', refresh_token: 'r2', expires_in: 36_000 }));
+    const creds = new AnthropicOAuthCredentials({ credentialsFile: path, fetchImpl });
+    const monitor = new CredentialMonitor({ source: creds, alert: () => {} });
+    const usageReads = () => calls.filter(({ url }) => url.endsWith('/api/oauth/usage')).length;
+    await monitor.runAction('recheck');
+    monitor.observeError({ type: 'auth', message: 'invalid bearer' });
+    usageStatus = 200;
+    await monitor.runAction('recheck');
+    expect(usageReads()).toBe(1);
+    expect(monitor.snapshot().kind).toBe('auth-rejected');
+    await monitor.runAction('refresh');
+    expect(usageReads()).toBe(2);
+    expect(monitor.snapshot().kind).toBe('ok');
+    monitor.dispose();
   });
 });
