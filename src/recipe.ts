@@ -17,7 +17,7 @@ import { isAbsolute, resolve } from 'node:path';
 import type { ClockConfig } from '@animalabs/agent-framework';
 import { ENV_REFERENCE, readRecipeDocument, substituteEnvVars, type RecipeDocument, type RecipeSourceBase } from './recipe-document.js';
 export { readRecipeDocument, substituteEnvVars, type RecipeDocument } from './recipe-document.js';
-import { recipeFit, type RecipeFit } from './recipe-fit.js';
+import { effectiveMaxTokens, recipeFit, type RecipeFit } from './recipe-fit.js';
 import { validateRecipe, type Recipe, type RecipeAgent, type RecipeConversations, type RecipeModules, type RecipeOrigin } from './recipe-schema.js';
 export {
   unknownRecipeKeys, validateRecipe, type Recipe, type RecipeAgent, type RecipeAutoContinue, type RecipeCodeExecution,
@@ -223,6 +223,32 @@ export function adaptiveThinkingRefusal(recipe: Recipe, model: string): string |
     `(read ${read.readAt}), so every call would be refused. ${wayOut}`;
 }
 
+/** The opposite mismatch: agent.thinking asks a thinking budget (type
+ *  "enabled", which membrane also reads a missing type as) of a model the
+ *  Models API says takes none, so every turn that carries it would be refused
+ *  with a 400. Undefined where the facts don't say so, or where membrane sends
+ *  nothing from the block. The agent's reasoning_enabled setting can replace
+ *  the block on the wire, which the caller weighs: it lives in the store. */
+export function budgetThinkingRefusal(recipe: Recipe, model: string): string | undefined {
+  const thinking = recipe.agent.thinking;
+  if (!thinking?.enabled || thinking.type === 'adaptive') return undefined;
+  if (membraneBuildsNoThinkingFrom(model)) return undefined;
+  // Its requests end in an assistant prefill, which membrane sends with no thinking config.
+  if (recipe.agent.formatter === 'anthropic-xml') return undefined;
+  // Membrane's buildThinkingParam: 5000 without a budget, kept 1024 below maxTokens, and no config for one under 1024.
+  if (Math.min(thinking.budgetTokens ?? 5000, effectiveMaxTokens(recipe, model) - 1024) < 1024) return undefined;
+  const read = modelFacts(model);
+  if (read?.thinking?.enabled !== false) return undefined;
+  const wayOut = read.thinking.adaptive === true
+    ? 'Set agent.thinking.type to "adaptive", under which the model sizes its own thinking and budgetTokens isn\'t sent, or leave agent.thinking out.'
+    : read.thinking.adaptive === false
+      ? 'The API lists no adaptive thinking type for it either: leave agent.thinking out, or name a model that takes one.'
+      : 'Leave agent.thinking out, or name a model the API lists an "enabled" thinking type for.';
+  const asked = thinking.type === undefined ? 'agent.thinking has no type, which means "enabled"' : 'agent.thinking.type is "enabled"';
+  return `[fit] Recipe ${asked}, and Anthropic's Models API lists no "enabled" thinking type for ${model} ` +
+    `(read ${read.readAt}), so every turn would be refused. ${wayOut}`;
+}
+
 /** Membrane builds nothing from a recipe's thinking block for these ids: its
  *  isAlwaysThinkingModel (membrane src/membrane.ts) sends a config only for a
  *  binding control or a display setting. So the block can't be refused on their
@@ -233,13 +259,16 @@ export function membraneBuildsNoThinkingFrom(model: string): boolean {
 
 export function runningFit(recipe: Recipe, envModel: string | undefined): RecipeFit {
   const fit = recipeFit(recipe, recipeModel(recipe, envModel));
+  if (!fit.checked || fit.fits) return fit;
+  return { ...fit, refusal: fit.refusal + envModelNote(recipe, envModel) };
+}
+
+/** Where MODEL in the environment replaces the recipe's model, a refusal's sentence saying so. */
+export function envModelNote(recipe: Recipe, envModel: string | undefined): string {
   const own = recipeModel(recipe, undefined);
-  if (!envModel || envModel === own || !fit.checked || fit.fits) return fit;
+  if (!envModel || envModel === own) return '';
   const replaced = recipe.agent.model ? 'agent.model' : `its default, ${own}`;
-  return {
-    ...fit,
-    refusal: `${fit.refusal} ${envModel} is MODEL in the environment, which the host runs in place of ${replaced}.`,
-  };
+  return ` ${envModel} is MODEL in the environment, which the host runs in place of ${replaced}.`;
 }
 
 function refuseUnfit(recipe: Recipe, env: Record<string, string | undefined> = process.env): Recipe {

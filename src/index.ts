@@ -41,7 +41,7 @@ import {
   OpenAICompatibleAdapter,
   OpenRouterAdapter,
 } from '@animalabs/membrane';
-import { LoggingAnthropicAdapter, createOffPathRefusalCallback } from './logging-adapter.js';
+import { LoggingAnthropicAdapter, createOffPathRefusalCallback, modelAcceptsAdaptiveThinking } from './logging-adapter.js';
 import { recipeFormatter } from './recipe-formatter.js';
 import { gateOptionsFor } from './gate-options.js';
 import { heartbeatOptionsFor, withoutHeartbeatMcpl } from './heartbeat-options.js';
@@ -53,7 +53,8 @@ import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-t
 import { LoggingBedrockAdapter } from './logging-bedrock-adapter.js';
 import { CodexSubscriptionAdapter, codexGateAuth, parseCodexRequireExistingLogin, resolveCodexHome } from './codex-subscription-adapter.js';
 import { CallLedger } from './call-ledger.js';
-import { SettingsModule } from './modules/settings-module.js';
+import { SettingsModule, savedReasoningEnabled } from './modules/settings-module.js';
+import type { JsStore } from '@animalabs/chronicle';
 import { AgentFramework, WorkspaceModule, resolveTimeZone, HistoryModule, type Module } from '@animalabs/agent-framework';
 import { resolve, join, basename } from 'node:path';
 import { appendFile, mkdir, stat, rename } from 'node:fs/promises';
@@ -110,6 +111,8 @@ import { resolveAgentName } from './agent-name.js';
 import { generateSessionName, namingSummary } from './synesthete.js';
 import {
   adaptiveThinkingRefusal,
+  budgetThinkingRefusal,
+  envModelNote,
   type Recipe,
   DEFAULT_RECIPE,
   envText,
@@ -127,6 +130,7 @@ import {
   recipeModel,
   runningFit,
 } from './recipe.js';
+import { noteRecipeWarning } from './recipe-warnings.js';
 import { createBranchState, resetBranchState, handleExport, type BranchState } from './commands.js';
 import { buildFrameworkAgentConfig, membraneCachingOverride, autoContinueSupportWarning, codeExecutionOption, subagentModuleConfig, warnServerBoundModules, warnTransportSettings, warnUnknownDeniedTools, withHeartbeatNames } from './framework-agent-config.js';
 import { probeAccountBinding } from './thinking-binding-probe.js';
@@ -200,6 +204,9 @@ interface AppContext {
   switching?: boolean;
   switchSettled?: Promise<{ madeStopFailed: boolean }>;
   onFrameworkReplaced?: () => void;
+  /** Why a session with this store (a path, an open handle on its branch, or null for a new session) can't take the
+   *  recipe's agent.thinking, or null if it can. Absent where the model takes it. */
+  thinkingRefusalIn?(store: string | JsStore | null): string | null;
 
   switchSession(id: string): Promise<boolean>;
 }
@@ -1063,7 +1070,7 @@ async function main() {
   if (!fit.checked) console.log(fit.line);
   const adaptiveRefusal = adaptiveThinkingRefusal(recipe, resolveModel(recipe));
   if (adaptiveRefusal !== undefined) {
-    console.error(adaptiveRefusal + keptFactsNote(resolveModel(recipe)));
+    console.error(adaptiveRefusal + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe)));
     process.exit(1);
   }
   // Once per process, before the runtimes own stderr, and into their logs:
@@ -1088,6 +1095,8 @@ async function main() {
     process.exit(1);
   }
 
+  const refusedBudget = budgetThinkingRefusal(recipe, resolveModel(recipe));
+  const budgetRefusal = refusedBudget && refusedBudget + envModelNote(recipe, config.model) + keptFactsNote(resolveModel(recipe));
   const settingsModule = new SettingsModule(recipe.agent.thinking?.effort, {
     note: own.note,
     resident: () => agentName,
@@ -1107,7 +1116,7 @@ async function main() {
         },
       });
     },
-  });
+  }, budgetRefusal);
 
   // One JSONL call log per process lifetime.
   const llmLogPath = join(
@@ -1291,8 +1300,17 @@ async function main() {
   const sessionManager = new SessionManager(config.dataDir);
   sessionManager.migrateIfNeeded();
 
+  // A session whose saved reasoning_enabled is on sends adaptive thinking in place of the recipe's budget.
+  const thinkingRefusalIn = (store: string | JsStore | null): string | null =>
+    budgetRefusal === undefined
+      || (store !== null && modelAcceptsAdaptiveThinking(resolveModel(recipe)) && savedReasoningEnabled(store))
+      ? null
+      : budgetRefusal;
+
   let activeSession = sessionManager.getActiveSession();
   if (!activeSession) {
+    const refusal = thinkingRefusalIn(null);
+    if (refusal !== null) throw new StartRefusal(refusal);
     activeSession = sessionManager.createSession();
   }
 
@@ -1333,6 +1351,16 @@ async function main() {
       placesForTrial = placesOnTrial(current, () => trialPlaces(install.root));
       checkActiveStore(storePath, current, placesForTrial);
     }
+  }
+  // Before the extensions, the binding probe and the framework, whose setup
+  // writes to the session and adopts running fleet children: a refused start does none of that.
+  const thinkingRefusal = thinkingRefusalIn(storePath);
+  if (thinkingRefusal !== null) throw new StartRefusal(thinkingRefusal);
+  if (budgetRefusal !== undefined) {
+    const warning = 'The host starts because this session\'s saved reasoning_enabled setting is on, which sends adaptive thinking ' +
+      `in place of the recipe's. With it off, every turn is refused, and so is the next start: ${budgetRefusal}`;
+    console.warn(warning);
+    noteRecipeWarning(warning);
   }
   let appForAlerts: AppContext | null = null;
   const queuedAlerts: Array<[string, string, Record<string, unknown>]> = [];
@@ -1394,6 +1422,7 @@ async function main() {
     credentials,
     subscriptionUnmetered: !!codexGate,
     extensionWork,
+    ...(budgetRefusal === undefined ? {} : { thinkingRefusalIn }),
 
     async switchSession(id: string) {
       const newStorePath = sessionManager.getStorePath(id);
@@ -1406,6 +1435,9 @@ async function main() {
         },
         make: async (onCleanupStopFailed) => {
           sessionManager.setActiveSession(id);
+          // From here the next start opens this session too, whether or not the switch succeeds. Through the old framework:
+          // the new one may never be made, and Web UI pages get no trace from setApp to their next welcome.
+          settingsModule.sessionSwitched(this.framework);
           const reloaded = await loadExtensions(recipe, extensionWork);
           return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
             credentials, !!codexGate, reloaded, onCleanupStopFailed);

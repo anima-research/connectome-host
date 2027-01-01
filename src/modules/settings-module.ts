@@ -1,4 +1,7 @@
+import { existsSync } from 'node:fs';
+import { JsStore } from '@animalabs/chronicle';
 import type {
+  AgentFramework,
   Module,
   ModuleContext,
   ProcessEvent,
@@ -64,10 +67,14 @@ export class SettingsModule implements Module {
   private ctx: ModuleContext | null = null;
   private readonly warned = new Set<string>();
   private ownNote: string | undefined;
+  private offAlerted = false;
 
+  /** `offRefusal`: why every turn is refused while reasoning_enabled is off, where the recipe's own thinking is one
+   *  the model refuses (budgetThinkingRefusal). The agent then can't turn it off: it would have no turn left to undo that with. */
   constructor(
     private readonly initialEffort: ReasoningEffort = 'default',
     private readonly own: OwnSettingsHook = { note: undefined, resident: () => '', answer: null },
+    private readonly offRefusal?: string,
   ) {
     this.ownNote = own.note;
   }
@@ -78,6 +85,26 @@ export class SettingsModule implements Module {
       ctx.addMessage('user', [{ type: 'text', text: this.ownNote }], hostNoteMetadata('own-settings'), { forAgent: this.own.resident() });
       this.ownNote = undefined;
     }
+    if (this.offRefusal !== undefined) {
+      // Every route to a branch where the setting can differ ends in one of these: a command, the Web UI's rollback, a chat's undo by messages.
+      ctx.onTrace((event) => {
+        if (event.type === 'operator:action' && (event.kind === 'checkout' || event.kind === 'rollback')) this.alertOnChange();
+      });
+    }
+  }
+
+  /** Says once that the branch the store is on has reasoning_enabled off where that refuses every turn, and once that it has ended. */
+  private alertOnChange(): void {
+    const off = !this.getReasoning().enabled;
+    if (off === this.offAlerted) return;
+    this.offAlerted = off;
+    const message = off
+      ? 'The store is now on a branch whose saved reasoning_enabled setting is off, so every turn is refused, and so is the next start. ' +
+        'To go on, /checkout a branch where it is on or, if the recipe lets the agent use agent_settings, turn it on here with ' +
+        `/puppet agent_settings {"action":"update","reasoning_enabled":true}. ${this.offRefusal}`
+      : 'reasoning_enabled is on again, so turns go ahead';
+    console.error(`[settings] ${message}`);
+    this.ctx?.notifyOps?.(off ? 'reasoning-off' : 'reasoning-off-clear', this.own.resident(), message);
   }
 
   /**
@@ -94,6 +121,15 @@ export class SettingsModule implements Module {
 
   async stop(): Promise<void> {
     this.ctx = null;
+  }
+
+  /** Ends the alert once another session is the active one, which the host makes only one where the setting is on.
+   *  A stop ends nothing: unless the recipe is changed, the next start is refused. `left` is the framework of the session
+   *  switched from. The notices module has stopped by then, so the status channels don't hear of it. */
+  sessionSwitched(left: Pick<AgentFramework, 'notifyOps'>): void {
+    if (!this.offAlerted) return;
+    this.offAlerted = false;
+    left.notifyOps('reasoning-off-clear', this.own.resident(), 'the host has left the session where reasoning_enabled was off');
   }
 
   getReasoning(): ReasoningSettings {
@@ -162,7 +198,9 @@ export class SettingsModule implements Module {
         reasoning_enabled: {
           type: 'boolean',
           description:
-            'Extended thinking (reasoning) on subsequent inference calls.',
+            'Extended thinking (reasoning) on subsequent inference calls.' +
+            (this.offRefusal === undefined ? '' : ' It has to stay on under the current recipe, whose own thinking config the model ' +
+              'refuses: an update to false is refused, and a reset leaves it as it is.'),
         },
         reasoning_budget_tokens: {
           type: 'number',
@@ -200,6 +238,9 @@ export class SettingsModule implements Module {
         if (patch.reasoning_enabled !== undefined) {
           if (typeof patch.reasoning_enabled !== 'boolean') {
             problems.push(`reasoning_enabled must be true or false, not ${shown(patch.reasoning_enabled)}`);
+          } else if (!patch.reasoning_enabled && this.offRefusal !== undefined) {
+            problems.push('reasoning_enabled has to stay on until your operator changes the recipe, since what the recipe sends without it ' +
+              `is refused: ${this.offRefusal.replace(/\.$/, '')}`);
           } else {
             next.enabled = patch.reasoning_enabled;
           }
@@ -236,6 +277,7 @@ export class SettingsModule implements Module {
           throw new Error(`The reasoning settings weren't changed: ${problems.join('; ')}.`);
         }
         this.persist(next, patch.reasoning_effort !== undefined ? next.effort : effortOverride);
+        if (this.offAlerted) this.alertOnChange();
         return reasoningSettingsView(next);
       },
       reset: (_agentName, keys) => {
@@ -243,7 +285,8 @@ export class SettingsModule implements Module {
         const next = { ...reasoning };
         let override = effortOverride;
         const all = !keys || keys.length === 0;
-        if (all || keys?.includes('reasoning_enabled')) next.enabled = DEFAULTS.reasoning.enabled;
+        const resetsEnabled = all || keys?.includes('reasoning_enabled');
+        if (resetsEnabled && this.offRefusal === undefined) next.enabled = DEFAULTS.reasoning.enabled;
         if (all || keys?.includes('reasoning_budget_tokens')) next.budgetTokens = DEFAULTS.reasoning.budgetTokens;
         if (all || keys?.includes('reasoning_display')) next.display = DEFAULTS.reasoning.display;
         if (all || keys?.includes('reasoning_effort')) {
@@ -251,7 +294,12 @@ export class SettingsModule implements Module {
           override = undefined;
         }
         this.persist(next, override);
-        return reasoningSettingsView(next);
+        return {
+          ...reasoningSettingsView(next),
+          ...(resetsEnabled && this.offRefusal !== undefined
+            ? { reasoningEnabledResetNote: `reasoning_enabled wasn't reset: with it off, every turn would be refused. ${this.offRefusal}` }
+            : {}),
+        };
       },
     };
   }
@@ -270,6 +318,25 @@ export class SettingsModule implements Module {
     return {};
   }
 
+}
+
+/** The reasoning_enabled that getReasoning() would give on the branch `store`
+ *  is on. A path is a store no framework has open yet. Reading it costs one
+ *  more open and close of the store, which holds the event loop for longer the
+ *  longer its log is, and can write recovery and checkpoint files. So ask only
+ *  where the answer decides something. */
+export function savedReasoningEnabled(store: string | JsStore): boolean {
+  if (typeof store !== 'string') {
+    const saved = store.getStateJson('modules/settings/state') as { reasoning?: unknown } | null;
+    return restoreReasoning(saved?.reasoning).enabled;
+  }
+  if (!existsSync(store)) return DEFAULTS.reasoning.enabled;
+  const opened = JsStore.open({ path: store });
+  try {
+    return savedReasoningEnabled(opened);
+  } finally {
+    opened.close();
+  }
 }
 
 function reasoningSettingsView(r: ReasoningSettings): Record<string, unknown> {

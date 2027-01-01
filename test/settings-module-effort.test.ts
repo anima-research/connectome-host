@@ -120,6 +120,76 @@ describe('SettingsModule reasoning_effort', () => {
   });
 });
 
+describe('reasoning_enabled where the recipe\'s own thinking would be refused', () => {
+  const REFUSAL = '[fit] Every turn would be refused. Change the recipe.';
+
+  async function guarded(enabled: boolean) {
+    let state: unknown = { reasoning: { enabled } };
+    let listener: (event: unknown) => void = () => {};
+    const alerts: string[] = [];
+    const mod = new SettingsModule('medium', { note: undefined, resident: () => 'a', answer: null }, REFUSAL);
+    await mod.start({
+      getState: () => structuredClone(state),
+      setState: (next: unknown) => { state = structuredClone(next); },
+      onTrace: (added: typeof listener) => { listener = added; return () => {}; },
+      notifyOps: (kind: string, agent: string) => { alerts.push(`${agent} ${kind}`); },
+    } as unknown as ModuleContext);
+    return {
+      ext: mod.getAgentSettingsExtension(), alerts,
+      stop: () => mod.stop(),
+      switched: () => mod.sessionSwitched({ notifyOps: (kind, agent) => { alerts.push(`${agent} ${kind}`); } }),
+      move: (kind: string, on: boolean) => { state = { reasoning: { enabled: on } }; listener({ type: 'operator:action', kind }); },
+    };
+  }
+
+  test('an update can\'t turn it off, and changes nothing else it was given', async () => {
+    const { ext } = await guarded(true);
+    const before = ext.get('a');
+    expect(() => ext.update('a', { reasoning_enabled: false, reasoning_effort: 'low' })).toThrow(
+      "The reasoning settings weren't changed: reasoning_enabled has to stay on until your operator changes the recipe, since what the " +
+      'recipe sends without it is refused: [fit] Every turn would be refused. Change the recipe.');
+    expect(ext.get('a')).toEqual(before);
+    expect(ext.update('a', { reasoning_effort: 'low' })).toMatchObject({ reasoning_enabled: true, reasoning_effort: 'low' });
+  });
+
+  test('a reset leaves it on and says so, and resets the rest', async () => {
+    const { ext } = await guarded(true);
+    const note = `reasoning_enabled wasn't reset: with it off, every turn would be refused. ${REFUSAL}`;
+    ext.update('a', { reasoning_effort: 'low', reasoning_display: 'omitted' });
+    expect(ext.reset('a', ['reasoning_display'])).not.toHaveProperty('reasoningEnabledResetNote');
+    expect(ext.reset('a', ['reasoning_enabled'])).toMatchObject({ reasoning_enabled: true, reasoning_effort: 'low', reasoningEnabledResetNote: note });
+    expect(ext.reset('a')).toEqual({
+      reasoning_enabled: true, reasoning_budget_tokens: 8192, reasoning_display: 'summarized', reasoning_effort: 'medium', reasoningEnabledResetNote: note,
+    });
+  });
+
+  test('a move to a branch where it is off raises an alert, which ends once it is on again or the host has switched sessions, and not at a stop', async () => {
+    const { ext, alerts, move, stop, switched } = await guarded(true);
+    move('checkout', true);
+    move('suppress', false);
+    expect(alerts).toEqual([]);
+    move('rollback', false);
+    move('checkout', false);
+    ext.update('a', { reasoning_effort: 'low' });
+    move('checkout', true);
+    move('checkout', false);
+    ext.update('a', { reasoning_enabled: true });
+    ext.update('a', { reasoning_effort: 'high' });
+    move('rollback', false);
+    await stop();
+    expect(alerts.at(-1)).toBe('a reasoning-off');
+    switched();
+    switched();
+    expect(alerts).toEqual([1, 2, 3].flatMap(() => ['a reasoning-off', 'a reasoning-off-clear']));
+  });
+
+  test('the agent reads that in the setting\'s description, and elsewhere the description is as it was', async () => {
+    const described = (ext: { properties: Record<string, unknown> }) => (ext.properties.reasoning_enabled as { description: string }).description;
+    expect(described((await guarded(true)).ext)).toStartWith('Extended thinking (reasoning) on subsequent inference calls. It has to stay on');
+    expect(described((await started()).ext)).toBe('Extended thinking (reasoning) on subsequent inference calls.');
+  });
+});
+
 describe('reasoning follows branch state without restarting the module', () => {
   const source = { reasoning: { enabled: true, budgetTokens: 4096, display: 'omitted', effort: 'high', effortExplicit: true } };
   const baseline = { enabled: false, budgetTokens: 8192, display: 'summarized', effort: 'medium' };
