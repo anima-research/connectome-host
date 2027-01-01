@@ -128,16 +128,15 @@ describe('reasoning_enabled where the recipe\'s own thinking would be refused', 
     let listener: (event: unknown) => void = () => {};
     const alerts: string[] = [];
     const mod = new SettingsModule('medium', { note: undefined, resident: () => 'a', answer: null }, REFUSAL);
-    const start = () => mod.start({
+    await mod.start({
       getState: () => structuredClone(state),
       setState: (next: unknown) => { state = structuredClone(next); },
       onTrace: (added: typeof listener) => { listener = added; return () => {}; },
       notifyOps: (kind: string, agent: string) => { alerts.push(`${agent} ${kind}`); },
     } as unknown as ModuleContext);
-    await start();
     return {
       ext: mod.getAgentSettingsExtension(), alerts,
-      switchSession: async () => { await mod.stop(); state = { reasoning: { enabled: true } }; await start(); },
+      stop: () => mod.stop(),
       move: (kind: string, on: boolean) => { state = { reasoning: { enabled: on } }; listener({ type: 'operator:action', kind }); },
     };
   }
@@ -163,20 +162,21 @@ describe('reasoning_enabled where the recipe\'s own thinking would be refused', 
     });
   });
 
-  test('a move to a branch where it is off raises an alert, which ends once it is on again', async () => {
-    const { ext, alerts, move, switchSession } = await guarded(true);
+  test('a move to a branch where it is off raises an alert, which ends once it is on again or the session closes', async () => {
+    const { ext, alerts, move, stop } = await guarded(true);
     move('checkout', true);
     move('suppress', false);
     expect(alerts).toEqual([]);
     move('rollback', false);
+    move('checkout', false);
     ext.update('a', { reasoning_effort: 'low' });
     move('checkout', true);
     move('checkout', false);
     ext.update('a', { reasoning_enabled: true });
     ext.update('a', { reasoning_effort: 'high' });
     move('rollback', false);
-    await switchSession();
-    await switchSession();
+    await stop();
+    await stop();
     expect(alerts).toEqual([1, 2, 3].flatMap(() => ['a reasoning-off', 'a reasoning-off-clear']));
   });
 

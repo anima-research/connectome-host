@@ -308,7 +308,7 @@ describe('a real host start', () => {
     // From a branch where turns are refused already, the operator can go anywhere.
     expect(started.output).toContain('Switched to branch off.');
     expect(started.output.match(/Switched to branch on\./g)).toHaveLength(2);
-    expect(started.output.match(/\[settings\] The store is now on a branch whose saved reasoning_enabled setting is off/g)).toHaveLength(3);
+    expect(started.output.match(/\[settings\] The store is now on a branch whose saved reasoning_enabled setting is off/g)).toHaveLength(2);
     expect(started.output.match(/\[settings\] reasoning_enabled is on again/g)).toHaveLength(2);
     expect(started.output).toContain('pong');
     expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));

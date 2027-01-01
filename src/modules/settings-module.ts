@@ -85,19 +85,17 @@ export class SettingsModule implements Module {
       this.ownNote = undefined;
     }
     if (this.offRefusal !== undefined) {
-      // Every route that moves the store's branch ends in one of these: a command, the Web UI's rollback, a chat's undo.
+      // Every route to a branch where the setting can differ ends in one of these: a command, the Web UI's rollback, a chat's undo by messages.
       ctx.onTrace((event) => {
-        if (event.type === 'operator:action' && (event.kind === 'checkout' || event.kind === 'rollback')) this.alertWhileOff();
+        if (event.type === 'operator:action' && (event.kind === 'checkout' || event.kind === 'rollback')) this.alertOnChange();
       });
-      // A session switch starts this module again, on a session where the setting is on.
-      if (this.offAlerted) this.alertWhileOff();
     }
   }
 
-  /** Says that the branch the store is on has reasoning_enabled off where that refuses every turn, and when that has ended. */
-  private alertWhileOff(): void {
+  /** Says once that the branch the store is on has reasoning_enabled off where that refuses every turn, and once that it has ended. */
+  private alertOnChange(): void {
     const off = !this.getReasoning().enabled;
-    if (!off && !this.offAlerted) return;
+    if (off === this.offAlerted) return;
     this.offAlerted = off;
     const message = off
       ? 'The store is now on a branch whose saved reasoning_enabled setting is off, so every turn is refused, and so is the next start. ' +
@@ -121,6 +119,9 @@ export class SettingsModule implements Module {
   }
 
   async stop(): Promise<void> {
+    // Here and not at the next start: the Web UI follows a framework from its start to the next one's.
+    if (this.offAlerted) this.ctx?.notifyOps?.('reasoning-off-clear', this.own.resident(), 'the session where reasoning_enabled was off has closed');
+    this.offAlerted = false;
     this.ctx = null;
   }
 
@@ -269,7 +270,7 @@ export class SettingsModule implements Module {
           throw new Error(`The reasoning settings weren't changed: ${problems.join('; ')}.`);
         }
         this.persist(next, patch.reasoning_effort !== undefined ? next.effort : effortOverride);
-        if (this.offAlerted && next.enabled) this.alertWhileOff();
+        if (this.offAlerted) this.alertOnChange();
         return reasoningSettingsView(next);
       },
       reset: (_agentName, keys) => {
