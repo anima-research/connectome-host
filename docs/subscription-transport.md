@@ -7,8 +7,8 @@ Codex CLI startup, device login, credential-file reading, refresh-token rotation
 via app-server, and disposal. The subclass hands Membrane a credential resolver
 that returns a fresh token/account snapshot, and forwards Fast mode fallback
 warnings to the host console. It also exposes `readRateLimits()` (app-server
-`account/rateLimits/read`, no inference), which feeds the host's quota meter —
-the WebUI's `/quota` windows.
+`account/rateLimits/read`, no inference), which the host's quota meter polls
+while a UI is open, for the WebUI's `/quota` windows.
 
 Recipes continue to select `openai-codex`; Fast controls and `CODEX_BASE_URL`
 retain their existing behavior. The host adapter retains the `openai-codex`
@@ -48,8 +48,8 @@ the wire they already watch. Kinds and what feeds them:
 
 | kind | fed by | lifts when |
 |---|---|---|
-| `quota-spent` | quota meter: a non-advisory window at 100% for this agent's model | the meter reads the window below 100% / past its reset |
-| `quota-unreadable` | quota meter: three consecutive failed reads and never a good one (inference-only tokens answer 429 on the usage path) | the first good read |
+| `quota-spent` | quota meter: a non-advisory window for this agent's model at 100%, or refused by the provider's own status | the meter reads the window below 100%; on Claude also when a call on that model succeeds, when the window's reset passes or when the token is replaced |
+| `quota-unreadable` | Codex only: three consecutive failed reads and never a good one | the first good read |
 | `auth-expiring` | credential file `expiresAt` within 30 min | a rotation, or supersession by a 401 |
 | `auth-expired` / `auth-rejected` | a typed authentication error or HTTP 401/403 seen by the logging adapters, including local Codex existing-login refusals; `expired` when the file's expiry has passed | the next successful call, or a passing probe after an action |
 | `auth-login-required` | the Codex app-server's device-code prompt (URL + code ride in the alert) | the login completes |
@@ -60,8 +60,8 @@ Each alert's `data.actions` lists what the host can run for that state:
 not established that refresh is unavailable), `login` (Codex device-code flow;
 `account/logout` first when supported; omitted under existing-login-only policy), `set-token` (an
 operator paste, kept in memory and written to the credentials file when one
-was loaded), `recheck` (usage probe + meter read, and while `credential-unsaved`
-stands, a write of the credential to its file first). The WebUI renders them as
+was loaded), `recheck` (Claude: one read of the usage endpoint; Codex: a meter
+read; and while `credential-unsaved` stands, a write of the credential to its file first). The WebUI renders them as
 buttons on the alert row and in the Health tab's credential section (WS
 `credential-action`, broadcast answer `credential-state`; `request-credential`
 and `GET /credential` read the state; both scope to fleet children over the
@@ -73,6 +73,77 @@ the Anthropic source answers that with the SAME token unless
 `ANTHROPIC_OAUTH_AUTO_REFRESH=1`, so an expired credential becomes an alert
 with a "Refresh token" button rather than a silent rotation. The Codex adapter
 keeps its existing automatic app-server refresh on that retry.
+
+### Where the Claude quota comes from
+
+Every answer to a model call carries the account's windows in
+`anthropic-ratelimit-unified-{5h,7d,…}-{utilization,reset,status}` headers, a
+429 included. membrane reports them (`onRateLimitHeaders`), and
+`src/answer-quota-meter.ts` keeps the last word on each window. So the header,
+the usage panel, `/quota`, the `quota-spent` alert and the spent-quota hold
+need no request of their own, and more pages or agents cause none.
+
+**What still reads `/api/oauth/usage`:** an operator's credential action, and
+nothing else. `recheck`, `refresh` and `set-token` each read it once to check
+the credential, and the numbers go to the meter too. A `Retry-After` is
+honoured for an hour at most: until it has passed, an action says until when
+instead of asking. Another token starts afresh, and the check after `refresh`
+doesn't wait.
+Reads that were considered and left out:
+
+- *Once at start, or when a page opens.* It would fill the header a little
+  sooner, at the price of a read per process: a fleet or a host that restarts
+  often would poll again, and an account whose reads are refused would gain
+  nothing. Until the first answer the UIs say the quota comes with it.
+- *While an agent is parked on a spent window.* No answers come then, so a
+  quota that came back early (a changed plan) would go unnoticed. Once the
+  refusal is an hour old, the hold lets a call through at the end of its
+  10-minute slice instead: one call for each parked agent. A 429 that comes
+  before an agent's slice ends holds that agent on, so agents parked at
+  different times may share one call, and those parked together each make
+  their own. After `recheck` (the alert's "Re-read quota") a hold goes on only
+  on a refusal that came later, so the next slice to end lets a call ask,
+  whatever the usage endpoint said and also when it couldn't be read.
+
+**Age.** An answer needn't carry every window (a model-scoped one comes only
+with that model's answers), so each window has its own age. The usage panel
+shows it always, the header and the TUI from ten minutes on. A window whose
+reset has passed shows `–` in place of its percent until the next answer.
+Answers can arrive out of order, so one that gives a window less use within a
+minute of a higher reading, with the same reset, is taken for an older one and
+ignored for that window. The same goes for an answer within a minute of a
+refusal, unless it gives the window more than 100% and more than the refusal
+did. After that minute, the answer counts.
+
+**When a window is spent.** When a refused call's headers say `rejected`, or
+give 100% without a status. A successful answer shows that the windows of its
+model aren't spent, whatever percent or status it gives them (a plan with extra
+usage goes on past 100%), save for the late answers above; the percent is still
+shown. One without any quota headers changes nothing, except behind a gateway
+(below). A read of the usage endpoint has no status: at 100% it raises
+`quota-spent` unless the headers allowed calls past that, but it holds nobody
+and doesn't renew a refusal; below 100% it ends the spent state. A refusal
+without a percent keeps the last one read before the same reset; with none, the
+window reads `refused`. A reset that is no valid date counts as unknown.
+
+**Which windows hold an agent.** `5h` and `7d` hold every agent. A window whose
+suffix names a model family (`7d_opus`), and `7d_oi`, which comes with Fable's
+answers only, hold the agents on that model. Any other suffix is shown under
+its own name and holds nobody, since what it limits isn't known. Each window
+holds on its own refusal, for an hour (half an hour without a known reset), and
+the hold's reset time and reason name only the windows that hold.
+
+**When the answers carry no quota.** Then no spent-quota hold is possible: a
+429 that states a retry-after holds the agent's turns until then, and one that
+doesn't is retried as a throttle. The header and the TUI say "quota: not
+reported", the usage panel says why, and nothing else does: no alert is raised,
+so there is no notice, no webhook call and no line in failures.log. Without the
+web UI or the TUI, as on a headless host, nothing tells you. That can happen
+behind a gateway that drops the headers.
+
+**A replaced token.** Each report names the credential its request was sent
+with. `set-token` drops the old one's numbers, and a late answer to a call sent
+with it is ignored. A refresh keeps them: it is the same account.
 
 ### Anthropic credential sources
 
@@ -177,11 +248,22 @@ the host's credential surface narrows to match:
   resident's shape): no quota meter and no credential monitor are built at
   all; `/auth` reports an API-key host. Outage notices still work — they ride
   the framework's own alerts.
-- **Anthropic with `ANTHROPIC_AUTH_TOKEN` through a gate:** the meter and the
-  `recheck` probe read `/api/oauth/usage` on `ANTHROPIC_BASE_URL`. If the gate
-  does not proxy that path, the meter never reads and `quota-unreadable` is
-  raised once; a 401/403 from the gate on that path during a manual re-check
-  is classified as `auth-rejected`. Never point
+- **Anthropic with `ANTHROPIC_AUTH_TOKEN` through a gate:** the quota is what
+  the gate's last answer carried, for the account that answered. The header,
+  the TUI, the usage panel and the `quota-spent` alert say so. Each successful
+  answer, and each refusal that carries the headers, replaces all windows but
+  those of other models, which it could not have carried; with several accounts
+  the numbers change from answer to answer, and a model's own window may be
+  another account's than the rest. So a successful answer without the headers
+  drops the last account's numbers, a spent window's alert and hold with them. A
+  gate that always drops the headers shows as "quota: not reported", with no
+  alert and no spent-quota hold (see above for a host without the web UI or the
+  TUI). A hold lasts one 10-minute slice before a call asks again, since the
+  gate may have another account by then. A re-check of a window past 100% that the headers call
+  allowed (extra usage) raises `quota-spent` here until the next answer, as the
+  usage endpoint gives no status and the headers' one may be another account's.
+  The credential actions read `/api/oauth/usage` on `ANTHROPIC_BASE_URL`: a 401/403 from the
+  gate there is classified as `auth-rejected`. Never point
   `ANTHROPIC_OAUTH_CREDENTIALS_FILE` at a gate-pooled account's credentials:
   a host-side refresh would race the gate's refresher and invalidate the
   shared refresh token.

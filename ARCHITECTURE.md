@@ -46,7 +46,7 @@ it has moved upstream over time:
 | Concern | Lives in |
 |---|---|
 | Recipe schema, validation, `${VAR}` substitution, persistence | host (`src/recipe-schema.ts`, `src/recipe.ts`) |
-| Choosing and wrapping a provider transport; wire logs; cost/quota | host (`src/index.ts`, `src/logging-*.ts`, `src/call-ledger.ts`, `src/quota-meter.ts`) |
+| Choosing and wrapping a provider transport; wire logs; cost/quota | host (`src/index.ts`, `src/logging-*.ts`, `src/call-ledger.ts`, `src/quota-meter.ts`, `src/answer-quota-meter.ts`) |
 | Operator surfaces (TUI, WebUI, headless IPC, slash commands) | host |
 | Fleet of child processes | host (`src/modules/fleet-module.ts`, `src/headless.ts`) |
 | Event loop, wake gating, channel locus and prose routing | agent-framework |
@@ -172,9 +172,11 @@ migrated bots.
 **Cost and quota.** `src/call-ledger.ts` keeps a content-free window of recent
 calls with a cache verdict per call (hit, first write, expired rewrite,
 uncached auxiliary), replaying earlier logs on start; `src/call-pricing.ts`
-prices them. On subscription auth `src/quota-meter.ts` polls the provider's
-quota windows instead (no inference spend), the UIs show percentages rather
-than dollars, and a 429 on a spent window *parks* the agent until the window
+prices them. On subscription auth the UIs show the plan's quota windows
+instead: a Claude subscription's come with every model answer
+(`src/answer-quota-meter.ts` reads its rate-limit headers and asks nothing),
+a Codex one's are polled (`src/quota-meter.ts`, no inference spend). The UIs
+show percentages rather than dollars, and a 429 on a spent window *parks* the agent until the window
 resets (agent-framework's provider hold) instead of retrying into it.
 
 **Gateway telemetry.** With `GATE_TELEMETRY=1` and an `ANTHROPIC_BASE_URL`,
@@ -466,7 +468,7 @@ Claude Code transcripts are ingested by the procedure in
 | `src/session-manager.ts`, `src/synesthete.ts` | Sessions; auto-naming (after the third user message). |
 | `src/logging-adapter.ts`, `src/logging-bedrock-adapter.ts`, `src/logging-provider-wrapper.ts` | Wire logging per provider. |
 | `src/codex-subscription-adapter.ts` | ChatGPT-subscription transport. |
-| `src/call-ledger.ts`, `src/call-pricing.ts`, `src/quota-meter.ts` | Cost, cache verdicts, subscription quota. |
+| `src/call-ledger.ts`, `src/call-pricing.ts`, `src/quota-meter.ts`, `src/answer-quota-meter.ts` | Cost, cache verdicts, subscription quota. |
 | `src/gate-telemetry.ts`, `src/cache-keepalive-log.ts` | Gateway headers; keepalive logging. |
 | `src/tui.ts`, `src/commands.ts` | Terminal UI; slash commands. |
 | `src/headless.ts` | Headless runtime. |

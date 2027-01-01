@@ -847,6 +847,7 @@ export const HEALTH_STRINGS: KeptStrings = {
 
 export const QUOTA_STRINGS: KeptStrings = {
   provider: true,
+  missing: true,
   windows: { key: true, label: true, model: true },
 };
 

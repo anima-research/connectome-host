@@ -46,7 +46,7 @@ import { recipeFormatter } from './recipe-formatter.js';
 import { gateOptionsFor } from './gate-options.js';
 import { heartbeatOptionsFor, withoutHeartbeatMcpl } from './heartbeat-options.js';
 import { CredentialMonitor } from './credential-state.js';
-import { AnthropicOAuthCredentials } from './anthropic-credentials.js';
+import { anthropicSubscription } from './anthropic-subscription.js';
 import { LoggingProviderAdapter } from './logging-provider-wrapper.js';
 import { mockAdapterConfig } from './mock-provider.js';
 import { gateTelemetryHeaders, stampedTrigger, type TurnTrigger } from './gate-telemetry.js';
@@ -142,7 +142,7 @@ import { wireLoadRepairAlert } from './web/load-repair-alert.js';
 import { logKeepaliveEvent } from './cache-keepalive-log.js';
 import { freshStrategies, loadExtensions, newExtensionWork, type ExtensionRegistry, type ExtensionWork } from './extensions.js';
 import { tokenCommandProvider } from './token-command.js';
-import { QuotaMeter, AnthropicOAuthQuotaSource, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
+import { QuotaMeter, CodexQuotaSource, quotaProviderHold } from './quota-meter.js';
 import { stopForSessionSwitch } from './session-switch-stop.js';
 import { failureHint } from './failure-hint.js';
 
@@ -1139,8 +1139,8 @@ async function main() {
         ...(codexGate ? { authProvider: codexGate } : {}),
       })
     : undefined;
-  const anthropicCredentials = provider === 'anthropic' && (config.anthropicCredentialsFile || config.authToken)
-    ? new AnthropicOAuthCredentials({
+  const subscription = provider === 'anthropic' && (config.anthropicCredentialsFile || config.authToken)
+    ? anthropicSubscription({
         ...(config.anthropicCredentialsFile
           ? { credentialsFile: config.anthropicCredentialsFile }
           : { token: config.authToken }),
@@ -1150,15 +1150,12 @@ async function main() {
       })
     : null;
   // Subscription credentials draw down utilization windows instead of being
-  // billed per token; the meter reads them out-of-band (no inference spend).
-  const quotaMeter = anthropicCredentials
-    ? new QuotaMeter(new AnthropicOAuthQuotaSource({
-        authToken: () => anthropicCredentials.currentToken(),
-        baseURL: process.env.ANTHROPIC_BASE_URL || undefined,
-      }))
-    : codexAdapter && !codexGate
+  // billed per token. Claude's come with each model answer; Codex's are read
+  // out-of-band (no inference spend).
+  const quotaMeter = subscription?.quotaMeter
+    ?? (codexAdapter && !codexGate
       ? new QuotaMeter(new CodexQuotaSource(() => codexAdapter.readRateLimits()))
-      : null;
+      : null);
   const openaiCompatibleAdapter = provider === 'openai-compatible'
     ? new OpenAICompatibleAdapter({
         baseURL: recipe.agent.baseUrl!,
@@ -1251,9 +1248,9 @@ async function main() {
       ?? (codexAdapter ? new LoggingProviderAdapter(codexAdapter, llmLogPath) : undefined)
       ?? new LoggingAnthropicAdapter(
         {
-          ...(anthropicCredentials
+          ...(subscription
             ? {
-                authToken: anthropicCredentials.tokenResolver(),
+                ...subscription.adapter,
                 defaultHeaders: {
                   'anthropic-beta': ['oauth-2025-04-20', ...(recipe.agent.anthropicBetas ?? [])].join(','),
                 },
@@ -1336,7 +1333,7 @@ async function main() {
   }
   let appForAlerts: AppContext | null = null;
   const queuedAlerts: Array<[string, string, Record<string, unknown>]> = [];
-  const credentialSource = anthropicCredentials ?? codexAdapter?.credentialSource() ?? null;
+  const credentialSource = subscription?.credentials ?? codexAdapter?.credentialSource() ?? null;
   const credentials = credentialSource
     ? new CredentialMonitor({
         source: credentialSource,

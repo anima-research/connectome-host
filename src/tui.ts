@@ -2617,6 +2617,8 @@ export async function runTui(app: AppContext): Promise<void> {
       if (state.viewMode === 'fleet') updateFleetView();
       else if (state.viewMode === 'peek') updatePeekView();
     }
+    // The readout ages between two answers.
+    if (app.quotaMeter) state.tokens.quota = formatQuotaReadout(app.quotaMeter.getSnapshot());
     updateStatus();
     if (fleetMod) {
       if (treeAggregator) {

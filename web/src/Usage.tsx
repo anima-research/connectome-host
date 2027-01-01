@@ -9,7 +9,8 @@ import type {
   CallLedgerVerdict,
   QuotaSnapshotData,
 } from '@conhost/web/protocol';
-import { quotaStatus } from './quota';
+import { quotaMissingWhy, quotaPercent, quotaWindowNote } from '@conhost/web/quota-text';
+import { QUOTA_GATEWAY_NOTE, quotaNow, quotaStatus, windowTone } from './quota';
 
 export function UsagePanel(props: {
   node: UiNode;
@@ -92,11 +93,11 @@ export function UsagePanel(props: {
                 {(w) => (
                   <>
                     <div class="text-neutral-500">{w.label}</div>
-                    <div class={`text-right ${w.utilization >= 90 ? 'text-rose-400' : w.utilization >= 75 ? 'text-amber-400' : 'text-emerald-300'}`}>
-                      {Math.floor(w.utilization)}%
+                    <div class={`text-right ${windowTone(w, quotaNow(props.quota!))}`}>
+                      {quotaPercent(w, quotaNow(props.quota!))}
                     </div>
                     <div class="text-neutral-500 text-right">
-                      {w.resetsAt ? `resets ${new Date(w.resetsAt).toLocaleString()}` : ''}
+                      {quotaWindowNote(w, quotaNow(props.quota!))}
                     </div>
                   </>
                 )}
@@ -105,7 +106,21 @@ export function UsagePanel(props: {
             <Show when={quotaStatus(props.quota!)}>
               <div class="text-rose-400 mt-1">{quotaStatus(props.quota!)}</div>
             </Show>
+            <Show when={props.quota!.gateway}>
+              <div class="text-neutral-500 mt-1">{QUOTA_GATEWAY_NOTE}</div>
+            </Show>
           </section>
+        </Show>
+
+        <Show when={props.quota?.missing}>
+          {(missing) => (
+            <section>
+              <div class="text-neutral-500 uppercase tracking-wider text-[10px] mb-1">
+                subscription quota · {props.quota?.provider}
+              </div>
+              <div class="text-neutral-400">{quotaMissingWhy(missing())}</div>
+            </section>
+          )}
         </Show>
 
         <Show when={breakdown().length > 0}>

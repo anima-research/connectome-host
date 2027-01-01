@@ -366,14 +366,30 @@ export interface QuotaSnapshotData {
   windows: Array<{
     key: string;
     label: string;
-    /** Percent used, 0–100. */
-    utilization: number;
+    /** Percent used, 0–100. Absent when calls were refused on the window and
+     *  no percent is known. */
+    utilization?: number;
     /** Epoch ms. */
     resetsAt?: number;
     model?: string;
     advisory?: boolean;
+    /** Whether calls are refused on the window, by the provider's own status
+     *  or by its having answered one. */
+    spent?: boolean;
+    /** Epoch ms the window was reported, on a host with `fromAnswers`. */
+    readAt?: number;
   }>;
   fetchedAt?: number;
+  /** The host's clock when it answered, which the ages are counted from. */
+  now?: number;
+  /** The windows come with the answers to model calls, so they are as old as
+   *  the last one that carried them. */
+  fromAnswers?: boolean;
+  /** They came through a gateway, from whichever account answered. */
+  gateway?: boolean;
+  /** Why a `fromAnswers` host has no windows: no answer yet, or answers
+   *  without them. */
+  missing?: 'no-answer' | 'not-sent';
   /** Present when the last read failed: what it said, which an observer
    *  without 'ops' gets empty. */
   error?: string;
