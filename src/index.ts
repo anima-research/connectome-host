@@ -1435,13 +1435,14 @@ async function main() {
         },
         make: async (onCleanupStopFailed) => {
           sessionManager.setActiveSession(id);
+          // From here the next start opens this session too, whether or not the switch succeeds. Through the old framework:
+          // the new one may never be made, and Web UI pages get no trace from setApp to their next welcome.
+          settingsModule.sessionSwitched(this.framework);
           const reloaded = await loadExtensions(recipe, extensionWork);
           return createFramework(membrane, newStorePath, recipe, this.agentName, settingsModule, callLedger, quotaMeter,
             credentials, !!codexGate, reloaded, onCleanupStopFailed);
         },
         install: async (next) => {
-          // Through the old framework, before anything follows the new one: Web UI pages get no trace from setApp to their next welcome.
-          settingsModule.sessionSwitched(this.framework);
           this.framework = next;
           this.frameworkSessionId = id;
           this.onFrameworkReplaced?.();

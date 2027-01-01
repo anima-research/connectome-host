@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { JsStore } from '@animalabs/chronicle';
 import { clearModelFacts, installModelFacts, type ModelFacts } from '../src/model-facts.js';
 import { budgetThinkingRefusal, type Recipe } from '../src/recipe.js';
 import { SessionManager } from '../src/session-manager.js';
+import { connectWhenAccepting } from './ipc-connect.js';
 
 const MODEL = 'claude-opus-5-5';
 
@@ -347,5 +349,68 @@ describe('a real host start', () => {
     expect(refused.code, refused.output).toBe(1);
     expect(refused.output).toContain(REFUSED);
     expect(api.alerts).toEqual([raised]);
+  }, 4 * START_LIMIT_MS);
+
+  test('a switch that fails ends the alert too, since the next start opens the other session, and the next alert is heard', async () => {
+    saveReasoning(false);
+    const earlier = await start('hello\nhello\n/history\n', { thinking: { enabled: true, type: 'adaptive' } });
+    expect(earlier.code, earlier.output).toBe(0);
+    const rollback = `/branchto ${/\[([^\]]+)\] agent: pong/.exec(earlier.output)![1]!}`;
+    saveReasoning(true);
+    const sessions = new SessionManager(data());
+    const first = sessions.getActiveSession()!;
+    const [second, third] = ['second', 'third'].map((name) => {
+      const session = sessions.createSession(name);
+      cpSync(sessions.getStorePath(first.id), sessions.getStorePath(session.id), { recursive: true });
+      return session;
+    });
+    sessions.setActiveSession(first.id);
+
+    // The extension's second load, the first switch's, fails.
+    writeFileSync(join(dir, 'probe.mjs'), `
+      let loads = 0;
+      export function register() {
+        if (++loads === 2) throw new Error('this switch fails');
+      }`);
+    const recipe = join(dir, 'recipe.json');
+    writeFileSync(recipe, JSON.stringify({
+      ...JSON.parse(readFileSync(recipe, 'utf8')), extensions: { probe: { kind: 'module', path: join(dir, 'probe.mjs') } },
+      agent: { name: 'agent', provider: 'anthropic', model: MODEL, systemPrompt: 'x', thinking: BUDGET },
+      modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: false },
+    }));
+    const { MODEL: _model, ANTHROPIC_AUTH_TOKEN: _token, ANTHROPIC_OAUTH_CREDENTIALS_FILE: _file, ...env } = process.env;
+    const host = Bun.spawn([process.execPath, resolve('src/index.ts'), recipe, '--headless'], {
+      cwd: dir, stdout: 'ignore', stderr: 'ignore',
+      env: { ...env, DATA_DIR: data(), MODEL_FACTS: 'on', ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: 'test', CONNECTOME_OPS_WEBHOOK: `${api.url}/ops` },
+    });
+    const hooked = () => api.alerts.map((alert) => /reasoning-off(?:-clear)?/.exec(alert)?.[0]);
+    const untilHooked = async (length: number) => {
+      for (const end = Date.now() + 10_000; hooked().length < length && Date.now() < end;) await Bun.sleep(20);
+      return hooked();
+    };
+    const socket = await connectWhenAccepting(data('ipc.sock'), { timeoutMs: START_LIMIT_MS });
+    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+    const command = async (text: string) => {
+      socket.write(`${JSON.stringify({ type: 'command', command: text, corrId: text })}\n`);
+      for (;;) {
+        const { value, done } = await lines.next();
+        if (done) throw new Error(`the host closed its socket before it answered ${text}`);
+        const event = JSON.parse(value) as { type: string; corrId?: string; error?: string };
+        if (event.type === 'command-done' && event.corrId === text) return event.error;
+      }
+    };
+    try {
+      expect(await command(rollback)).toBeUndefined();
+      expect(await command(`/session switch ${second!.id}`)).toContain('this switch fails');
+      expect(await untilHooked(2)).toEqual(['reasoning-off', 'reasoning-off-clear']);
+      expect(new SessionManager(data()).getActiveSession()!.id).toBe(second!.id);
+      expect(await command(`/session switch ${third!.id}`)).toBeUndefined();
+      expect(await command(rollback)).toBeUndefined();
+      expect(await untilHooked(3)).toEqual(['reasoning-off', 'reasoning-off-clear', 'reasoning-off']);
+    } finally {
+      socket.destroy();
+      host.kill('SIGKILL');
+      await host.exited;
+    }
   }, 4 * START_LIMIT_MS);
 });

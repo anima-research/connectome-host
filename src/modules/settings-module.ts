@@ -123,8 +123,9 @@ export class SettingsModule implements Module {
     this.ctx = null;
   }
 
-  /** Ends the alert once the host has switched to another session, which it does only to one where the setting is on.
-   *  A stop ends nothing: the next start would be refused. `left` is the framework of the session switched from. */
+  /** Ends the alert once another session is the active one, which the host makes only one where the setting is on.
+   *  A stop ends nothing: unless the recipe is changed, the next start is refused. `left` is the framework of the session
+   *  switched from. The notices module has stopped by then, so the status channels don't hear of it. */
   sessionSwitched(left: Pick<AgentFramework, 'notifyOps'>): void {
     if (!this.offAlerted) return;
     this.offAlerted = false;
