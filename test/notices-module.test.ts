@@ -1682,6 +1682,7 @@ describe("an alert's message stays with the operator", () => {
     ['compression-quarantine', "⚠ [host notice] clerk — compression-quarantine: part of its history is held back from summaries and stays whole, which takes room in its context budget; this alone does not stop it, and the host's health report lists what is held."],
     ['instructions-unavailable', "⚠ [host notice] clerk — instructions-unavailable: its instructions couldn't be loaded, so none are injected; failures.log says why."],
     ['instructions-truncated', "⚠ [host notice] clerk — instructions-truncated: its instructions are longer than their cap, so only their start is injected; failures.log says how long."],
+    ['reasoning-off', '⚠ [host notice] clerk — reasoning-off: its reasoning_enabled setting is off on the branch its store is on, so its model calls are refused until an operator turns it on or moves to another branch; failures.log says how.'],
     ['a-kind-of-its-own', '⚠ [host notice] clerk — a-kind-of-its-own: the host raised an alert of this kind.'],
   ];
   for (const [kind, text, subject] of WORDS) {

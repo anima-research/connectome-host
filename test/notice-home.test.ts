@@ -228,12 +228,12 @@ test('all observed alert kinds including refusal/unknown get generic incidents; 
   expect((await journal(h.dir)).active.map((a: any) => a.kind)).toEqual(['unknown-alert-kind']);
 });
 
-test('a truncated instructions document is an incident of its own kind, and its clear closes it', async () => {
+test.each(['instructions-truncated', 'reasoning-off'])('%s is an incident of its own kind, and its clear closes it', async (kind) => {
   const h = await harness();
-  h.alert('instructions-truncated', 'instructions truncated', 101); await h.settle();
+  h.alert(kind, 'what is wrong', 101); await h.settle();
   let j = await journal(h.dir);
-  expect(j.active.map((a: any) => a.kind)).toEqual(['instructions-truncated']);
-  h.alert('instructions-truncated-clear', 'fits again', 102); await h.settle();
+  expect(j.active.map((a: any) => a.kind)).toEqual([kind]);
+  h.alert(`${kind}-clear`, 'it has ended', 102); await h.settle();
   j = await journal(h.dir);
   expect(observed(j, 102)).toMatchObject({ phase: 'recovery-observed', incidentId: observed(j, 101).incidentId });
   expect(j.active).toEqual([]);

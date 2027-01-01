@@ -67,16 +67,21 @@ describe('a recipe\'s thinking budget on a model the Models API says takes none'
 });
 
 /** A stand-in for Anthropic's API that refuses a thinking budget as the API does, while `types` says so. `thinking` has each
- *  Messages call's type; with `models.down`, the Models API can't be read. */
+ *  Messages call's type, `alerts` what the host posts to its ops webhook; with `models.down`, the Models API can't be read. */
 function standInApi() {
   const thinking: unknown[] = [];
   const models = { down: false };
   const types = { adaptive: { supported: true }, enabled: { supported: false } };
+  const alerts: string[] = [];
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === '/ops') {
+        alerts.push((await request.json() as { content: string }).content);
+        return new Response(null, { status: 204 });
+      }
       if (pathname.startsWith('/v1/models/')) {
         if (models.down) return new Response(null, { status: 503 });
         return Response.json({ id: MODEL, capabilities: { thinking: { types } } });
@@ -100,7 +105,7 @@ function standInApi() {
       return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
     },
   });
-  return { thinking, types, models, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
+  return { thinking, types, models, alerts, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 }
 
 describe('a real host start', () => {
@@ -127,7 +132,7 @@ describe('a real host start', () => {
       modules: { subagents: false, lessons: false, retrieval: false, wake: false, workspace: false, webui: false, ...modules as object }, ...rest,
     }));
     const env: Record<string, string | undefined> = {
-      ...process.env, DATA_DIR: data(), MODEL_FACTS: 'on', ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: 'test',
+      ...process.env, DATA_DIR: data(), MODEL_FACTS: 'on', ANTHROPIC_BASE_URL: api.url, ANTHROPIC_API_KEY: 'test', CONNECTOME_OPS_WEBHOOK: `${api.url}/ops`,
     };
     for (const name of ['MODEL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_CREDENTIALS_FILE']) delete env[name];
     if (model !== undefined) env.MODEL = model;
@@ -313,4 +318,34 @@ describe('a real host start', () => {
     expect(started.output).toContain('pong');
     expect(new Set(api.thinking)).toEqual(new Set(['adaptive']));
   }, 2 * START_LIMIT_MS);
+
+  test('withdraws the alert at a switch to another session, and not at a stop, after which the start is refused', async () => {
+    saveReasoning(false);
+    const earlier = await start('hello\nhello\n/history\n', { thinking: { enabled: true, type: 'adaptive' } });
+    expect(earlier.code, earlier.output).toBe(0);
+    const rollback = `/branchto ${/\[([^\]]+)\] agent: pong/.exec(earlier.output)![1]!}\n`;
+    saveReasoning(true);
+    const first = new SessionManager(data()).getActiveSession()!;
+    const other = new SessionManager(data()).createSession('other');
+    saveReasoning(true);
+    new SessionManager(data()).setActiveSession(first.id);
+    inStore((store) => store.createBranch('on'));
+    const raised = expect.stringContaining('**agent** reasoning-off: The store is now on a branch');
+
+    const switched = await start(`${rollback}/session switch ${other.id}\n`);
+    expect(switched.code, switched.output).toBe(0);
+    expect(switched.output).toContain('Session switched.');
+    expect(api.alerts).toEqual([raised, expect.stringContaining('**agent** reasoning-off-clear: ')]);
+
+    api.alerts.length = 0;
+    new SessionManager(data()).setActiveSession(first.id);
+    inStore((store) => store.switchBranch('on'));
+    const stopped = await start(rollback);
+    expect(stopped.code, stopped.output).toBe(0);
+    expect(api.alerts).toEqual([raised]);
+    const refused = await start();
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain(REFUSED);
+    expect(api.alerts).toEqual([raised]);
+  }, 4 * START_LIMIT_MS);
 });

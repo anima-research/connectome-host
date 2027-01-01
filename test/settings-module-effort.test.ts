@@ -137,6 +137,7 @@ describe('reasoning_enabled where the recipe\'s own thinking would be refused', 
     return {
       ext: mod.getAgentSettingsExtension(), alerts,
       stop: () => mod.stop(),
+      switched: () => mod.sessionSwitched({ notifyOps: (kind, agent) => { alerts.push(`${agent} ${kind}`); } }),
       move: (kind: string, on: boolean) => { state = { reasoning: { enabled: on } }; listener({ type: 'operator:action', kind }); },
     };
   }
@@ -162,8 +163,8 @@ describe('reasoning_enabled where the recipe\'s own thinking would be refused', 
     });
   });
 
-  test('a move to a branch where it is off raises an alert, which ends once it is on again or the session closes', async () => {
-    const { ext, alerts, move, stop } = await guarded(true);
+  test('a move to a branch where it is off raises an alert, which ends once it is on again or the host has switched sessions, and not at a stop', async () => {
+    const { ext, alerts, move, stop, switched } = await guarded(true);
     move('checkout', true);
     move('suppress', false);
     expect(alerts).toEqual([]);
@@ -176,7 +177,9 @@ describe('reasoning_enabled where the recipe\'s own thinking would be refused', 
     ext.update('a', { reasoning_effort: 'high' });
     move('rollback', false);
     await stop();
-    await stop();
+    expect(alerts.at(-1)).toBe('a reasoning-off');
+    switched();
+    switched();
     expect(alerts).toEqual([1, 2, 3].flatMap(() => ['a reasoning-off', 'a reasoning-off-clear']));
   });
 

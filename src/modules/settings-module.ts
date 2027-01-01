@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { JsStore } from '@animalabs/chronicle';
 import type {
+  AgentFramework,
   Module,
   ModuleContext,
   ProcessEvent,
@@ -99,7 +100,7 @@ export class SettingsModule implements Module {
     this.offAlerted = off;
     const message = off
       ? 'The store is now on a branch whose saved reasoning_enabled setting is off, so every turn is refused, and so is the next start. ' +
-        'To go on, /checkout a branch where it is on, or turn it on here with ' +
+        'To go on, /checkout a branch where it is on or, if the recipe lets the agent use agent_settings, turn it on here with ' +
         `/puppet agent_settings {"action":"update","reasoning_enabled":true}. ${this.offRefusal}`
       : 'reasoning_enabled is on again, so turns go ahead';
     console.error(`[settings] ${message}`);
@@ -119,10 +120,15 @@ export class SettingsModule implements Module {
   }
 
   async stop(): Promise<void> {
-    // Here and not at the next start: the Web UI follows a framework from its start to the next one's.
-    if (this.offAlerted) this.ctx?.notifyOps?.('reasoning-off-clear', this.own.resident(), 'the session where reasoning_enabled was off has closed');
-    this.offAlerted = false;
     this.ctx = null;
+  }
+
+  /** Ends the alert once the host has switched to another session, which it does only to one where the setting is on.
+   *  A stop ends nothing: the next start would be refused. `left` is the framework of the session switched from. */
+  sessionSwitched(left: Pick<AgentFramework, 'notifyOps'>): void {
+    if (!this.offAlerted) return;
+    this.offAlerted = false;
+    left.notifyOps('reasoning-off-clear', this.own.resident(), 'the host has left the session where reasoning_enabled was off');
   }
 
   getReasoning(): ReasoningSettings {

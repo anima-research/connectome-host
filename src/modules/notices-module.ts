@@ -58,6 +58,7 @@ export const DEFAULT_TIERS: Readonly<Record<string, NoticeTier>> = Object.freeze
   'instructions-unavailable': 'status',
   'instructions-truncated': 'status',
   'beacon-refused': 'status',
+  'reasoning-off': 'status',
   'refusal': 'silent',
 });
 
@@ -174,6 +175,7 @@ const STATUS_WORDS: Readonly<Record<string, string>> = Object.freeze({
   'instructions-unavailable': "its instructions couldn't be loaded, so none are injected; failures.log says why",
   'instructions-truncated': "its instructions are longer than their cap, so only their start is injected; failures.log says how long",
   'beacon-refused': "the watcher its liveness reports go to refuses them, so that watcher may tell nobody if this host goes down; the host's log says why",
+  'reasoning-off': 'its reasoning_enabled setting is off on the branch its store is on, so its model calls are refused until an operator turns it on or moves to another branch; failures.log says how',
 });
 
 const UNTIL_WORDS: Readonly<Record<string, string>> = Object.freeze({

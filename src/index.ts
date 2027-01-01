@@ -1440,6 +1440,8 @@ async function main() {
             credentials, !!codexGate, reloaded, onCleanupStopFailed);
         },
         install: async (next) => {
+          // Through the old framework, before anything follows the new one: Web UI pages get no trace from setApp to their next welcome.
+          settingsModule.sessionSwitched(this.framework);
           this.framework = next;
           this.frameworkSessionId = id;
           this.onFrameworkReplaced?.();

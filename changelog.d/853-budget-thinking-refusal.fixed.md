@@ -12,7 +12,7 @@
   (#853). To keep it on, `agent_settings` refuses to turn it off and a reset leaves it as it is;
   `/session new`, `/session switch`, `/checkout` and `/restore` to a branch's head refuse a
   session or branch where it isn't on. After a rollback to a point where it was off, a
-  `reasoning-off` ops alert says so and how to turn it on again. Reading the setting
+  `reasoning-off` ops alert says so and names the ways out. Reading the setting
   costs such a recipe one more open of the session's store at the start and at `/session switch`.
 - The start's refusals of `agent.thinking` say when the model came from `MODEL` in the
   environment (#853).
