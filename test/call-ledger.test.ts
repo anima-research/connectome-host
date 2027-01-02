@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CallLedger, parseLoggedCall, summarizeCacheControls, type ProviderCallRecord } from '../src/call-ledger.js';
@@ -273,6 +273,35 @@ describe("the ledger's restore reads whole lines within the call logs' budget", 
       writeFileSync(join(dir, 'llm-calls.test.jsonl'), [...small, row(200, MAX_RECORD_BYTES)].join('\n') + '\n');
       const rows = new CallLedger({ dataDir: dir, defaultTtl: '1h' }).snapshot().rows;
       expect(rows.length).toBe(11);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a missing log target does not discard the other logs during selection', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'call-ledger-select-'));
+    try {
+      writeFileSync(join(dir, 'llm-calls.valid.jsonl'), row(10) + '\n');
+      // Deterministic ENOENT at stat time, without racing a second process.
+      symlinkSync('missing.jsonl', join(dir, 'llm-calls.missing.jsonl'));
+      const rows = new CallLedger({ dataDir: dir }).snapshot().rows;
+      expect(rows.map((r) => r.timestamp)).toEqual([at(10)]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('only regular files count toward the four most recently modified logs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'call-ledger-select-'));
+    try {
+      for (const i of [1, 2, 3, 4, 5]) {
+        const path = join(dir, `llm-calls.${6 - i}.jsonl`);
+        writeFileSync(path, row(i) + '\n');
+        utimesSync(path, i * 100, i * 100);
+      }
+      mkdirSync(join(dir, 'llm-calls.directory.jsonl'));
+      const rows = new CallLedger({ dataDir: dir }).snapshot().rows;
+      expect(rows.map((r) => r.timestamp)).toEqual([at(2), at(3), at(4), at(5)]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

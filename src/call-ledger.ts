@@ -213,9 +213,19 @@ export class CallLedger {
     try {
       files = readdirSync(dataDir)
         .filter((name) => /^llm-calls\..*\.jsonl$/.test(name))
-        .map((name) => join(dataDir, name))
-        .sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs)
-        .slice(-4);
+        .flatMap((name) => {
+          const path = join(dataDir, name);
+          try {
+            const stat = statSync(path);
+            return stat.isFile() ? [{ path, mtimeMs: stat.mtimeMs }] : [];
+          } catch {
+            // A log may disappear after readdir. Keep the other candidates.
+            return [];
+          }
+        })
+        .sort((a, b) => a.mtimeMs - b.mtimeMs)
+        .slice(-4)
+        .map(({ path }) => path);
     } catch {
       return;
     }
